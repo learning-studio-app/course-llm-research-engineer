@@ -1,0 +1,1344 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L22",
+  "number": 22,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P6",
+  "title": "High-throughput inference II: speculative decoding and quantization",
+  "short_title": "Inference II: speculation & quantization",
+  "subtitle": "Lossless draft-and-verify decoding, INT8/INT4/FP8 quantization, and joint serving Pareto curves",
+  "expected_tier": 5,
+  "duration_min": 120,
+  "summary": "Cut latency without changing the output distribution using a draft model, and cut memory traffic with low-bit weights, measuring quality against cost.",
+  "builds_on": {
+    "lecture_ids": [
+      "L21"
+    ],
+    "math": "Modified rejection sampling with acceptance min(1, p ÷ q) and normalized residual max(0, p − q); quantization error measured via Frobenius and activation-weighted output norms; L21's critical batch size B_crit extended to weight-only vs compute-quantized regimes.",
+    "mental_model": "Decode is memory-bound below B_crit (L21), so the two wins are emitting more tokens per weight read (speculation) and moving fewer bytes per weight (quantization).",
+    "codebase": "Use the L21 static-shape `KVCache` for one sequence in `nanolm/serve/speculative.py`. Quantize weights in `quant.py` and extend the L21 serving cost model in `pareto.py`. Integrating speculation with continuous batching is separate work."
+  },
+  "feeds_into": {
+    "lecture_id": "L23",
+    "handoff_md": "L23 tackles the same serving bottlenecks inside the architecture itself: DeepSeek-V3-style fine-grained FP8 (previewed in S13) pairs with sparse MoE (whose active/total parameter split shifts B_crit by E ÷ k) and MLA (which compresses the KV cache before quantization is even applied)."
+  },
+  "lab": {
+    "title": "labs/lecture_22 (nanolm/serve/speculative.py)",
+    "deliverable": "The four core test classes (`SpeculativeMathTest`, `SpeculativeLoopTest`, `QuantizationTest`, `ServingParetoTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`SpeculativeMathStretchTest`, `SpeculativeLoopStretchTest`, `QuantizationStretchTest`, `ServingParetoStretchTest`) verify after-class functions.",
+    "starter_status": "bundled_runnable"
+  },
+  "objectives": [
+    {
+      "objective_id": "L22.O1",
+      "bloom": "analyze",
+      "text": "Derive the speculative-decoding accept/resample rule and show it preserves the target distribution.",
+      "concept_ids": [
+        "inf.speculative_decoding",
+        "math.probability_basics"
+      ]
+    },
+    {
+      "objective_id": "L22.O2",
+      "bloom": "apply",
+      "text": "Implement speculative decoding, measure acceptance, and estimate speedup accounting for cache synchronization.",
+      "concept_ids": [
+        "inf.speculative_decoding",
+        "inf.kv_cache"
+      ]
+    },
+    {
+      "objective_id": "L22.O3",
+      "bloom": "apply",
+      "text": "Implement int8 and int4 quantization and compare weight and output errors.",
+      "concept_ids": [
+        "inf.quantization",
+        "sys.mixed_precision",
+        "math.matrix_norms"
+      ]
+    },
+    {
+      "objective_id": "L22.O4",
+      "bloom": "evaluate",
+      "text": "Build a quality-versus-latency-versus-memory table and recommend a serving configuration.",
+      "concept_ids": [
+        "inf.quantization",
+        "inf.speculative_decoding",
+        "sys.roofline_model"
+      ]
+    }
+  ],
+  "teaches": [
+    "inf.speculative_decoding",
+    "inf.quantization"
+  ],
+  "previews": [],
+  "reviews": [
+    "math.probability_basics",
+    "math.floating_point",
+    "sys.roofline_model"
+  ],
+  "assumes": [
+    "inf.kv_cache",
+    "inf.paged_attention_batching",
+    "math.probability_basics",
+    "math.floating_point",
+    "sys.mixed_precision",
+    "math.matrix_norms",
+    "jax.control_flow",
+    "autodiff.custom_rules",
+    "inf.partitioning_pope"
+  ],
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 50,
+    "manim": 2,
+    "paper": 9,
+    "quiz": 11,
+    "reading": 25,
+    "recap": 3,
+    "video": 15
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "duration_min": 3,
+      "kind": "reading",
+      "title": "Orientation: two ways to beat the decode memory wall",
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**Lecture 21 exposed the physics of low-batch decode:** at batch one, dense bf16 linear layers can be limited by streaming `2 · P` weight bytes even when compute is largely idle. When you cannot increase batch size `B` (for instance, a single user streaming a long reasoning trace), consider two levers.\n\n1. **Emit more tokens per weight read (exact):** *speculative decoding* drafts `γ` candidate tokens with a tiny model and verifies them in one parallel target forward pass — preserving the exact target distribution `p(x)`.\n2. **Move fewer bytes per weight read (approximate):** *quantization* stores weights (and optionally activations or KV cache) in 8 or 4 bits instead of 16, cutting HBM traffic by 2–4×.\n\n**Plan.** A · Speculative decoding math and exactness proof (0:00–0:31) → B · JAX speculative loop and KV rollback (0:31–0:56) → break → C · Post-training quantization: INT8, INT4, FP8 and STE (0:59–1:32) → D · Combining levers on the quality–latency–memory Pareto frontier (1:32–1:57) → recap.\n\n**Contract.** Prove distributional equality for speculative decoding in exact arithmetic; a statistical test can detect mistakes, not prove equality. Quantization is lossy: measure perturbations and label any assumed perplexity deltas in the cost table. Start with a small example in class and complete the implementations after class."
+      },
+      "tutor_context": "Orientation for L22 linking L21's memory-bound decode diagnosis to speculative decoding (lossless) and quantization (lossy).",
+      "segment_id": "L22.S01",
+      "order": 1,
+      "start_min": 0,
+      "tier": 5
+    },
+    {
+      "duration_min": 5,
+      "kind": "video",
+      "title": "vLLM: following a speculative request",
+      "objective_ids": [
+        "L22.O1"
+      ],
+      "concept_ids": [
+        "inf.speculative_decoding"
+      ],
+      "content": {
+        "media_id": "L22.V1",
+        "start_s": 360,
+        "end_s": 660,
+        "notes_md": "Return to the vLLM talk, now following just one request. Draw a draft of three tokens, reject the second and mark which KV slots may still be read. What if all three pass?"
+      },
+      "tutor_context": "vLLM: following a speculative request. Return to the vLLM talk, now following just one request. Draw a draft of three tokens, reject the second and mark which KV slots may still be read. What if all three pass?",
+      "segment_id": "L22.S02",
+      "order": 2,
+      "start_min": 3,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: Speculative Decoding (Leviathan et al.)",
+      "objective_ids": [
+        "L22.O1"
+      ],
+      "concept_ids": [
+        "inf.speculative_decoding"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§2–§3):** autoregressive decoding is starved by memory bandwidth, not arithmetic, so scoring `γ` candidate tokens concurrently with a target model `p` takes roughly the same wall time as scoring 1 token. A much smaller, faster approximation model `q` proposes `γ` tokens autoregressively; `p` then evaluates all `γ` prefixes in parallel and accepts each draft token `x` with probability `min(1, p(x) ÷ q(x))`. At the first rejection, a replacement token is drawn from the normalized residual `max(0, p(x) − q(x))` and the remaining drafts are discarded; if all `γ` pass, one free bonus token is sampled directly from `p` at position `γ + 1`. The resulting sample stream is provably identical in distribution to running `p` alone — requiring zero retraining of the target model.\n\n**Why it matters here:** because exact rejection sampling adds zero quality bias, speculative decoding can improve latency on predictable tokens when verification fits below `B_crit` and the time saved exceeds drafting and synchronization costs.\n\n**Hands-on replication prompt (Leviathan et al. Thm 3.8 & App. A.1):** Sample `100,000` draws from modified rejection sampling for `p = [0.4, 0.35, 0.25]` and `q = [0.8, 0.1, 0.1]`, verify TV distance to `p` is `< 0.005`, and match mean accepted draft length against `(1 − α^(γ+1)) / (1 − α)`.",
+        "attribution": "Leviathan, Kalman & Matias, Fast Inference from Transformers via Speculative Decoding, arXiv:2211.17192, §2–§3. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2211.17192",
+        "section": "§2 Speculative Decoding & §3 Analysis"
+      },
+      "tutor_context": "Paraphrased summary of Leviathan et al. (2022) modified rejection sampling and lossless equivalence.",
+      "segment_id": "L22.S03",
+      "order": 3,
+      "start_min": 8,
+      "tier": 5,
+      "proposition_ids": [
+        "P-inf-speculative-exact"
+      ],
+      "prediction": {
+        "prompt_md": "Before reading speculative decoding: in speculative decoding, if the draft model proposes token x with probability q(x) = 0.8 while the target model gives p(x) = 0.4, with what probability do you accept x—and if you reject x, why can't you simply resample from the raw target distribution p(·)?",
+        "hint_md": "Check the total probability of emitting a token y across BOTH paths (accepted as draft + emitted after rejection).",
+        "expected_key_idea_md": "Accept x with probability p(x)/q(x) = 0.4/0.8 = 0.5 (so x's acceptance probability is already q(x)·(p(x)/q(x)) = 0.4 = p(x)!). If you resampled from raw p(·) on rejection, over-proposed tokens like x would get extra mass above p(x). Resampling from norm(max(0, p − q)) redistributes mass strictly to under-proposed tokens (where p > q), keeping the output distribution *exactly* p(·)."
+      }
+    },
+    {
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Modified rejection sampling: exactness proof and speedup formula",
+      "objective_ids": [
+        "L22.O1"
+      ],
+      "concept_ids": [
+        "inf.speculative_decoding",
+        "math.probability_basics"
+      ],
+      "content": {
+        "body_md": "**Four lines of algebra prove speculative decoding never biases `p(x)`.** Fix a prefix and write `q(x)` for the draft distribution and `p(x)` for the target distribution over the vocabulary `V`.\n\n**1. The accept/resample rule.** Sample `x ~ q(x)`. Accept `x` with probability `a(x) = min(1, p(x) ÷ q(x))` (so if `p(x) ≥ q(x)`, always accept!). Otherwise reject `x` and draw a replacement from the normalized positive residual:\n\n`p'(x) = max(0, p(x) − q(x)) ÷ Z`,   where `Z = Σ_v max(0, p(v) − q(v))`.\n\n**2. Exact acceptance probability.** Notice `q(x) · min(1, p(x) ÷ q(x)) = min(p(x), q(x))`, so the overall acceptance rate is `α = Σ_v min(p(v), q(v))`. Since `p(v) − min(p(v), q(v)) = max(0, p(v) − q(v))`, summing over `V` gives the rejection probability:\n\n`1 − α = 1 − Σ_v min(p(v), q(v)) = Σ_v max(0, p(v) − q(v)) = Z`.\n\n**3. Marginal probability of emitting token `x`.** Add the two disjoint paths (accepted `x`, or rejected something and resampled `x`):\n\n`P(out = x) = q(x) · a(x) + (1 − α) · p'(x)`\n`           = min(p(x), q(x)) + Z · (max(0, p(x) − q(x)) ÷ Z)`\n`           = min(p(x), q(x)) + max(0, p(x) − q(x)) = p(x)`.\n\nWhen `Z = 0`, the models agree and rejection cannot occur. Exact equality holds for *every* `x ∈ V` — even when `q(x) = 0` and `p(x) > 0` (that token is never drafted, and is emitted purely via the residual `p'`), and when `q(x) > 0, p(x) = 0` (`a(x) = 0` and `p'(x) = 0`, so it is never emitted)! Also note `1 − α = ½ · Σ_v |p(v) − q(v)| = TV(p, q)`, the total variation distance between `p` and `q`.\n\n**4. Expected tokens and speedup.** Assuming i.i.d. acceptance rate `α` across `γ` drafted tokens, you always emit at least 1 token (the resampled correction at the first rejection) and up to `γ + 1` tokens (all `γ` accepted plus the bonus token):\n\n`E[#tokens] = 1 + α + α² + … + α^γ = (1 − α^(γ+1)) ÷ (1 − α)`  (for `α < 1`; equals `γ + 1` when `α = 1`).\n\nIf each draft step costs fraction `c` of a target single-token step, and verifying `γ + 1` tokens in parallel still costs `≈ 1` target step (because `B · (γ + 1) ≤ B_crit`), the idealized speedup, excluding cache synchronization, is:\n\n`speedup = E[#tokens] ÷ (γ · c + 1) = (1 − α^(γ+1)) ÷ ((1 − α) · (γ · c + 1))`.\n\n**Worked check.** With `α = 0.8`, `γ = 4`, and `c = 0.05` (draft is 20× faster): `E[#tokens] = (1 − 0.8⁵) ÷ 0.2 = (1 − 0.32768) ÷ 0.2 ≈ 3.36` tokens per round; round cost = `4 · 0.05 + 1 = 1.20` target steps; `speedup ≈ 3.36 ÷ 1.20 = 2.80×`! But when `B` is already near `B_crit`, verifying `γ + 1` tokens hits the compute roof and costs `> 1` target step — speculative decoding can actually *slow down* saturated high-batch serving because rejected tokens burn real FLOPs.",
+        "resource_ids": [
+          "R.arxiv.2211.17192",
+          "R.web.jax-ml-github-io-scaling-book-inference"
+        ]
+      },
+      "tutor_context": "Complete proof of speculative sampling exactness P(out=x)=p(x), expected tokens (1-α^(γ+1))/(1-α), speedup formula, worked example (α=0.8, γ=4, c=0.05 -> 2.80×), and high-batch compute-bound caveat.",
+      "segment_id": "L22.S04",
+      "order": 4,
+      "start_min": 11,
+      "tier": 5,
+      "proposition_ids": [
+        "P-inf-speculative-exact"
+      ]
+    },
+    {
+      "segment_id": "L22.S05",
+      "order": 5,
+      "start_min": 16,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: Speculative decoding & W4A16 quantization",
+      "tier": 5,
+      "objective_ids": [
+        "L22.O1"
+      ],
+      "concept_ids": [
+        "inf.speculative_decoding",
+        "math.probability_basics"
+      ],
+      "content": {
+        "media_id": "L22.M2",
+        "notes_md": "Study the diagram end-to-end (Speculative decoding & W4A16 quantization), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L22: Speculative decoding & W4A16 quantization."
+    },
+    {
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 1: accept/resample rule and speedup analytics",
+      "objective_ids": [
+        "L22.O1"
+      ],
+      "concept_ids": [
+        "inf.speculative_decoding",
+        "math.probability_basics"
+      ],
+      "content": {
+        "exercise_id": "L22.EX1"
+      },
+      "tutor_context": "Derive the accepted and residual masses on two tokens. Required: residual_distribution, verify_draft_tokens, expected_tokens_per_step, speculative_speedup, optimal_gamma. Optional: verify_marginal_exactness.",
+      "segment_id": "L22.S06",
+      "order": 6,
+      "start_min": 18,
+      "tier": 5
+    },
+    {
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Speculative decoding in JAX: static shapes, rollback and modern drafters",
+      "objective_ids": [
+        "L22.O2"
+      ],
+      "concept_ids": [
+        "inf.speculative_decoding",
+        "inf.kv_cache",
+        "jax.control_flow"
+      ],
+      "content": {
+        "body_md": "**The cache invariant.** At entry both cursors point just past the same committed prefix. The scalar `last_tok` has been emitted but not processed. Feed it to both models. On exit the caches include that input and exactly the accepted drafts. The new correction or bonus token stays outside both caches until the next round.\n\nFor one sequence, each model function takes IDs `[1, T]` and an L21 cache and returns logits `[1, T, V]` plus a cache advanced by `T`. Use a shared vocabulary, causal verification and room for `gamma + 1` writes. For JIT, close over the model functions and a static **positive** integer `gamma`; use ordinary target decoding for `gamma = 0`. Temperature is nonnegative; zero means greedy.\n\n```python\nimport jax\nimport jax.numpy as jnp\n\ndef verify_draft_tokens(draft_ids, p_probs, q_probs, u_draws):\n    gamma = draft_ids.shape[0]\n    idx = (jnp.arange(gamma), draft_ids)\n    p, q = p_probs[idx], q_probs[idx]\n    ratio = p / jnp.where(q > 0, q, 1.0)\n    accepted = (q > 0) & (u_draws < jnp.minimum(1.0, ratio))\n    n_acc = jnp.sum(jnp.cumprod(accepted.astype(jnp.int32)), dtype=jnp.int32)\n    # Pad q with zeros: the all-accepted case returns the target bonus law.\n    q_pad = jnp.concatenate([q_probs, jnp.zeros_like(p_probs[-1:])])\n    residual = jnp.maximum(0.0, p_probs[n_acc] - q_pad[n_acc])\n    mass = residual.sum()\n    norm = residual / jnp.where(mass > 0, mass, 1.0)\n    return n_acc, jnp.where(mass > 0, norm, p_probs[n_acc])\n\ndef speculative_round(target_fn, draft_fn, t_cache, d_cache, last_tok, key,\n                      gamma, temperature=1.0):\n    if gamma < 1:\n        raise ValueError('Use ordinary decoding for zero lookahead')\n    def probs(logits):\n        z = logits.astype(jnp.float32)\n        t = jnp.asarray(temperature, dtype=jnp.float32)\n        greedy = jax.nn.one_hot(z.argmax(-1), z.shape[-1], dtype=jnp.float32)\n        return jnp.where(t == 0, greedy, jax.nn.softmax(z / jnp.where(t > 0, t, 1.0)))\n\n    def draw(k, dist):\n        return jax.random.categorical(k, jnp.log(dist), mode='high').astype(jnp.int32)\n\n    def draft_body(carry, k):\n        tok, cache = carry\n        logits, cache = draft_fn(tok[None, None], cache)\n        q = probs(logits[0, 0])\n        nxt = draw(k, q)\n        return (nxt, cache), (nxt, q)\n\n    last_tok = jnp.asarray(last_tok, dtype=jnp.int32)\n    keys = jax.random.split(key, gamma + 2)\n    (_, dc), (drafts, q) = jax.lax.scan(\n        draft_body, (last_tok, d_cache), keys[:gamma])\n    inputs = jnp.concatenate([last_tok[None], drafts])\n    logits, tc = target_fn(inputs[None, :], t_cache)\n    p = probs(logits[0])\n    u = jax.random.uniform(keys[gamma], (gamma,), dtype=jnp.float32)\n    n_acc, dist = verify_draft_tokens(drafts, p, q, u)\n    corr_tok = draw(keys[gamma + 1], dist)\n\n    # The scan consumed last_tok and drafts[:-1], not drafts[-1].\n    dc = jax.lax.cond(n_acc == gamma,\n                      lambda c: draft_fn(drafts[-1][None, None], c)[1],\n                      lambda c: c, dc)\n    pos = t_cache.pos + 1 + n_acc\n    emitted_tokens = jnp.full((gamma + 1,), -1, dtype=jnp.int32)\n    kept = jnp.where(jnp.arange(gamma) < n_acc, drafts, -1)\n    emitted_tokens = emitted_tokens.at[:gamma].set(kept).at[n_acc].set(corr_tok)\n    return emitted_tokens, n_acc, tc._replace(pos=pos), dc._replace(pos=pos)\n```\n\n- **First rejection at index `i`:** both cursors become `old_pos + 1 + i`. Ignore stale slots beyond the cursor. Commit only the first `n_acc + 1` output IDs; the final valid one becomes the next `last_tok`. Never embed the `−1` padding.\n- **All accepted:** only then run one more draft step to cache the last draft. With independent acceptance and no overlap, add `α^γ · c` to the idealized round cost, not `c` on every rejection. Profile batched variants separately: `vmap` can turn a conditional into selection.\n- **Sampling:** use the actual float32 proposal law and the intended target law, including any truncation. Uniform draws lie in `[0, 1)`: strict `<` prevents accepting a zero-probability token even when `u = 0`. Finite precision still limits tail fidelity.\n\n**Beyond a separate draft model.** Medusa uses parallel heads, DeepSeek-V3 uses sequential multi-token prediction modules, and EAGLE-style drafters predict features autoregressively. Tree verification scores multiple continuations under a branch-aware mask; prompt lookup can propose repeated spans without another neural model.",
+        "resource_ids": [
+          "R.arxiv.2211.17192",
+          "R.web.docs-jax-dev-en-latest-201-control-flow-html"
+        ]
+      },
+      "tutor_context": "Trace a single-sequence speculative round: strict acceptance, first rejection, rollback versus conditional last-draft catch-up, and the unconsumed next token.",
+      "segment_id": "L22.S07",
+      "order": 7,
+      "start_min": 31,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: speculative decoding math and exactness",
+      "objective_ids": [
+        "L22.O1",
+        "L22.O2"
+      ],
+      "concept_ids": [
+        "inf.speculative_decoding",
+        "math.probability_basics"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L22.Q01",
+          "L22.Q02",
+          "L22.Q03"
+        ]
+      },
+      "tutor_context": "Acceptance when p exceeds q, expected emitted tokens, and the two-token residual distribution.",
+      "segment_id": "L22.S08",
+      "order": 8,
+      "start_min": 36,
+      "tier": 5
+    },
+    {
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 2: speculative decoding loop and distribution parity test",
+      "objective_ids": [
+        "L22.O2"
+      ],
+      "concept_ids": [
+        "inf.speculative_decoding",
+        "inf.kv_cache"
+      ],
+      "content": {
+        "exercise_id": "L22.EX2"
+      },
+      "tutor_context": "Trace both cache cursors on rejection and on full acceptance. Required: speculative_round, speculative_generate, chi_squared_parity_test. Optional: ngram_prompt_lookup_drafter.",
+      "segment_id": "L22.S09",
+      "order": 9,
+      "start_min": 39,
+      "tier": 5
+    },
+    {
+      "duration_min": 4,
+      "kind": "video",
+      "title": "Speculative decoding in production latency stacks",
+      "objective_ids": [
+        "L22.O2",
+        "L22.O4"
+      ],
+      "concept_ids": [
+        "inf.speculative_decoding"
+      ],
+      "content": {
+        "media_id": "L22.V2",
+        "start_s": 2227,
+        "end_s": null,
+        "notes_md": "Watch ~4 minutes starting at 37:07 ('Speculative decoding and bigger models'). Take the latency budget from L21: how small must draft cost be for two accepted tokens per verification to improve latency, and why might a production measurement differ?"
+      },
+      "tutor_context": "Practical speculative decoding trade-offs from Hamel Husain latency talk.",
+      "segment_id": "L22.S10",
+      "order": 10,
+      "start_min": 52,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: stand up, then switch from steps to bits",
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. In the first hour we cut the *number* of sequential memory reads; after the break we shrink the *size* of every memory read with quantization."
+      },
+      "tutor_context": "Mid-lecture break transitioning from speculative decoding to quantization.",
+      "segment_id": "L22.S11",
+      "order": 11,
+      "start_min": 56,
+      "tier": 5
+    },
+    {
+      "duration_min": 6,
+      "kind": "video",
+      "title": "Distillation, quantization and pruning (CMU 11-711, opening)",
+      "objective_ids": [
+        "L22.O3"
+      ],
+      "concept_ids": [
+        "inf.quantization",
+        "math.floating_point"
+      ],
+      "content": {
+        "media_id": "L22.V3",
+        "start_s": 0,
+        "end_s": 360,
+        "notes_md": "Compare pruning, distillation and quantization. Which can shrink the bytes read for a fixed matrix without changing its shape?"
+      },
+      "tutor_context": "CMU 11-711 lecture by Vijay Viswanathan introducing quantization and compression.",
+      "segment_id": "L22.S12",
+      "order": 12,
+      "start_min": 59,
+      "tier": 5
+    },
+    {
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Quantization: affine maps, group granularity, FP8 and outliers",
+      "objective_ids": [
+        "L22.O3"
+      ],
+      "concept_ids": [
+        "inf.quantization",
+        "sys.mixed_precision",
+        "math.floating_point",
+        "autodiff.custom_rules"
+      ],
+      "content": {
+        "body_md": "**Uniform affine quantization maps a real interval onto `2^b` integers using a scale `s` and optional zero-point `z`.** In **symmetric** signed `b`-bit quantization (`z = 0`, `q_max = 2^(b−1) − 1`, so 127 for int8 and 7 for int4):\n\n`s = max(|x|) ÷ q_max`,   `q = clip(round(x ÷ s), −q_max, q_max)`,   `x̂ = s · q`.\n\nIn **asymmetric** quantization (useful for skewed distributions like post-ReLU activations or KV caches): `s = (x_max − x_min) ÷ (2^b − 1)`, `z = clip(round(−x_min ÷ s), 0, 2^b − 1)`, `x̂ = s · (q − z)`.\n\n**Why granularity rescues INT4.** One single outlier weight of magnitude `10.0` in a matrix whose typical values are `0.2` forces `s = 10/7 ≈ 1.43`, collapsing 99% of weights to `0` or `±1`! Shrinking the group that shares a scale `s` isolates outliers:\n\n- **Per-tensor:** 1 scale for the whole matrix — tiny metadata, terrible accuracy at int4.\n- **Per-channel (one scale per output column in `[in_dim, out_dim]`):** 1 scale per neuron — standard for W8A16.\n- **Group-wise (e.g., `g = 128` weights along the input axis):** 1 bf16/fp16 scale per 128 weights costs only `16 ÷ 128 = 0.125` extra bits/weight (or `0.25` bits/weight if storing an asymmetric fp16 zero-point too), so W4A16-g128 is ≈ `4.125` effective bits/weight — a **3.88×** shrink from bf16!\n\n**Naming the precision regimes (`W<w>A<a>`):**\n\n- **W8A16 / W4A16 (weight-only PTQ):** weights stay packed in HBM and dequantize on the fly to bf16 inside registers/SRAM before hitting bf16 tensor cores. Easy to calibrate, big wins at small batch.\n- **W8A8 (INT8 or FP8):** both weights and activations are quantized, unlocking 2× higher tensor-core peak FLOP/s on supported hardware such as H100. FP8 uses **E4M3** (1 sign, 4 exponent, 3 mantissa; max 448 — higher precision for weights/activations) and **E5M2** (max 57,344 — wider range for gradients).\n- **KV-cache quantization (KV8 / KV4):** directly extends maximum batch size and context length at long `S`; per-token or per-head-group scaling handles key-channel outliers.\n\n**Handling outliers and quantization-aware training (QAT).** Large LLMs develop systematic outlier activation channels (10–100× larger than typical channels). *SmoothQuant* migrates difficulty mathematically from activations into weights (`X · W = (X · diag(s)⁻¹) · (diag(s) · W)`). *AWQ* rescales the ~1% salient weight channels (identified by activation magnitude) before rounding. *GPTQ* uses the inverse input Hessian `H⁻¹ = (Xᵀ X + λI)⁻¹` to compensate rounding error on one input row by adjusting the remaining unquantized rows in our `X @ W` convention. When PTQ still loses too much quality (e.g., sub-4-bit), **QAT** simulates `q → x̂` in the forward pass and bypasses the zero-everywhere derivative of `round` with the **straight-through estimator (STE)** (Lecture 4):\n\n```python\ndef fake_quant_sym_group(w: jax.Array, bits: int = 4, group_size: int = 128) -> jax.Array:\n    # w: [in_dim, out_dim]; group consecutive input features per output.\n    in_dim, out_dim = w.shape\n    if group_size <= 0 or in_dim % group_size:\n        raise ValueError('group_size must divide in_dim')\n    g = w.astype(jnp.float32).reshape(-1, group_size, out_dim)\n    q_max = (1 << (bits - 1)) - 1\n    scale = jnp.maximum(jnp.max(jnp.abs(g), axis=1, keepdims=True) / q_max, 1e-8)\n    q = jnp.clip(jnp.round(g / scale), -q_max, q_max)\n    w_hat = (q * scale).reshape(w.shape).astype(w.dtype)\n    return w + jax.lax.stop_gradient(w_hat - w)  # identity gradient through w\n```\n\nMeasure quantization damage both locally (relative Frobenius error `‖W − Ŵ‖_F ÷ ‖W‖_F` and activation-weighted output error `‖X·W − X·Ŵ‖_F ÷ ‖X·W‖_F`) and end-to-end (validation perplexity and task accuracy — never weight error alone, because sensitive layers matter far more!).",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-inference",
+          "R.web.oreilly-com-library-view-natural-language-processing-9781098136789"
+        ]
+      },
+      "tutor_context": "Quantization deep dive: symmetric/asymmetric affine mapping, group-wise metadata overhead (4.125 bpp), W4A16/W8A16/W8A8/FP8 E4M3 vs E5M2, SmoothQuant/AWQ/GPTQ, STE via lax.stop_gradient, and error norms.",
+      "segment_id": "L22.S13",
+      "order": 13,
+      "start_min": 65,
+      "tier": 5,
+      "prediction": {
+        "prompt_md": "Before reading: why does AWQ scale *up* the ~1% most salient weight channels (and divide the corresponding input activations by the same factor s > 1: (x/s)·(s·w) = x·w) before INT4 quantization—instead of storing those 1% weights in fp16?",
+        "hint_md": "Think about both relative quantization rounding error when multiplying by s > 1 and GPU/TPU kernel efficiency for mixed-precision irregular indices.",
+        "expected_key_idea_md": "Scaling a salient weight channel up by s > 1 reduces its expected quantization error by the ratio `Δ′ / (s · Δ)` (which reduces to `1 / s` when the group step size `Δ′ ≈ Δ` is unchanged by scaling a few salient channels) (while mathematically preserving the exact product x·w via 1/s on the input, folded into the preceding norm). Keeping the entire matrix uniformly INT4 avoids slow, irregular mixed-precision sparse-index kernels."
+      },
+      "proposition_ids": [
+        "P-inf-quantization-outliers"
+      ]
+    },
+    {
+      "segment_id": "L22.S14",
+      "order": 14,
+      "start_min": 71,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: Speculative decoding: lossless draft-and-verify rejection sampling",
+      "tier": 5,
+      "objective_ids": [
+        "L22.O3"
+      ],
+      "concept_ids": [
+        "inf.quantization",
+        "sys.mixed_precision",
+        "math.floating_point",
+        "autodiff.custom_rules"
+      ],
+      "content": {
+        "media_id": "L22.M1",
+        "notes_md": "Watch this narrated animation (47s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L22: Speculative decoding: lossless draft-and-verify rejection sampling."
+    },
+    {
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: Fine-grained FP8 quantization (DeepSeek-V3)",
+      "objective_ids": [
+        "L22.O3"
+      ],
+      "concept_ids": [
+        "inf.quantization",
+        "sys.mixed_precision"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§3.3):** coarse per-tensor FP8 (E4M3) suffers from overflow and underflow when outlier activations or weights appear in a large Transformer layer. DeepSeek-V3 instead applies fine-grained **tilewise** scaling to activations (`1 × 128` elements per scale) and **blockwise** scaling to weights (`128 × 128` elements per scale), paired with periodic high-precision FP32 promotion of partial GEMM accumulations so reduced-precision tensor-core accumulators do not drift over long inner dimensions. Sensitive components — embeddings, output head, MoE gating, normalization, and attention operators — remain in higher precision (bf16/fp32).\n\n**Why it matters here:** the same principle governs both FP8 training and INT4/FP8 serving — keep sensitive bottleneck layers in high precision, shrink the scaling tile to quarantine outliers, and accumulate matmuls in FP32.",
+        "attribution": "DeepSeek-AI, DeepSeek-V3 Technical Report, arXiv:2412.19437, §3.3. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2412.19437",
+        "section": "§3.3 FP8 Training"
+      },
+      "tutor_context": "Paraphrased DeepSeek-V3 §3.3 fine-grained FP8 (1×128 activation tiles, 128×128 weight blocks, FP32 accumulation promotion, sensitive layers kept in bf16/fp32).",
+      "segment_id": "L22.S15",
+      "order": 15,
+      "start_min": 73,
+      "tier": 5,
+      "proposition_ids": [
+        "P-sys-mixed-precision-fp8",
+        "P-inf-quantization-outliers"
+      ]
+    },
+    {
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 3: symmetric & group-wise INT8/INT4 quantization and STE",
+      "objective_ids": [
+        "L22.O3"
+      ],
+      "concept_ids": [
+        "inf.quantization",
+        "math.matrix_norms",
+        "autodiff.custom_rules"
+      ],
+      "content": {
+        "exercise_id": "L22.EX3"
+      },
+      "tutor_context": "Work through one output column with two input groups. Required: quantize_symmetric, dequantize_symmetric, fake_quant_ste, quantize_linear_pytree, effective_bits_per_weight. Optional: smoothquant_scale.",
+      "segment_id": "L22.S16",
+      "order": 16,
+      "start_min": 76,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: quantization scales, overhead and FP8",
+      "objective_ids": [
+        "L22.O3"
+      ],
+      "concept_ids": [
+        "inf.quantization",
+        "math.floating_point"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L22.Q04",
+          "L22.Q05",
+          "L22.Q06"
+        ]
+      },
+      "tutor_context": "Check-in 2: group-wise INT4 metadata bits/weight, STE gradient behavior, and remedial floating-point bf16/fp8 exponent-vs-mantissa question.",
+      "segment_id": "L22.S17",
+      "order": 17,
+      "start_min": 89,
+      "tier": 5
+    },
+    {
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Putting it together: how quantization shifts the roofline and B_crit",
+      "objective_ids": [
+        "L22.O4"
+      ],
+      "concept_ids": [
+        "inf.quantization",
+        "inf.speculative_decoding",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "body_md": "**Weight-only quantization (W4A16) *lowers* the critical batch size; compute-quantized W8A8/FP8 *preserves* it while doubling peak FLOP/s.** Check the algebra on an H100 SXM (`BW = 3.35 TB/s`, bf16 peak `= 989 TFLOP/s`, FP8 peak `= 1,979 TFLOP/s`) for a weight-dominated linear layer:\n\n- **BF16 (W16A16):** `b_w = 2`, `I = 2·B ÷ 2 = B`, ridge `R = 295` → `B_crit ≈ 295`.\n- **W8A16 (weight-only INT8):** `b_w = 1`, compute still uses bf16 tensor cores (`R = 295`), `I = 2·B ÷ 1 = 2·B` → `B_crit ≈ 148`. Twice as fast for `B < 148`; *identical* throughput to BF16 once `B ≥ 295`!\n- **W4A16 (weight-only INT4):** `b_w = 0.5`, compute still bf16 (`R = 295`), `I = 2·B ÷ 0.5 = 4·B` → `B_crit ≈ 74` (ignoring dequant overhead). Up to 4× faster latency at `B = 1`, yet *zero* FLOP speedup at `B ≥ 295` — though it still frees 75% of weight HBM for KV caches or lets a 70B model fit on 1 chip (≈ 36 GB) instead of 2–4 chips!\n- **FP8 (W8A8):** `b_w = 1`, compute uses FP8 tensor cores (`R ≈ 591`), `I = 2·B` → `B_crit ≈ 295`. Twice as fast at *both* `B = 1` (half weight bytes) *and* `B = 512` (double peak FLOP/s)!\n\n**Interaction with speculative decoding.** Because W4A16 cuts `B_crit` from 295 down to 74, a speculative verifier with `γ = 5` hits the compute roof at `B = 74 ÷ 6 ≈ 12` concurrent requests instead of `295 ÷ 6 ≈ 49`. Evaluate both in one table. These are hypotheses to test, not universal winners:\n\n- **Interactive low-batch (`B = 1–8`, strict ITL):** W4A16-g128 + speculative decoding (`γ = 4–6`) can give compounding speedups (fewer bytes per step *and* more tokens per step).\n- **High-throughput batch (`B = 128–512`, cost-sensitive):** FP8/W8A8 + KV8 (no speculation, or `γ = 1–2` only when idle) can maximize tokens per chip-second.\n- **Quality-critical reasoning / math:** keep BF16 or FP8 (or verify W4A16 specifically on verifiable math/code accuracy, not only WikiText perplexity — low-bit PTQ hurts multi-step arithmetic disproportionately).\n\n**2027 Research-Engineer Callout — Knowledge Distillation for Serving Efficiency:** Quantization and speculative decoding accelerate a fixed architecture, while **knowledge distillation** shrinks `N` itself. Modern frontier releases pair a large teacher (e.g. 671B MoE or frontier reasoning model) with compact 7B–32B students via (a) **logit-level KL distillation** (reverse/forward KL on teacher probabilities, optionally on-policy from student rollouts) and (b) **verified reasoning-trace SFT distillation** (DeepSeek-R1 §2.4, teaching small dense models strong chain-of-thought habits before W4A16/FP8 deployment).",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-inference",
+          "R.web.oreilly-com-library-view-ai-engineering-9781098166298"
+        ]
+      },
+      "tutor_context": "Roofline math for W16A16 (B_crit=295), W8A16 (148), W4A16 (74), FP8 W8A8 (295 at 2× peak), and joint interaction with speculative decoding.",
+      "segment_id": "L22.S18",
+      "order": 18,
+      "start_min": 92,
+      "tier": 5,
+      "prediction": {
+        "prompt_md": "Before reading: you switch a 70B model from bf16 (W16A16) to W4A16 (4-bit weights dequantized to bf16 for compute on the same bf16 Tensor Cores). Predict what happens to (a) decode latency at B = 1 and (b) the critical batch size B_crit where decode transitions from memory-bound to compute-bound.",
+        "hint_md": "Weights are 4× fewer bytes in HBM, while peak bf16 FLOP/s is unchanged.",
+        "expected_key_idea_md": "(a) At B = 1, the ideal weight-read lower bound (bytes_read ÷ HBM_BW) drops by ~4× because HBM reads 4× fewer weight bytes (35 GB instead of 140 GB)—real wall-clock speedup is bounded above by this limit once KV-cache traffic, dequantization, and collective overhead enter. (b) Because weight-dominated arithmetic intensity jumps 4× (I ≈ 4·B) at fixed peak FLOP/s, B_crit drops by ~4× (e.g. from ~295 down to ~74 on H100, or ~240 to ~60 on TPU v5e, ~166 to ~42 on TPU v5p)—above B_crit, W4A16 hits the same bf16 compute roof as W16A16."
+      },
+      "proposition_ids": [
+        "P-inf-quantization-outliers",
+        "P-sys-roofline-ridge"
+      ]
+    },
+    {
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: INT8 weight quantization & Pareto serving (Pope et al.)",
+      "objective_ids": [
+        "L22.O4",
+        "L22.O3"
+      ],
+      "concept_ids": [
+        "inf.quantization",
+        "inf.partitioning_pope"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§3.6 & §4):** because low-batch Transformer decoding is limited by loading weights from HBM rather than executing tensor-core FLOPs, quantizing weights to 8-bit integers (with bf16 activations and cheap on-chip dequantization) nearly halves both model-weight memory footprint and weight-load latency on large models like PaLM-540B with minimal perplexity regression. Importantly, the authors report weight quantization as a shift of the *entire* MFU-versus-latency Pareto curve: lower weight bytes simultaneously unlock tighter per-token latencies and reduce the minimum chip count needed to hold the model, while higher-batch points remain bounded by activation compute and KV-cache traffic.\n\n**Why it matters here:** never judge a serving optimization by a single `B = 1` benchmark; report its full `(quality, ITL, chip-sec/tok, HBM)` tuple across batch sizes.",
+        "attribution": "Pope et al., Efficiently Scaling Transformer Inference, arXiv:2211.05102, §3.6 & §4. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2211.05102",
+        "section": "§3.6 Quantization & §4 Case Study for PaLM Models"
+      },
+      "tutor_context": "Paraphrased Pope et al. §§3.6, 4.4 on INT8 weight-only quantization shifting the latency-vs-MFU Pareto curve.",
+      "segment_id": "L22.S19",
+      "order": 19,
+      "start_min": 98,
+      "tier": 5
+    },
+    {
+      "duration_min": 11,
+      "kind": "exercise",
+      "title": "Exercise 4: quality–latency–memory Pareto table and recommender",
+      "objective_ids": [
+        "L22.O4"
+      ],
+      "concept_ids": [
+        "inf.quantization",
+        "inf.speculative_decoding",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "exercise_id": "L22.EX4"
+      },
+      "tutor_context": "Compute the W4A16 and FP8 critical batches ignoring metadata. Required: quantized_decode_step, joint_spec_quant_metrics, recommend_config. Optional: sensitivity_per_layer_table.",
+      "segment_id": "L22.S20",
+      "order": 20,
+      "start_min": 101,
+      "tier": 5
+    },
+    {
+      "duration_min": 5,
+      "kind": "quiz",
+      "title": "Exit check: joint speculation, quantization and Pareto choices",
+      "objective_ids": [
+        "L22.O1",
+        "L22.O3",
+        "L22.O4"
+      ],
+      "concept_ids": [
+        "inf.speculative_decoding",
+        "inf.quantization",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L22.Q07",
+          "L22.Q08",
+          "L22.Q09",
+          "L22.Q10"
+        ]
+      },
+      "tutor_context": "Compare W4A16 and FP8 critical batches and explain saturated verification. Stretch: estimate speedup at three drafts and compare compute limits for a 70B model at batch 512.",
+      "segment_id": "L22.S21",
+      "order": 21,
+      "start_min": 112,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "recap",
+      "title": "Recap and the bridge to Lecture 23",
+      "objective_ids": [
+        "L22.O1",
+        "L22.O2",
+        "L22.O3",
+        "L22.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**What you can now do.**\n\n- Prove that speculative decoding's accept/resample rule preserves `p(x)` identically, compute `E[#tokens] = (1 − α^(γ+1)) ÷ (1 − α)`, and predict wall-clock speedup.\n- Implement a static-shape JAX speculative decoding loop with KV cursor rollback and verify it statistically against vanilla sampling.\n- Implement symmetric and group-wise INT8/INT4 quantization plus STE fake quantization, and budget scale metadata overhead and Frobenius/output error.\n- Explain why W4A16 drops `B_crit` by 4× while FP8 keeps `B_crit` constant at 2× peak FLOP/s, and pick a joint serving configuration from a quality–latency–memory Pareto table.\n\n**Next: Lecture 23** moves *upstream* from serving tricks to **architecture design**: once you own the serving cost model, you change the Transformer itself — **MoE** decouples total parameters from active FLOPs, **MLA** compresses the KV cache into a low-rank latent, **long-context** methods tame `T²`, and **multimodal projectors** bring images into the same token stream."
+      },
+      "tutor_context": "Recap of L22 and bridge to L23 frontier architectures.",
+      "segment_id": "L22.S22",
+      "order": 22,
+      "start_min": 117,
+      "tier": 5
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L22.M1",
+      "kind": "manim",
+      "title": "Speculative decoding: lossless draft-and-verify rejection sampling",
+      "file": "lecture_22/l22_speculative_draft_verify.mp4",
+      "duration_s": 47,
+      "alt": "Narrated Manim animation: Speculative decoding: lossless draft-and-verify rejection sampling.",
+      "bytes": 967193,
+      "chapters": [
+        {
+          "t_s": 1,
+          "title": "1. Why Parallel Verification Is Nearly Free"
+        },
+        {
+          "t_s": 13,
+          "title": "2. Draft-and-Verify Modified Rejection Sampling"
+        },
+        {
+          "t_s": 32,
+          "title": "3. Residual Resampling & Exact Target Distribution"
+        }
+      ],
+      "transcript_md": "Because single-token decode is strictly memory-bandwidth bound, checking five candidate tokens with a huge target model costs nearly the same wall-clock time as generating a single token on its own. Speculative decoding exploits that slack. A tiny, fast draft model proposes gamma tokens ahead, and the target verifies all of them in one parallel forward pass. Each token passes modified rejection sampling against ratio p over q. At the first rejection, we discard later drafts and resample from the normalized residual distribution, plus one bonus token when all pass. The output matches the exact target distribution with multi-X speedup."
+    },
+    {
+      "media_id": "L22.M2",
+      "kind": "diagram",
+      "title": "Speculative decoding & W4A16 quantization",
+      "file": "lecture_22/l22_speculative_decoding_w4a16.png",
+      "alt": "Technical architecture diagram: Speculative decoding & W4A16 quantization.",
+      "bytes": 1015935
+    },
+    {
+      "media_id": "L22.V1",
+      "kind": "youtube",
+      "title": "Lecture 22: Hacker's Guide to Speculative Decoding in VLLM",
+      "youtube_id": "9wNAgpX6z_4",
+      "url": "https://www.youtube.com/watch?v=9wNAgpX6z_4",
+      "resource_id": "R.yt.9wNAgpX6z_4",
+      "start_s": 360,
+      "end_s": 660,
+      "window_verified": false,
+      "chapters": [],
+      "speaker": "Cade Daniel (GPU MODE)",
+      "alt": "A vLLM contributor explains the interaction of continuous batching and speculative decoding."
+    },
+    {
+      "media_id": "L22.V2",
+      "kind": "youtube",
+      "title": "How to Reduce LLM Latency",
+      "youtube_id": "CKamabikBNs",
+      "url": "https://www.youtube.com/watch?v=CKamabikBNs",
+      "resource_id": "R.yt.CKamabikBNs",
+      "start_s": 2227,
+      "end_s": null,
+      "window_verified": true,
+      "chapters": [
+        {
+          "t_s": 2227,
+          "title": "Speculative decoding and bigger models"
+        }
+      ],
+      "speaker": "Hamel Husain & guest",
+      "alt": "Discussion of speculative decoding and latency trade-offs in production serving stacks."
+    },
+    {
+      "media_id": "L22.V3",
+      "kind": "youtube",
+      "title": "CMU Advanced NLP Fall 2024 (11): Distillation, Quantization, and Pruning",
+      "youtube_id": "DvVGkj4zhVU",
+      "url": "https://www.youtube.com/watch?v=DvVGkj4zhVU",
+      "resource_id": "R.yt.DvVGkj4zhVU",
+      "start_s": 0,
+      "end_s": 360,
+      "duration_s": 4440,
+      "window_verified": false,
+      "chapters": [],
+      "speaker": "Vijay Viswanathan",
+      "alt": "CMU 11-711 lecture introducing quantization, distillation, and pruning for language models."
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.arxiv.2211.17192",
+      "kind": "paper",
+      "title": "Fast Inference from Transformers via Speculative Decoding",
+      "url": "https://arxiv.org/abs/2211.17192",
+      "verified": true,
+      "authors": "Leviathan et al.",
+      "year": 2022,
+      "note": "Primary paper: modified rejection sampling proof, expected accepted tokens, and speedup formula."
+    },
+    {
+      "resource_id": "R.arxiv.2211.05102",
+      "kind": "paper",
+      "title": "Efficiently Scaling Transformer Inference",
+      "url": "https://arxiv.org/abs/2211.05102",
+      "verified": true,
+      "authors": "Pope et al.",
+      "year": 2022,
+      "note": "INT8 weight-only quantization and Pareto curves of latency vs MFU."
+    },
+    {
+      "resource_id": "R.arxiv.2412.19437",
+      "kind": "paper",
+      "title": "DeepSeek-V3 Technical Report",
+      "url": "https://arxiv.org/abs/2412.19437",
+      "verified": true,
+      "authors": "DeepSeek-AI",
+      "year": 2024,
+      "note": "§3.3: fine-grained FP8 (1×128 tilewise activations, 128×128 blockwise weights) and FP32 accumulation."
+    },
+    {
+      "resource_id": "R.arxiv.2407.08608",
+      "kind": "paper",
+      "title": "FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision",
+      "url": "https://arxiv.org/abs/2407.08608",
+      "verified": true,
+      "authors": "Shah et al.",
+      "year": 2024,
+      "note": "Optional: block quantization and incoherent processing for low-precision FP8 attention."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-inference",
+      "kind": "book",
+      "title": "All About Transformer Inference",
+      "url": "https://jax-ml.github.io/scaling-book/inference/",
+      "verified": true,
+      "note": "Roofline analysis for quantized serving and speculative verification."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-applied-inference",
+      "kind": "book",
+      "title": "Serving LLaMA 3-70B on TPUs",
+      "url": "https://jax-ml.github.io/scaling-book/applied-inference/",
+      "verified": true,
+      "note": "INT8/FP8 serving trade-offs on TPUs."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-201-control-flow-html",
+      "kind": "doc",
+      "title": "JAX Control Flow (lax.scan / cond)",
+      "url": "https://docs.jax.dev/en/latest/201/control-flow.html",
+      "verified": true,
+      "note": "Reference for `lax.scan` and `lax.while_loop` in EX2."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-ai-engineering-9781098166298",
+      "kind": "book",
+      "title": "AI Engineering: Building Applications with Foundation Models",
+      "url": "https://www.oreilly.com/library/view/ai-engineering/9781098166298/",
+      "verified": true,
+      "authors": "Chip Huyen",
+      "note": "Ch 9: Inference Optimization (quantization and speculative decoding)."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-natural-language-processing-9781098136789",
+      "kind": "book",
+      "title": "Natural Language Processing with Transformers (Revised Edition)",
+      "url": "https://www.oreilly.com/library/view/natural-language-processing/9781098136789/",
+      "verified": true,
+      "authors": "Lewis Tunstall, Leandro von Werra, Thomas Wolf",
+      "note": "Ch 8: Making Transformers Efficient in Production (quantization and distillation)."
+    },
+    {
+      "resource_id": "R.yt.DvVGkj4zhVU",
+      "kind": "video",
+      "title": "CMU Advanced NLP Fall 2024 (11): Distillation, Quantization, and Pruning",
+      "url": "https://www.youtube.com/watch?v=DvVGkj4zhVU",
+      "verified": true,
+      "authors": "Vijay Viswanathan",
+      "year": 2024,
+      "youtube_id": "DvVGkj4zhVU",
+      "approx_minutes": 74
+    },
+    {
+      "resource_id": "R.yt.CKamabikBNs",
+      "kind": "video",
+      "title": "How to Reduce LLM Latency",
+      "url": "https://www.youtube.com/watch?v=CKamabikBNs",
+      "verified": true,
+      "authors": "Hamel Husain & guest",
+      "year": 2026,
+      "youtube_id": "CKamabikBNs"
+    },
+    {
+      "resource_id": "R.yt.9wNAgpX6z_4",
+      "kind": "video",
+      "title": "Lecture 22: Hacker's Guide to Speculative Decoding in VLLM",
+      "url": "https://www.youtube.com/watch?v=9wNAgpX6z_4",
+      "verified": true,
+      "authors": "Cade Daniel (GPU MODE)",
+      "youtube_id": "9wNAgpX6z_4",
+      "note": "A vLLM contributor explains the interaction of continuous batching and speculative decoding."
+    },
+    {
+      "resource_id": "R.web.cs336-playlist",
+      "kind": "doc",
+      "title": "Stanford CS336 Spring 2025 Official YouTube Playlist (Stanford Online)",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_",
+      "verified": true,
+      "note": "Optional companion: the official Stanford CS336 lecture series."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L22.EX1",
+      "title": "Accept/resample rule and speculative speedup analytics",
+      "objective_ids": [
+        "L22.O1"
+      ],
+      "concept_ids": [
+        "inf.speculative_decoding",
+        "math.probability_basics"
+      ],
+      "est_min": 13,
+      "homework_min": 10,
+      "difficulty": "warm-up",
+      "test_class": "SpeculativeMathTest",
+      "functions": [
+        "residual_distribution",
+        "verify_draft_tokens",
+        "expected_tokens_per_step",
+        "speculative_speedup",
+        "optimal_gamma"
+      ],
+      "stretch_functions": [
+        "verify_marginal_exactness"
+      ],
+      "brief_md": "**In class (13 min):** Start with `residual_distribution`. Derive the accepted and residual masses on two tokens.\n\n**Homework (budget 10 min):** Implement the vectorized checks and search for the best lookahead. This is a first pass; allow additional time for testing and integration. Stretch work is optional.\n\nImplement the exact mathematics of Leviathan et al. in float32 JAX without Python control flow on traced values.\n\n- `residual_distribution(p, q)`: return normalized `max(0, p − q) ÷ Z`. When `p == q` (`Z == 0`), return `p` safely with no NaNs.\n- `verify_draft_tokens(draft_ids, p_probs, q_probs, u_draws)`: given `draft_ids [γ]`, `p_probs [γ+1, V]`, `q_probs [γ, V]`, and float32 uniform draws `u_draws [γ]` in `[0, 1)` (use strict `<`), return `(n_accepted, correction_dist)` where `correction_dist` is `p_probs[γ]` when `n_accepted == γ` and the residual at `n_accepted` otherwise.\n- `expected_tokens_per_step(alpha, gamma)`: return `(1 − α^(γ+1)) ÷ (1 − α)` (handle `alpha == 1.0` → `gamma + 1.0`).\n- `speculative_speedup(alpha, gamma, cost_ratio, verify_ratio=1.0)`: return the idealized `E[#tokens] ÷ (gamma · cost_ratio + verify_ratio)` before cache synchronization.\n- `optimal_gamma(alpha, cost_ratio, max_gamma=16)`: return the integer `γ ∈ [0, max_gamma]` maximizing `speculative_speedup`.",
+      "hints_md": "- Use `jnp.cumprod(accepted)` to mask out everything after the first rejection without a Python `break`.\n- Guard `p_at_d / q_at_d` when `q_at_d == 0` using `p_at_d / jnp.where(q_at_d > 0, q_at_d, 1.0)` and reject impossible proposals with `q_at_d == 0`.\n- Sanity check: for `alpha = 0.8, gamma = 4, cost_ratio = 0.05`, speedup ≈ `2.8013`.",
+      "done_when_md": "`SpeculativeMathTest` passes against your code (`LAB_STARTER=1`): With `p=[0.7,0.3]` and `q=[0.4,0.6]`, verify acceptance mass `[0.4,0.3]` plus residual mass `[0.3,0]` recovers `p`. Check that `p=q` produces no NaNs and that a zero-target draft is rejected even for `u=0`.",
+      "starter_file": "labs/lecture_22/exercises.py",
+      "test_file": "labs/lecture_22/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::SpeculativeMathTest",
+      "test_command_cwd": "labs/lecture_22",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "SpeculativeMathTest",
+      "target_module": "nanolm/serve/speculative.py"
+    },
+    {
+      "exercise_id": "L22.EX2",
+      "title": "Speculative decoding loop with KV rollback and parity test",
+      "objective_ids": [
+        "L22.O2"
+      ],
+      "concept_ids": [
+        "inf.speculative_decoding",
+        "inf.kv_cache"
+      ],
+      "est_min": 13,
+      "homework_min": 20,
+      "difficulty": "core",
+      "test_class": "SpeculativeLoopTest",
+      "functions": [
+        "speculative_round",
+        "speculative_generate",
+        "chi_squared_parity_test"
+      ],
+      "stretch_functions": [
+        "ngram_prompt_lookup_drafter"
+      ],
+      "brief_md": "**In class (13 min):** Start with `speculative_round`. Trace both cache cursors on rejection and on full acceptance.\n\n**Homework (budget 20 min):** Implement the loop and run greedy, stochastic and conditional checks. This is a first pass; allow additional time for testing and integration. Stretch work is optional.\n\nWire `verify_draft_tokens` into a full generation loop reusing the L21 `KVCache`.\n\n- `speculative_round(target_fn, draft_fn, t_cache, d_cache, last_tok, key, gamma, temperature=1.0)`: for `γ ≥ 1`, draft `γ` tokens and verify the input token and all drafts in one causal target call. Rewind both cursors on rejection. On all-accept only, consume the last draft in the draft model. Leave the correction or bonus unconsumed. Return `(emitted_tokens, n_accepted, t_cache_out, d_cache_out)` with valid length `n_accepted + 1` in a fixed `γ + 1` buffer.\n- `speculative_generate(target_fn, draft_fn, prompt_ids, max_new_tokens, gamma, key, temperature=1.0)`: prefill both caches through the penultimate prompt token, reserve room for a full final round, split a fresh key per round, truncate to `max_new_tokens` and report empirical acceptance rate `total_accepted ÷ total_drafted` and target forward-call count.\n- `chi_squared_parity_test(spec_counts, target_probs)`: given histogram counts over a small vocabulary (e.g., `V = 16`, `N = 20,000` draws) and exact target probabilities, compute Pearson's `χ² = Σ (O_i − E_i)² ÷ E_i`. Fail on any observation where `p_i = 0`; omit other zero-probability bins. Before inspecting counts, pool positive bins with `E_i < 5` together. If their total expectation is below 5 and another bin remains, merge them into the largest remaining bin (ties: lowest index). Return the statistic and `df = number of positive pooled bins − 1` for a fixed target. If fewer than two usable bins remain, use an exact or simulated multinomial test on the original support instead.",
+      "hints_md": "- At `temperature == 0.0`, test greedy parity: speculative decoding must reproduce the *exact* token sequence of `argmax` target decoding for *any* draft model (even a random one!).\n- Keep `t_cache.pos` and `d_cache.pos` strictly synchronized with the number of committed tokens already inserted into each cache.\n- Check that `target_calls <= max_new_tokens` (excluding prefill) always holds, and approaches `max_new_tokens / (gamma + 1)` when `draft == target`.\n- Draw fresh independent sequences from a fixed prefix. Test the first token against the exact target, then compare the second-token distributions conditional on at least two different first tokens. Set a significance level in advance, adjust for multiple tests and report counts and p-values; non-rejection alone is not proof.",
+      "done_when_md": "`SpeculativeLoopTest` passes against your code (`LAB_STARTER=1`): For `γ=3`, force 0, 2 and 3 accepts: both cursors advance by 1, 3 and 4 respectively. Compare both valid cache prefixes with a fresh prefill and verify the next round’s logits. Match greedy target sequences and report conditional parity results, including any zero-probability violations.",
+      "starter_file": "labs/lecture_22/exercises.py",
+      "test_file": "labs/lecture_22/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::SpeculativeLoopTest",
+      "test_command_cwd": "labs/lecture_22",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "SpeculativeLoopTest",
+      "target_module": "nanolm/serve/speculative.py"
+    },
+    {
+      "exercise_id": "L22.EX3",
+      "title": "Symmetric and group-wise INT8/INT4 quantization and STE",
+      "objective_ids": [
+        "L22.O3"
+      ],
+      "concept_ids": [
+        "inf.quantization",
+        "math.matrix_norms",
+        "autodiff.custom_rules"
+      ],
+      "est_min": 13,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "QuantizationTest",
+      "functions": [
+        "quantize_symmetric",
+        "dequantize_symmetric",
+        "fake_quant_ste",
+        "quantize_linear_pytree",
+        "effective_bits_per_weight"
+      ],
+      "stretch_functions": [
+        "smoothquant_scale"
+      ],
+      "brief_md": "**In class (13 min):** Start with `quantize_symmetric`. Work through one output column with two input groups.\n\n**Homework (budget 15 min):** Quantize a small model, reconstruct the projections and compare Frobenius and output errors. This is a first pass; allow additional time for testing and integration. Stretch work is optional.\n\nImplement post-training quantization over `nanolm` weight pytrees and measure error with matrix norms.\n\n- `quantize_symmetric(w, bits, group_size=None)`: return `(q, scales)` where `q` is `jnp.int8` in `[−q_max, q_max]` (`q_max = 2^(bits−1) − 1`). For `w[in_dim, out_dim]`, keep `q` the same shape. Group input rows along axis 0 into equal blocks of size `g = group_size` (default `in_dim`). Require `in_dim % g == 0`. Return float32 `scales[in_dim // g, out_dim]`, one per group per output column.\n- `dequantize_symmetric(q, scales, dtype=jnp.float32)`: infer `g = q.shape[0] // scales.shape[0]`, repeat scales down axis 0 and reconstruct `w_hat` matching `w.shape`.\n- `fake_quant_ste(w, bits, group_size=None)`: return `w + jax.lax.stop_gradient(w_hat − w)` and verify the gradient of the sum is `1` everywhere.\n- `quantize_linear_pytree(params, bits, group_size=128)`: select the L07 attention and MLP projections by path, not rank. For stacked projections `[L, in_dim, out_dim]`, map the matrix routine across layers. Skip embeddings, output head, biases and all norm gains, including stacked gains.\n- `effective_bits_per_weight(bits, group_size, scale_bits=16, symmetric=True)`: return float bits/weight including scale (and zero-point if asymmetric).",
+      "hints_md": "- Even for `bits = 4`, store unpacked integers in `jnp.int8` in `[-7, 7]` for clarity (and account for 4-bit packing in `effective_bits_per_weight`).\n- Handle all-zero groups by clamping `scale >= 1e-8` so `0 / 0` never produces NaN.\n- Compare `‖W − W_hat‖_F ÷ ‖W‖_F` for per-channel vs `group_size=128` when a single outlier of magnitude `10.0` is injected.",
+      "done_when_md": "`QuantizationTest` passes against your code (`LAB_STARTER=1`): For `[256, 3]` weights and `g=128`, check `[2, 3]` scales and finite reconstruction of a zero group. Confirm a single outlier changes only its group’s scale, STE gradients equal one, and embeddings and gains remain untouched. Compare INT8 and INT4 errors on identical inputs.",
+      "starter_file": "labs/lecture_22/exercises.py",
+      "test_file": "labs/lecture_22/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::QuantizationTest",
+      "test_command_cwd": "labs/lecture_22",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "QuantizationTest",
+      "target_module": "nanolm/serve/quant.py"
+    },
+    {
+      "exercise_id": "L22.EX4",
+      "title": "Quality–latency–memory Pareto table and recommender",
+      "objective_ids": [
+        "L22.O4"
+      ],
+      "concept_ids": [
+        "inf.quantization",
+        "inf.speculative_decoding",
+        "sys.roofline_model"
+      ],
+      "est_min": 11,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "ServingParetoTest",
+      "functions": [
+        "quantized_decode_step",
+        "joint_spec_quant_metrics",
+        "recommend_config"
+      ],
+      "stretch_functions": [
+        "sensitivity_per_layer_table"
+      ],
+      "brief_md": "**In class (11 min):** Start with `quantized_decode_step`. Compute the W4A16 and FP8 critical batches ignoring metadata.\n\n**Homework (budget 15 min):** Generate the Pareto table and test the recommendation under different constraints. This is a first pass; allow additional time for testing and integration. Stretch work is optional.\n\nCombine the L21 roofline with L22 speculation and quantization to pick an optimal serving configuration.\n\n- `quantized_decode_step(model, hw, w_bits, kv_bits, compute_peak_flops, batch, seq_len, group_size=128)`: return `(itl_s, tok_per_s, total_hbm_bytes, b_crit)` using `effective_bits_per_weight` for weights and `kv_bits / 8` for KV cache.\n- `joint_spec_quant_metrics(model, hw, cfg, batch, seq_len)`: account for verifying `batch · (γ + 1)` tokens in one target call (so when `batch · (γ + 1) > b_crit`, compute time grows!), add `(γ + α^γ) · draft_itl_s` for positive `γ` including expected catch-up (no draft cost at `γ=0`), and divide by `expected_tokens_per_step(α, γ)`.\n- `recommend_config(candidates, max_itl_s, max_hbm_bytes, max_ppl_delta)`: record whether perplexity deltas are measured or supplied for a worked example. Filter candidates meeting all three SLO constraints and return the one with minimum `chip_sec_per_tok` (or `None` if infeasible).",
+      "hints_md": "- For W4A16 on H100, pass `compute_peak_flops = 989e12` (bf16); for FP8 (W8A8), pass `compute_peak_flops = 1979e12`.\n- Include draft weights and cache when enabled, and reserve `γ + 1` new positions in both caches for verification.\n- Test whether `W4A16 + spec` wins at `B = 1` and FP8 without speculation at `B = 512`. Explain any change when acceptance or the quality cap falls.",
+      "done_when_md": "`ServingParetoTest` passes against your code (`LAB_STARTER=1`): Reproduce ideal H100 critical batches near 74 and 295. Include scale overhead in the final table, reject a cheap candidate above the quality cap, and check an impossible memory budget returns `None`.",
+      "starter_file": "labs/lecture_22/exercises.py",
+      "test_file": "labs/lecture_22/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::ServingParetoTest",
+      "test_command_cwd": "labs/lecture_22",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "ServingParetoTest",
+      "target_module": "nanolm/serve/pareto.py"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L22.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L22.S08",
+      "objective_ids": [
+        "L22.O1"
+      ],
+      "concept_ids": [
+        "inf.speculative_decoding"
+      ],
+      "prompt": "In speculative decoding, the draft model proposes token x with q(x) = 0.2 and the target model assigns p(x) = 0.5. What is the probability of accepting x?",
+      "choices": [
+        "0.2",
+        "0.4",
+        "1.0",
+        "0.5"
+      ],
+      "answer_index": 2,
+      "explanation": "Acceptance probability is min(1, p(x) ÷ q(x)) = min(1, 0.5 ÷ 0.2) = min(1, 2.5) = 1.0. Any under-drafted token is always accepted.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L22.Q02",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L22.S08",
+      "objective_ids": [
+        "L22.O1"
+      ],
+      "concept_ids": [
+        "inf.speculative_decoding"
+      ],
+      "prompt": "With lookahead γ = 2 and constant acceptance rate α = 0.5, what is the expected number of tokens emitted per speculative verification round (including the bonus/correction token)?",
+      "choices": [
+        "1.75",
+        "1.00",
+        "1.50",
+        "2.00"
+      ],
+      "answer_index": 0,
+      "explanation": "1 + α + α² = 1 + 0.5 + 0.25 = 1.75 tokens (equivalently (1 − 0.5³) ÷ 0.5 = 0.875 ÷ 0.5 = 1.75).",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L22.Q03",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L22.S08",
+      "objective_ids": [
+        "L22.O1"
+      ],
+      "concept_ids": [
+        "math.probability_basics"
+      ],
+      "prompt": "Over two tokens {A, B}, target p = [0.7, 0.3] and draft q = [0.4, 0.6]. What is the normalized residual distribution p'(x) ∝ max(0, p(x) − q(x))?",
+      "choices": [
+        "[0.7, 0.3]",
+        "[0.5, 0.5]",
+        "[0.0, 1.0]",
+        "[1.0, 0.0]"
+      ],
+      "answer_index": 3,
+      "explanation": "max(0, p − q) = [0.3, 0.0]; dividing by its sum 0.3 gives [1.0, 0.0]. All residual mass lies where p exceeds q.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L22.Q01"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.probability_basics"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.probability_basics",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L22.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L22.S17",
+      "objective_ids": [
+        "L22.O3"
+      ],
+      "concept_ids": [
+        "inf.quantization"
+      ],
+      "prompt": "Symmetric INT4 quantization stores one 16-bit (fp16) scale per group of 128 weights. What is the effective storage in bits per weight?",
+      "choices": [
+        "4.000 bits/weight",
+        "4.125 bits/weight",
+        "4.250 bits/weight",
+        "4.500 bits/weight"
+      ],
+      "answer_index": 1,
+      "explanation": "4 bits for each weight plus 16 ÷ 128 = 0.125 bits of scale metadata equals 4.125 bits/weight (4.250 would also store an fp16 zero-point).",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L22.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L22.S17",
+      "objective_ids": [
+        "L22.O3"
+      ],
+      "concept_ids": [
+        "inf.quantization",
+        "autodiff.custom_rules"
+      ],
+      "prompt": "In `y = w + jax.lax.stop_gradient(w_hat - w)`, what are the forward value of `y` and the gradient `∂y/∂w`?",
+      "choices": [
+        "Forward: w; gradient: 1",
+        "Forward: w_hat; gradient: 0",
+        "Forward: w_hat; gradient: 1",
+        "Forward: w − w_hat; gradient: −1"
+      ],
+      "answer_index": 2,
+      "explanation": "Forward evaluates w + (w_hat − w) = w_hat. `stop_gradient` zeros the second term's derivative, leaving ∂y/∂w = 1.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L22.Q06",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L22.S17",
+      "objective_ids": [
+        "L22.O3"
+      ],
+      "concept_ids": [
+        "math.floating_point"
+      ],
+      "prompt": "Compared with FP8 E4M3 (4 exponent, 3 mantissa bits), what does FP8 E5M2 (5 exponent, 2 mantissa bits) trade?",
+      "choices": [
+        "Wider dynamic range in exchange for coarser precision",
+        "Finer precision in exchange for smaller dynamic range",
+        "Half the memory footprint (4 bits instead of 8)",
+        "Zero rounding error on integers"
+      ],
+      "answer_index": 0,
+      "explanation": "An extra exponent bit greatly expands the representable range (useful for gradients), while one fewer mantissa bit halves precision.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L22.Q04"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.floating_point"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.floating_point",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L22.Q07",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L22.S21",
+      "objective_ids": [
+        "L22.O4"
+      ],
+      "concept_ids": [
+        "inf.quantization",
+        "sys.roofline_model"
+      ],
+      "prompt": "On an H100 (bf16 ridge ≈ 295 FLOPs/byte), switching linear layers from BF16 to weight-only W4A16 (dequantized to bf16 for compute) changes the critical batch size B_crit to roughly:",
+      "choices": [
+        "1,180 (4× higher)",
+        "295 (unchanged)",
+        "148 (2× lower)",
+        "74 (4× lower)"
+      ],
+      "answer_index": 3,
+      "explanation": "Loading 0.5 bytes/weight raises intensity to 4·B while peak stays bf16 (295), so 4·B = 295 gives B_crit ≈ 74.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L22.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L22.S21",
+      "objective_ids": [
+        "L22.O1",
+        "L22.O4"
+      ],
+      "concept_ids": [
+        "inf.speculative_decoding",
+        "sys.roofline_model"
+      ],
+      "prompt": "Why can speculative decoding degrade throughput when a server is already running at a saturated batch size B > B_crit?",
+      "choices": [
+        "Batching forces a new proposal distribution at every position",
+        "Rejected drafts waste compute on an already saturated verifier",
+        "Target probabilities are shared across unrelated sequences",
+        "Every accepted draft doubles the whole batch’s cache size"
+      ],
+      "answer_index": 1,
+      "explanation": "Above B_crit there is no idle compute left; verifying γ + 1 tokens takes proportionally longer, and every rejected token burns wasted FLOPs.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L22.Q09",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L22.S21",
+      "objective_ids": [
+        "L22.O1"
+      ],
+      "concept_ids": [
+        "inf.speculative_decoding"
+      ],
+      "prompt": "A draft model has cost ratio c = 0.1 per token and acceptance rate α = 0.8 (memory-bound regime, ignoring cache catch-up). Compare γ = 3 vs γ = 0 (no speculation). What is the approximate speedup at γ = 3?",
+      "choices": [
+        "≈ 1.48×",
+        "≈ 2.27×",
+        "≈ 2.95×",
+        "≈ 3.60×"
+      ],
+      "answer_index": 1,
+      "explanation": "E[#tokens] = (1 − 0.8⁴) ÷ 0.2 = 0.5904 ÷ 0.2 = 2.952. Round cost = 3·0.1 + 1 = 1.3. Speedup = 2.952 ÷ 1.3 ≈ 2.27×.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L22.Q02"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L22.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L22.S21",
+      "objective_ids": [
+        "L22.O3",
+        "L22.O4"
+      ],
+      "concept_ids": [
+        "inf.quantization",
+        "sys.roofline_model"
+      ],
+      "prompt": "A 70B model runs at B = 512 on an H100 cluster (compute-bound for linear layers). Ignoring KV cache, why does FP8 (W8A8) achieve higher throughput than W4A16 even though W4A16 weights are half the size?",
+      "choices": [
+        "FP8 doubles peak compute; W4A16 still uses bf16 arithmetic",
+        "FP8 halves activation traffic, making the step bandwidth-bound",
+        "W4A16 needs twice as many floating-point products per output",
+        "FP8 can reuse each weight across twice as many batch elements"
+      ],
+      "answer_index": 0,
+      "explanation": "At B = 512 both are compute-bound (not weight-bandwidth-bound), so FP8's 2× tensor-core peak (1,979 vs 989 TFLOP/s) dominates W4A16's smaller weights.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L22.Q07"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for L22, computed with course.json gap_policy at the mastery prior (0.3). The sidecar recomputes every number.",
+    "contrasts": [
+      {
+        "segment_id": "L22.S04",
+        "question": "What is a probability distribution?",
+        "primary_concept_id": "math.probability_basics",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 1,
+        "contrast_delta": 4,
+        "relation": "reviewed",
+        "gap_score": 2.8,
+        "severity": "severe",
+        "response": "Severe gap (reviewed T1 concept at T5): pause the rejection-sampling proof, inject the probability bridge and two pop questions, and illustrate p and q on a 2-token table."
+      },
+      {
+        "segment_id": "L22.S12",
+        "question": "What is a mantissa in floating point?",
+        "primary_concept_id": "math.floating_point",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 1,
+        "contrast_delta": 4,
+        "relation": "reviewed",
+        "gap_score": 2.8,
+        "severity": "severe",
+        "response": "Severe gap (reviewed T1 concept at T5): bridge sign/exponent/mantissa with bf16 vs FP8 E4M3/E5M2 before continuing quantization granularity."
+      },
+      {
+        "segment_id": "L22.S12",
+        "question": "What is a straight-through estimator?",
+        "primary_concept_id": "autodiff.custom_rules",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 2,
+        "contrast_delta": 3,
+        "relation": "assumed",
+        "gap_score": 2.1,
+        "severity": "severe",
+        "response": "Severe gap (assumed T2 prerequisite): explain `w + stop_gradient(w_hat - w)` and inject a bridge card linking back to L04 custom autodiff rules."
+      },
+      {
+        "segment_id": "L22.S04",
+        "question": "Why does speculative decoding never change the output distribution?",
+        "primary_concept_id": "inf.speculative_decoding",
+        "probe": "conceptual",
+        "t_lec": 5,
+        "t_q": 5,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: walk the identity min(p, q) + max(0, p − q) = p on a concrete 2-token example; inject nothing."
+      },
+      {
+        "segment_id": "L22.S16",
+        "question": "How does multi-head latent attention shrink the cache compared with low-bit weights?",
+        "primary_concept_id": "frontier.mla",
+        "probe": "conceptual",
+        "t_lec": 5,
+        "t_q": 5,
+        "contrast_delta": 0,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch (taught in L23): note that MLA reduces the number of stored scalars via a low-rank latent vector and composes orthogonally with FP8/INT8 quantization; add a stretch card pointing to L23."
+      }
+    ]
+  }
+}

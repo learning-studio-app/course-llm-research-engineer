@@ -1,0 +1,1429 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L08",
+  "number": 8,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P2",
+  "title": "Scaling laws: Chinchilla compute-optimal training and μP hyperparameter transfer",
+  "short_title": "Scaling laws, Chinchilla and μP",
+  "subtitle": "Forecasting loss from small sweeps, splitting a FLOP budget, and transferring learning rates across width",
+  "expected_tier": 3,
+  "duration_min": 120,
+  "summary": "Fit loss as a function of parameters and tokens on your own sweeps, choose a compute-optimal configuration for a fixed budget, and use μP so hyperparameters tuned small transfer to large widths.",
+  "builds_on": {
+    "lecture_ids": [
+      "L07",
+      "L01"
+    ],
+    "math": "The 6·N·D budget from L01 becomes the constraint of an optimisation; power-law fits use log-space least squares.",
+    "mental_model": "Before launching a run you should be able to predict its loss, cost and best learning rate.",
+    "codebase": "Adds `nanolm/scaling.py` (IsoFLOP and parametric fits, budget planner) and `nanolm/mup.py` (μP rules and the coordinate check); sweep scripts under `experiments/scaling/` drive the L07 model through the L06 optimizer."
+  },
+  "feeds_into": {
+    "lecture_id": "L09",
+    "math": "The chosen `(N, D, B, d, L)` configuration turns into exact matmul shapes `(M, K, N)` for arithmetic intensity and MFU in L09.",
+    "mental_model": "Phase 2 decided *what* to train and *at what learning rate*; Phase 3 begins by explaining *every millisecond* of executing that exact run on a GPU or TPU.",
+    "codebase": "L09 adds `nanolm/profile.py` and profiles the configuration selected by the `nanolm/scaling.py` planner (EX2) against the roofline model.",
+    "handoff_md": "L09 opens Phase 3 (single-accelerator performance) by taking the exact model configuration recommended by your `nanolm/scaling.py` planner (EX2) and placing every operation of its training step onto the GPU/TPU roofline in `nanolm/profile.py`."
+  },
+  "lab": {
+    "title": "labs/lecture_08 (experiments/scaling)",
+    "deliverable": "The four core test classes (`ScalingFitTest`, `BudgetPlannerTest`, `MupConfigTest`, `CoordCheckTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`ScalingFitStretchTest`, `BudgetPlannerStretchTest`, `MupConfigStretchTest`, `CoordCheckStretchTest`) verify after-class functions.",
+    "starter_status": "bundled_runnable"
+  },
+  "objectives": [
+    {
+      "objective_id": "L08.O1",
+      "bloom": "apply",
+      "text": "Run a small grid over model size `N` and tokens `D` and fit a power-law loss model `L(N, D)` plus IsoFLOP curves.",
+      "concept_ids": [
+        "train.scaling_laws",
+        "tfm.lm_objective",
+        "train.flop_memory_arithmetic"
+      ]
+    },
+    {
+      "objective_id": "L08.O2",
+      "bloom": "analyze",
+      "text": "Derive the compute-optimal split between parameters and data for a FLOP budget `C ≈ 6·N·D`, and contrast it with inference-optimal over-training.",
+      "concept_ids": [
+        "train.scaling_laws",
+        "train.flop_memory_arithmetic"
+      ]
+    },
+    {
+      "objective_id": "L08.O3",
+      "bloom": "analyze",
+      "text": "Explain why standard parameterization makes the optimal learning rate drift and activation updates blow up or freeze with width.",
+      "concept_ids": [
+        "train.mup",
+        "train.init_stability",
+        "train.adamw"
+      ]
+    },
+    {
+      "objective_id": "L08.O4",
+      "bloom": "apply",
+      "text": "Apply μP scaling rules (init, AdamW LR, attention `1/d_h`, tied-readout `1/m`) and verify width-independent update sizes with a coordinate check.",
+      "concept_ids": [
+        "train.mup",
+        "train.init_stability",
+        "train.adamw"
+      ]
+    }
+  ],
+  "teaches": [
+    "train.scaling_laws",
+    "train.mup"
+  ],
+  "previews": [],
+  "reviews": [
+    "train.flop_memory_arithmetic"
+  ],
+  "assumes": [
+    "train.flop_memory_arithmetic",
+    "tfm.lm_objective",
+    "train.init_stability",
+    "train.adamw",
+    "tfm.swiglu_gqa"
+  ],
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 51,
+    "manim": 2,
+    "paper": 9,
+    "quiz": 9,
+    "reading": 25,
+    "recap": 3,
+    "video": 16
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "segment_id": "L08.S01",
+      "order": 1,
+      "start_min": 0,
+      "duration_min": 2,
+      "kind": "reading",
+      "title": "Orientation: predicting loss, cost and learning rate before launch",
+      "tier": 3,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**You cannot afford to sweep a $50M run.** Frontier LLM engineering rests on two empirical miracles that let you make billion-dollar decisions on tiny proxies:\n\n1. **Scaling laws** — pretraining cross-entropy `L(N, D)` follows a smooth power law over 6+ orders of magnitude of compute `C ≈ 6·N·D`, letting you forecast the optimal `(N, D)` split and final loss before launch.\n2. **μP (Maximal Update Parameterization)** — scaling initialization and learning rates with width so the optimal `η_base` found on a 10M-parameter model stays optimal on a 10B-parameter model, zero-shot.\n\n**Four blocks, two hours:**\n1. **A · Power laws & Chinchilla** (0:00–0:42) — deriving `N_opt ∝ C^a`, `D_opt ∝ C^b`, Kaplan vs Chinchilla, IsoFLOP & parametric fits.\n2. **B · Beyond Chinchilla** (0:42–0:58) — inference-optimal over-training, WSD schedules for cheap sweeps, and a budget planner.\n3. **Break** (0:58–1:01).\n4. **C · Why SP breaks & the μP table** (1:01–1:38) — step-1 correlated updates, AdamW μP scaling rules, `optax.partition`.\n5. **D · The coordinate check** (1:38–1:57) — your automated unit test for μP and zero-shot LR transfer → **Recap** (1:57–2:00)."
+      },
+      "tutor_context": "Learner is reading the L08 orientation framing scaling laws and muP as the two pillars of predictable pretraining."
+    },
+    {
+      "segment_id": "L08.S02",
+      "order": 2,
+      "start_min": 2,
+      "duration_min": 6,
+      "kind": "video",
+      "title": "Scaling laws: Kaplan, Chinchilla and inference-optimal training (Ryan Rad)",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O1",
+        "L08.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws"
+      ],
+      "content": {
+        "media_id": "L08.V1",
+        "start_s": 215,
+        "end_s": 575,
+        "notes_md": "Watch 3:35–9:35 (Kaplan at 3:35, Chinchilla at 5:05, total cost at 7:20, and overtraining at 9:00). Track the three regimes this lecture develops and note which of today's exercises computes each one."
+      },
+      "tutor_context": "Video: Ryan Rad's explainer contrasting Kaplan, Chinchilla and inference-optimal scaling laws, used as general framing before the Lagrange derivation.",
+      "prediction": {
+        "prompt_md": "Before watching scaling laws: if your pretraining compute budget C increases by 100×, by what factor do Chinchilla's scaling laws increase parameter count N and token count D—and why do modern 8B open models still train on 15 trillion tokens (~1,875 tokens/param) instead of 160B (~20 tokens/param)?",
+        "hint_md": "Chinchilla finds N_opt ∝ C⁰·⁵ and D_opt ∝ C⁰·⁵. Also ask: which cost does Chinchilla optimize—training only, or training plus billions of inference requests?",
+        "expected_key_idea_md": "Under Chinchilla, both N and D scale by √100 = 10× (since 6·(10N)·(10D) = 100·C). Modern 8B models intentionally over-train far past 20·N because inference cost scales with N on every served token; paying extra once during training yields a much cheaper, faster model at serving time."
+      }
+    },
+    {
+      "segment_id": "L08.S03",
+      "order": 3,
+      "start_min": 8,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "Power laws, the Lagrange derivation and Chinchilla's three approaches",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O1",
+        "L08.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws",
+        "train.flop_memory_arithmetic",
+        "tfm.lm_objective"
+      ],
+      "content": {
+        "body_md": "**1. The parametric Chinchilla law.** Model final validation cross-entropy as an irreducible entropy floor `E` plus a finite-capacity term and a finite-data term:\n\n`L(N, D) = E + A · N^(−α) + B · D^(−β)`,\n\nwith `E, A, B, α, β > 0`.\n\n**2. Exact compute-optimal split under `C = 6 · N · D`.** Substitute `D = C / (6·N)` and differentiate with respect to `N`:\n\n`∂L/∂N = −α · A · N^(−α−1) + β · B · (C/6)^(−β) · N^(β−1) = 0`\n\n`⇒  α · A · N^(−α) = β · B · D^(−β)`   (at the optimum, the finite-model and finite-data loss gaps sit in fixed ratio `β : α`!)\n\nSolving for `N_opt` and `D_opt` in terms of `C`:\n\n- **`N_opt(C) = G · (C / 6)^a`**,   where **`a = β / (α + β)`** and `G = ((α · A) / (β · B))^(1 / (α + β))`\n- **`D_opt(C) = G⁻¹ · (C / 6)^b`**,   where **`b = α / (α + β) = 1 − a`**.\n\nWatch the swap! `N_opt`'s exponent has **`β` in the numerator**, not `α`. Intuition: if loss shrinks *faster* with data (`β > α`), you can hit the same data floor with fewer tokens and should spend the extra compute on a *larger* model `N`.\n\n**3. How Hoffmann et al. (2022) measured `(a, b)` in three independent ways:**\n- **Approach 1 (Fixed-model envelope):** train many model sizes for multiple cosine-schedule lengths; take the lower envelope of loss vs `C` and read off `(N_opt(C), D_opt(C))` → `a ≈ 0.50, b ≈ 0.50`.\n- **Approach 2 (IsoFLOP profiles — the industry favorite!):** fix ~5–8 discrete compute budgets `C_1 < … < C_k`. For each `C_i`, pick ~6–9 model sizes `N`, set `D = C_i / (6·N)`, train each with a **matched cosine schedule**, and fit a parabola to `(log N, L)`. The vertex `log N_opt(C_i)` fits cleanly to a line against `log C_i` → `a ≈ 0.49, b ≈ 0.51`.\n- **Approach 3 (Parametric Huber fit):** fit `(e, a_log, b_log, α, β)` directly, predicting `log L` as `jax.nn.logsumexp(jnp.stack(jnp.broadcast_arrays(e, a_log - alpha * log_N, b_log - beta * log_D), axis=0), axis=0)` (broadcast the scalar `e` against the two vector terms and stack them; JAX functions do not take a Python list as an array), with Huber loss (`δ = 10⁻³`) and multiple L-BFGS restarts (originally reported `α ≈ 0.34, β ≈ 0.28`, `a ≈ 0.46, b ≈ 0.54`; note later re-fits by Besiroglu et al. tightened this to `a ≈ b ≈ 0.50`).\n\n**The Chinchilla rule of thumb:** since `a ≈ b ≈ 0.50`, `D_opt / N_opt` is roughly constant at **`≈ 20 tokens per parameter`**! Hence **Chinchilla (70B × 1.4T tokens = 5.9×10²³ FLOPs)** decisively beat **Gopher (280B × 0.3T tokens = 5.0×10²³ FLOPs)** at roughly the same compute while being 4× smaller to serve.",
+        "resource_ids": [
+          "R.arxiv.2203.15556",
+          "R.web.cs336-stanford-edu",
+          "R.arxiv.2406.19146"
+        ]
+      },
+      "tutor_context": "Reading deriving the Lagrange compute-optimal split a=beta/(alpha+beta), b=alpha/(alpha+beta), Chinchilla's 3 fitting approaches (envelope, IsoFLOP, parametric Huber/logsumexp), and the ~20 tokens/param rule (Chinchilla 70B/1.4T vs Gopher 280B/0.3T)."
+    },
+    {
+      "segment_id": "L08.S04",
+      "order": 4,
+      "start_min": 12,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: Scaling laws: Chinchilla and muP transfer map",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O1",
+        "L08.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws",
+        "train.flop_memory_arithmetic",
+        "tfm.lm_objective"
+      ],
+      "content": {
+        "media_id": "L08.M2",
+        "notes_md": "Study the diagram end-to-end (Scaling laws: Chinchilla and muP transfer map), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L08: Scaling laws: Chinchilla and muP transfer map."
+    },
+    {
+      "segment_id": "L08.S05",
+      "order": 5,
+      "start_min": 14,
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: Kaplan et al. and resolving the Chinchilla discrepancy (Porian et al.)",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (Kaplan §1.2 & §6; Porian et al., arXiv:2406.19146, §§3.2–3.5):** Kaplan et al. discovered remarkably smooth power-law scaling of Transformer loss across `N`, `D` and `C`, reporting `N_opt ∝ C^0.73` and `D_opt ∝ C^0.27` — implying that a 10× compute increase should go mostly into parameters (`5.4×`) and barely into data (`1.9×`). That recommendation drove the 2020–2021 wave of under-trained giants like GPT-3 (175B on 300B tokens, `1.7` tok/param) and Gopher (280B on 300B tokens).\n\n**Why did it differ from Chinchilla?** While Chinchilla originally highlighted matched cosine decay length, **Porian et al. (2024, arXiv:2406.19146)** systematically reproduced Kaplan’s setup and proved that the `0.73` vs `0.50` gap is primarily driven by three choices: (1) **omitting output-layer / last-layer FLOPs** from non-embedding compute accounting (§3.2), (2) **too-short learning-rate warmup** at smaller scales (§3.3), and (3) **un-tuned batch size, learning rate, and Adam `β₂`** (§3.5) — whereas matching the LR decay horizon had limited impact on the compute-optimal allocation (§3.4). **Lesson:** a scaling law is only as faithful as the FLOP accounting and optimizer recipe inside each grid point!",
+        "attribution": "Kaplan et al., Scaling Laws for Neural Language Models, arXiv:2001.08361, §1.2 & §6; with discrepancy resolution from Porian et al., arXiv:2406.19146, §§3.2–3.5. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2001.08361",
+        "section": "§1.2 Summary of Scaling Laws & §6 Optimal Allocation of the Compute Budget"
+      },
+      "tutor_context": "Paraphrased excerpt of Kaplan et al. (2020) and the three reasons their 0.73/0.27 split shifted to Chinchilla's ~0.50/0.50.",
+      "prediction": {
+        "prompt_md": "Before reading Kaplan et al.: suppose you evaluate a 10B model trained on a 100B-token run by taking a snapshot at step 10% of a *1-trillion-token* cosine learning-rate schedule. Is that snapshot's loss fair, too high, or too low compared to a run whose cosine decay finished at 100B tokens?",
+        "hint_md": "At 10% through a 1T-token cosine schedule, the learning rate is still near its peak (it has barely decayed).",
+        "expected_key_idea_md": "Its loss is higher than a matched run because the learning rate has barely decayed yet. Holding the decay schedule fixed is a major likely confound (alongside excluding embedding parameters and fixing batch size) rather than the sole proved cause, contributing to Kaplan et al.’s N_opt ∝ C⁰·⁷³, D_opt ∝ C⁰·²⁷ prescription."
+      },
+      "proposition_ids": [
+        "P-train-kaplan-scaling"
+      ]
+    },
+    {
+      "segment_id": "L08.S06",
+      "order": 6,
+      "start_min": 17,
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: Chinchilla — training compute-optimal LLMs (Hoffmann et al.)",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O1",
+        "L08.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§3 & §4):** training over 400 Transformer models from `70M` to `16B` parameters on `5B` to `500B` tokens with cosine decay matched to each run's token budget, all three fitting approaches conclude that model size and training tokens should scale in **equal proportion**: every doubling of `N` calls for doubling `D` (roughly 20 tokens per parameter). Validated at full scale, Chinchilla-70B trained on `1.4T` tokens lowered validation loss and lifted MMLU by roughly +7 percentage points over Gopher-280B while costing 4× less to store and infer.\n\n**Hands-on replication prompt (Hoffmann et al. §3, Approach 2):** Using Chinchilla’s parametric loss `L(N, D) = 1.69 + 406.4/N^0.34 + 410.7/D^0.28`, sample 7 model sizes along each of 5 IsoFLOP budgets `C ∈ {1e19..1e23}`, fit quadratic vertices `log N_opt(C)` in `labs/lecture_08`, and verify the recovered slope `a ≈ 0.46–0.50` and ratio `D_opt / N_opt ≈ 20`.",
+        "attribution": "Hoffmann et al., Training Compute-Optimal Large Language Models, arXiv:2203.15556, §3–§4. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2203.15556",
+        "section": "§3 Estimating the optimal parameter/training tokens allocation & §4 Chinchilla"
+      },
+      "tutor_context": "Paraphrased excerpt of Hoffmann et al. (2022) §3-4 summarizing the 400+ run sweep and the Chinchilla-70B validation.",
+      "proposition_ids": [
+        "P-train-chinchilla-optimal"
+      ]
+    },
+    {
+      "segment_id": "L08.S07",
+      "order": 7,
+      "start_min": 20,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Chinchilla explained: compute-optimal training (Edan Meyer)",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O1",
+        "L08.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws"
+      ],
+      "content": {
+        "media_id": "L08.V2",
+        "start_s": 375,
+        "end_s": 675,
+        "notes_md": "Watch 6:15–11:15 (opening of 'Methods'). Connect the walkthrough to the two excerpts you just read: how the optimal model size is found for a fixed FLOP budget, and why that argues for a smaller model trained on more tokens."
+      },
+      "tutor_context": "Video: Edan Meyer's walkthrough of the Chinchilla paper, used to reinforce IsoFLOP curves and compute-optimal training before Exercise 1."
+    },
+    {
+      "segment_id": "L08.S08",
+      "order": 8,
+      "start_min": 25,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: power laws, exponents and 20 tokens per parameter",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O1",
+        "L08.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws",
+        "train.flop_memory_arithmetic"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L08.Q01",
+          "L08.Q02",
+          "L08.Q03",
+          "L08.Q04"
+        ]
+      },
+      "tutor_context": "Quiz covering 7B Chinchilla tokens/FLOPs, 2x N and 2x D compute scaling (remedial), Lagrange exponents a and b, and Kaplan vs Chinchilla."
+    },
+    {
+      "segment_id": "L08.S09",
+      "order": 9,
+      "start_min": 28,
+      "duration_min": 14,
+      "kind": "exercise",
+      "title": "Exercise 1: IsoFLOP parabola fitting and parametric `L(N, D)` fit",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O1"
+      ],
+      "concept_ids": [
+        "train.scaling_laws",
+        "tfm.lm_objective"
+      ],
+      "content": {
+        "exercise_id": "L08.EX1"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_08/exercises.py (target nanolm/scaling.py; run with LAB_STARTER=1). In class: fit_isoflop_vertex (quadratic in log N) and fit_isoflop_power_law (linear log N_opt vs log C). Homework: chinchilla_loss and fit_chinchilla_parametric (Huber loss on log L with stacked, broadcast logsumexp terms); stretch: run_toy_isoflop_sweep."
+    },
+    {
+      "segment_id": "L08.S10",
+      "order": 10,
+      "start_min": 42,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Beyond Chinchilla: inference-optimal over-training and WSD sweeps",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws",
+        "train.flop_memory_arithmetic"
+      ],
+      "content": {
+        "body_md": "**Why LLaMA-3 8B trained on 15T tokens, not 160B.** Chinchilla minimizes **training** FLOPs `C_train = 6·N·D` for a target loss — it completely ignores the cost of **serving** the model afterwards! When a model will serve `D_inf` inference tokens across millions of users (or heavy reasoning/RL rollouts in L19), the **total lifecycle FLOPs** are:\n\n`C_total = C_train + C_inf ≈ 6 · N · D + 2 · N · D_inf = 2 · N · (3·D + D_inf)`.\n\nNotice how the IsoFLOP parabola is *flat* near its bottom: training a 2× smaller model for 2× more tokens keeps `C_train` identical while barely nudging loss — and training **much** longer (e.g. `1,875` tokens/param for LLaMA-3 8B; the MoE DeepSeek-V3 saw `14.8T` tokens for `37B` activated of `671B` total parameters, `≈ 400` tokens per activated parameter) pushes a small, cheap-to-serve model into the quality tier of a far larger Chinchilla-optimal one!\n\n| Ratio `D / N` | Regime | Example | Optimizes for |\n| :--- | :--- | :--- | :--- |\n| `≈ 1.7` | Under-trained | GPT-3 175B (`300B` tok) | Pre-Chinchilla Kaplan recipe |\n| `≈ 20` | Chinchilla-optimal | Chinchilla 70B (`1.4T` tok) | Minimum training FLOPs for fixed loss |\n| `200 – 2,000+` | Over-trained (inference-optimal) | LLaMA-3 8B (`15T` tok) | Minimum serving latency & total lifecycle cost |\n\n**Three practical subtleties in modern scaling-law sweeps:**\n1. **Data repetition decay:** repeating a unique token up to `~4` epochs is nearly as good as fresh data; beyond that, effective unique tokens `D'` saturate exponentially, so quality filtering and deduplication matter as much as `D`.\n2. **Critical batch size `B_crit`:** below `B_crit`, doubling batch size halves wall-clock steps with no extra tokens; above `B_crit`, gradient updates are already low-noise so extra batch size wastes FLOPs. `B_crit` grows slowly as loss falls (power law in `C`), which is why many runs warm up the batch size.\n3. **WSD schedules slash sweep cost:** with cosine decay, testing `K` token horizons per model size requires `K` independent runs from scratch. With **Warmup–Stable–Decay** (Lecture 6), you run **one** long stable trunk per model size `N`, checkpoint along the way, and branch cheap 10% cooldowns at each target `D` — cutting total scaling-law compute dramatically!\n\n**2027 Research-Engineer Callout — Uncertainty in Scaling Fits:** Extrapolating a power law across 2–3 orders of magnitude of compute amplifies small measurement errors at the left end of the grid. Always estimate seed-to-seed variance on at least a subset of grid points (≥3 seeds) and bootstrap confidence bands on `(α, β, a, b)` before committing a million-dollar compute allocation to a point estimate.",
+        "resource_ids": [
+          "R.arxiv.2203.15556",
+          "R.arxiv.2412.19437",
+          "R.web.cs336-stanford-edu"
+        ]
+      },
+      "tutor_context": "Reading explaining inference-optimal over-training (C_total = 6ND + 2ND_inf; LLaMA-3 8B at 1,875 tokens/param, DeepSeek-V3 at about 400 tokens per activated parameter), epoch repetition decay (~4 epochs), critical batch size B_crit, and WSD branching for cheap scaling sweeps."
+    },
+    {
+      "segment_id": "L08.S11",
+      "order": 11,
+      "start_min": 47,
+      "duration_min": 11,
+      "kind": "exercise",
+      "title": "Exercise 2: compute-optimal and inference-optimal budget planner",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws",
+        "train.flop_memory_arithmetic"
+      ],
+      "content": {
+        "exercise_id": "L08.EX2"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_08/exercises.py (target nanolm/scaling.py; run with LAB_STARTER=1). In class: compute_optimal_split (closed-form Lagrange solution) and tokens_for_target_loss. Homework: plan_lifecycle_optimal minimizing 6ND + 2ND_inf for a target loss; stretch: estimate_cluster_days."
+    },
+    {
+      "segment_id": "L08.S12",
+      "order": 12,
+      "start_min": 58,
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: stand up before switching to μP",
+      "tier": 3,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. You can now pick `(N, D)` for any compute budget. Next: how do you know the best learning rate for that `(N, D)` without running a full grid search at target scale?"
+      },
+      "tutor_context": "Mid-lecture break transitioning from scaling laws (N, D) to muP hyperparameter transfer."
+    },
+    {
+      "segment_id": "L08.S13",
+      "order": 13,
+      "start_min": 61,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Greg Yang on zero-shot hyperparameter transfer (μP)",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O3",
+        "L08.O4"
+      ],
+      "concept_ids": [
+        "train.mup"
+      ],
+      "content": {
+        "media_id": "L08.V3",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "The speaker is the first author of Tensor Programs V, the paper excerpted later in this lecture. As you watch, hold one question: why would the best learning rate change when only the width changes? The full seminar is worth finishing after class."
+      },
+      "tutor_context": "Video: Greg Yang's AutoML Seminars talk on Tensor Programs V (zero-shot hyperparameter transfer with muP), used to motivate the SP-versus-muP readings that follow."
+    },
+    {
+      "segment_id": "L08.S14",
+      "order": 14,
+      "start_min": 66,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "Why standard parameterization breaks as width grows",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O3"
+      ],
+      "concept_ids": [
+        "train.mup",
+        "train.init_stability",
+        "train.adamw"
+      ],
+      "content": {
+        "body_md": "**Track one coordinate through step 0 and step 1.** Consider a hidden linear layer `h = x · W` with `x ∈ ℝⁿ` (entries of order `Θ(1)`, so `RMS(x) = Θ(1)`) and `W ∈ ℝ^(n×n)` trained with AdamW at learning rate `η`.\n\n- **Step 0 (independent):** Under standard parameterization (SP), `W_0 ~ N(0, 1/n)` (so `σ = 1/√n`). Because `W_0` and `x` are independent, the Central Limit Theorem sums `n` uncorrelated terms of variance `1/n`:\n  `h_0 = x · W_0 = Θ(√n · (1/√n)) = Θ(1)`.  *(Stable!)*\n- **Step 1 (correlated!):** After one step of AdamW, `W_1 = W_0 + ΔW`, where every entry of `ΔW ≈ −η · sign(g)` has magnitude `Θ(η)` — AND `ΔW` is **strongly correlated** with the input `x` (because `∂L/∂W = xᵀ · ∂L/∂h` is an outer product of `x`!). By the Law of Large Numbers (not CLT!), `n` *aligned* terms add **linearly** in `n`, not as `√n`:\n  `Δh = x · ΔW = Θ(n · η)`!\n\nNow watch what happens as width `n` grows `10×` under SP (fixed `η`):\n1. `Δh = Θ(n · η)` **blows up 10×** — so your best `η` from `n = 256` diverges at `n = 2560`!\n2. If you shrink a *single global* `η ∝ 1/n` to save the hidden layer, you simultaneously **freeze** the embedding layer `W_emb` (whose lookup is a *single* row, NOT a sum over `n`, so `Δh_emb = Θ(η) → 0`!) and the 1D RMSNorm gains!\n3. The **same** bug hits `lm_head` (`logits = h · W_out`, summing `n` terms) and attention scores (`q · k`, summing `d_h` terms once `q` and `k` correlate during training).\n\n**The μP criterion (Maximal Update):** choose the init std, multiplier, and learning rate of *each parameter group* as a power of width `n` so that, across **every** width `n → ∞`:\n- Initial activations are `RMS(h_0) = Θ(1)`.\n- Output logits remain `O(1)` at step 0 and `Δlogits = Θ(1)` during training.\n- Every layer's feature update is **`RMS(Δh) = Θ(1)`** — neither exploding (`→ ∞`, divergence) nor vanishing (`→ 0`, the frozen **NTK / kernel regime** where no features are learned!).",
+        "resource_ids": [
+          "R.arxiv.2203.03466",
+          "R.web.deep-learning-alchemy-github-io"
+        ]
+      },
+      "tutor_context": "Reading deriving the CLT (sqrt(n)) vs LLN (n) gap between step 0 and step 1 under AdamW in SP, explaining why a single global 1/n LR freezes embeddings, and stating the muP criterion vs NTK regime.",
+      "prediction": {
+        "prompt_md": "Before reading: you sweep learning rates on a width-256 proxy Transformer under standard parameterization (SP) and find η* = 3×10⁻³. When you widen the model 16× to width 4096 in SP, should you expect η* to stay at 3×10⁻³, grow, or shrink—and what breaks if you reuse 3×10⁻³?",
+        "hint_md": "In SP, each hidden-layer matmul sums over width n; under Adam, per-entry updates are ~Θ(η) while weight initialization variance is 1/n.",
+        "expected_key_idea_md": "In SP, η* shrinks significantly (reusing 3×10⁻³ causes feature updates Δh to grow with width and explode/diverge). μP rescales hidden AdamW LRs as Θ(1/n) (and output-layer weights/LR as Θ(1/n)) so Δh stays Θ(1) and the tuned base LR transfers zero-shot across width."
+      },
+      "proposition_ids": [
+        "P-train-mup-transfer"
+      ]
+    },
+    {
+      "segment_id": "L08.S15",
+      "order": 15,
+      "start_min": 70,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: Chinchilla IsoFLOP curves and muP transfer",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O3"
+      ],
+      "concept_ids": [
+        "train.mup",
+        "train.init_stability",
+        "train.adamw"
+      ],
+      "content": {
+        "media_id": "L08.M1",
+        "notes_md": "Watch this narrated animation (46s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L08: Chinchilla IsoFLOP curves and muP transfer."
+    },
+    {
+      "segment_id": "L08.S16",
+      "order": 16,
+      "start_min": 72,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "The μP scaling table for Transformers (AdamW)",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O4"
+      ],
+      "concept_ids": [
+        "train.mup",
+        "train.adamw",
+        "train.init_stability"
+      ],
+      "content": {
+        "body_md": "**The base-width trick.** Never tune bare asymptotics; define a small **proxy width** `d_base` (e.g. `256`) and a dimensionless width multiplier **`m = d / d_base`**. At `m = 1`, μP reduces *identically* to your tuned proxy hyperparameters `(σ_base, η_base)`. As you scale `m = 2, 4, 8, 16, …`, apply this exact **direct-parameterization μP table for AdamW** (Yang et al., 2022):\n\n| Parameter group | Shape | Init std (× base) | AdamW LR (× `η_base`) | Forward mult | Why |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| Input embedding `W_emb` (`wte`, and `wpe` when positions are learned) | `(V, d)` | `1` | `1` | `1` | Row lookup (no sum over `d`) |\n| Norm gains & biases (`γ, b`) | `(d,)` per layer | `1` (e.g. `γ=1, b=0`) | `1` | `1` | Elementwise (no sum over `d`) |\n| Hidden matrices (`MATRIX_KEYS`: `wq, wk, wv, wo, w_gate, w_up, w_down`) | `(d_in, d_out)` per layer | `1 / √m` | `1 / m` | `1` | Sums `d_in ∝ m` correlated terms |\n| Output `lm_head` (untied) | `(d, V)` | `1 / m` (or `0`) | `1 / m` | `1` | Sums `d ∝ m` terms into logits |\n| Output tied to `W_embᵀ` (`wte.T`, `tie_weights=True`) | `(V, d)` | `1` (same as `W_emb`) | `1` (same as `W_emb`) | `1 / m` on logits | Keeps `W_emb` LR `1` while scaling readout by `1/m` |\n| Attention score scaling | — | — | — | `1 / d_h` (i.e. `1 / √m_h` extra) | Correlated `q·k` scales as `Θ(d_h)` |\n\n*(If `d_in` scales by a different ratio than `d_base`, write `m_in = d_in / d_in_base` on each hidden weight. For `W_O` and `W_down`, still multiply init std by L05's `1 / √(2·L)` when depth is fixed.)*\n\n**Two sharp notes:**\n1. **SGD vs AdamW:** for **SGD**, a hidden weight's gradient entries are already `Θ(1/m)` (not normalized to `Θ(1)` like Adam), so SGD keeps hidden LR at `1` instead of `1/m` — always use the table matching your optimizer!\n2. **Independent weight decay in AdamW:** because `θ ← (1 − η·λ)·θ`, shrinking `η_hidden = η_base / m` while keeping `λ` constant shrinks the per-step decay factor `η·λ` by `1/m`. In modern μP (with independent weight decay `γ_ind = η_base · λ_base`), scale `λ_hidden = λ_base · m` so `η_hidden · λ_hidden = η_base · λ_base` remains constant across width. Only the hidden matrices are decayed: this is Lecture 6's `decay_mask` (exactly `MATRIX_KEYS`), so embeddings, norm gains, biases and `lm_head` keep `weight_decay = 0`.\n\n**Label by key, never by rank.** In `nanolm` every leaf under `blocks` is stacked over layers, so a norm gain is `(n_layers, d)` and a projection is `(n_layers, d_in, d_out)`. A rule such as \"`ndim < 2` is a norm\" would send the gains to the hidden group. Route on the last path key instead, exactly as Lecture 6 does for Muon:\n\n```python\nimport jax\nimport optax\n\nMATRIX_KEYS = {\"wq\", \"wk\", \"wv\", \"wo\", \"w_up\", \"w_down\", \"w_gate\"}\n\ndef mup_label_fn(params):\n    def label(path, _leaf):\n        key = path[-1].key\n        if key in MATRIX_KEYS:\n            return \"hidden\"\n        if key in (\"wte\", \"wpe\"):\n            return \"embed\"\n        if key == \"lm_head\":\n            return \"head\"\n        return \"norm\"            # norm1_g, norm2_g, q_norm_g, k_norm_g, norm_f_g\n    return jax.tree_util.tree_map_with_path(label, params)\n\ndef mup_adamw(eta_base, width_mult, b1=0.9, b2=0.95, wd_base=0.1, independent_wd=True):\n    m = width_mult\n    wd_hidden = wd_base * m if independent_wd else wd_base\n    transforms = {\n        \"embed\":  optax.adamw(eta_base,     b1=b1, b2=b2, weight_decay=0.0),\n        \"norm\":   optax.adamw(eta_base,     b1=b1, b2=b2, weight_decay=0.0),\n        \"hidden\": optax.adamw(eta_base / m, b1=b1, b2=b2, weight_decay=wd_hidden),\n        \"head\":   optax.adamw(eta_base / m, b1=b1, b2=b2, weight_decay=0.0),\n    }\n    return optax.partition(transforms, mup_label_fn)\n```",
+        "resource_ids": [
+          "R.arxiv.2203.03466",
+          "R.web.optax-readthedocs-io"
+        ]
+      },
+      "tutor_context": "Reading presenting the complete AdamW muP scaling table using m = d / d_base (wte/wpe input, norm gains, hidden MATRIX_KEYS, untied lm_head or tied wte readout, 1/d_h attention), SGD contrast, independent weight decay on hidden matrices only, a key-based mup_label_fn (never rank-based, because blocks leaves are stacked over layers), and optax.partition code."
+    },
+    {
+      "segment_id": "L08.S17",
+      "order": 17,
+      "start_min": 78,
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: Tensor Programs V — zero-shot hyperparameter transfer (Yang et al.)",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O3",
+        "L08.O4"
+      ],
+      "concept_ids": [
+        "train.mup"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§3, §5 & §7):** the paper classifies all width-scaling schemes and proves that μP is the unique maximal-update limit in which every layer learns `Θ(1)` features without blowing up. Across ResNets, BERT and a `6.7B`-parameter Transformer (GPT-3 scale), tuning `η_base`, init scales and schedule hyperparameters on a tiny `40M`-parameter proxy (less than `7%` of the target run's cost) transferred **directly** to `6.7B` under μP — outperforming the manually tuned baseline — whereas under SP the optimal learning rate drifted downward monotonically with width.",
+        "attribution": "Yang et al., Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer, arXiv:2203.03466, §3, §5 & §7. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2203.03466",
+        "section": "§3 Hyperparameters Don’t Transfer Conventionally, §5 Defects of SP & §7 Large-Scale Experiments (GPT-3 6.7B)"
+      },
+      "tutor_context": "Paraphrased excerpt of Yang et al. (2022) §3 & §5 demonstrating 40M -> 6.7B zero-shot hyperparameter transfer."
+    },
+    {
+      "segment_id": "L08.S18",
+      "order": 18,
+      "start_min": 81,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: SP breakdown and the μP table",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O3",
+        "L08.O4"
+      ],
+      "concept_ids": [
+        "train.mup"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L08.Q05",
+          "L08.Q06",
+          "L08.Q07"
+        ]
+      },
+      "tutor_context": "Quiz on why SP's optimal Adam LR shrinks with width, a remedial fan-in initialization check from L05 (which init std keeps a pre-activation Θ(1) as width grows), and 1/d_h attention scaling (stretch)."
+    },
+    {
+      "segment_id": "L08.S19",
+      "order": 19,
+      "start_min": 84,
+      "duration_min": 14,
+      "kind": "exercise",
+      "title": "Exercise 3: μP parameterization and `optax.partition`",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O4"
+      ],
+      "concept_ids": [
+        "train.mup",
+        "train.adamw",
+        "train.init_stability"
+      ],
+      "content": {
+        "exercise_id": "L08.EX3"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_08/exercises.py (target nanolm/mup.py; run with LAB_STARTER=1) on the v2 parameter tree. In class: mup_init_std and mup_label_fn (labels by key: MATRIX_KEYS hidden, wte/wpe embed, lm_head head, norm gains norm). Homework: mup_adamw, mup_attention_scale and mup_readout_logits; stretch: init_mup_transformer_params."
+    },
+    {
+      "segment_id": "L08.S20",
+      "order": 20,
+      "start_min": 98,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "The coordinate check: your unit test for μP",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O4"
+      ],
+      "concept_ids": [
+        "train.mup",
+        "train.init_stability"
+      ],
+      "content": {
+        "body_md": "**Never trust a μP implementation without a coordinate check.** Forgetting a single `1/m` factor on `lm_head`, `W_O`, or `attn_scale` looks harmless on a single run and silently ruins transfer at scale. Yang et al. give an exact, cheap empirical test (takes seconds on CPU/GPU!):\n\n1. Pick widths spanning an order of magnitude: `d ∈ {128, 256, 512, 1024}` (with `d_base = 128`, so `m ∈ {1, 2, 4, 8}`). Keep depth, batch size, and seed/data fixed.\n2. Run **10 steps** of your μP model + `mup_adamw` on the exact same tiny batch stream.\n3. At each step `t ∈ {0, 1, 2, 5, 10}`, record `mean(|h_t|)` and **`mean(|h_t − h_{t-1}|)`** (or `RMS(Δh_t)`) for every activation site (embedding output, attention logits, block output `h_ℓ`, MLP output, final logits `z`).\n4. Plot `log mean(|Δh_t|)` against `log d` and fit the slope `s`:\n   - **Valid μP:** `s ≈ 0` (**flat horizontal lines** at every step `t ≥ 1` and every tensor!). Note: at `t = 0`, `lm_head` logits with `σ = 1/m` drop as `s ≈ −0.5` (from `√d · 1/d = 1/√d`) — and then jump to a flat `s ≈ 0` line for all `t ≥ 1`!\n   - **SP or missing `1/m`:** positive slope `s > 0` (blowing up with width, e.g. `+0.5` or `+1.0`).\n   - **Over-damped / NTK bug:** negative slope `s < 0` for `t ≥ 1` (freezing with width).\n\n**What vanilla width-μP does NOT transfer automatically:**\n- **Depth `L`:** requires depth extensions (e.g. `1/√L` or `1/L` CompleteP / Depth-μP residual & LR rules).\n- **Batch size `B` and token horizon `D`:** changing `B` shifts `η_opt` (typically `∝ √B` below `B_crit`), and extreme over-training slowly shifts `η_opt` downward — so tune `(η_base, B, D)` with the same `B` and `D` ratio (or account for `B` explicitly) when sweeping your proxy.\n- **Weight decay interaction:** always test `mean(|ΔW·x|)` for `10+` steps with your real `wd_base` and verify independent decay (`λ_hidden = λ_base · m`).",
+        "resource_ids": [
+          "R.arxiv.2203.03466",
+          "R.web.deep-learning-alchemy-github-io"
+        ]
+      },
+      "tutor_context": "Reading explaining the muP coordinate check protocol (log-log slope of mean(|Delta h|) vs width at t=0,1,2,5,10), reading flat vs positive vs negative slopes, and caveats (depth, batch size, token horizon, weight decay)."
+    },
+    {
+      "segment_id": "L08.S21",
+      "order": 21,
+      "start_min": 102,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 4: coordinate check and zero-shot LR transfer",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O4",
+        "L08.O3"
+      ],
+      "concept_ids": [
+        "train.mup",
+        "train.init_stability"
+      ],
+      "content": {
+        "exercise_id": "L08.EX4"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_08/exercises.py (target nanolm/mup.py; run with LAB_STARTER=1). In class: loglog_slope and run_mlp_coord_check on a 3-layer synthetic model for mup, sp and mup_buggy_head. Homework: check_mup_invariance; stretch: sweep_lr_sp_vs_mup comparing optimal LR versus width."
+    },
+    {
+      "segment_id": "L08.S22",
+      "order": 22,
+      "start_min": 114,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Exit check: coordinate checks, over-training and tied embeddings",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O2",
+        "L08.O4"
+      ],
+      "concept_ids": [
+        "train.mup",
+        "train.scaling_laws"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L08.Q08",
+          "L08.Q09",
+          "L08.Q10"
+        ]
+      },
+      "tutor_context": "Exit quiz on valid coordinate check appearance, why LLaMA-3 8B over-trained on 15T tokens, and tied-embedding muP 1/m readout multiplier (stretch)."
+    },
+    {
+      "segment_id": "L08.S23",
+      "order": 23,
+      "start_min": 117,
+      "duration_min": 3,
+      "kind": "recap",
+      "title": "Recap: Phase 2 complete and the bridge to Lecture 9",
+      "tier": 3,
+      "objective_ids": [
+        "L08.O1",
+        "L08.O2",
+        "L08.O3",
+        "L08.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**What you can now do — and Phase 2 complete!**\n\n- Derive `N_opt ∝ C^(β/(α+β))` and `D_opt ∝ C^(α/(α+β))` under `C ≈ 6·N·D`, and fit both IsoFLOP parabolas and parametric `L(N, D)` models in `logsumexp` space.\n- Plan compute-optimal (`≈ 20` tok/param) **and** inference-optimal (`6·N·D + 2·N·D_inf`) budgets, using WSD trunks to avoid repeating sweeps from scratch.\n- Explain why SP drifts with width (CLT `√n` at step 0 vs correlated LLN `n` at step 1) and implement the exact AdamW μP scaling table with `optax.partition`.\n- Verify μP with an automated **coordinate check** (flat `log mean(|Δh|) vs log d` lines at every site and step `t ≥ 1`).\n\n**Phase 2 outcome:** you now own a modern, instrumented, optimizer-flexible `nanolm` whose stability, loss, cost and learning rate you can forecast before launch.\n\n**Before Lecture 9.** Pick one target config from `experiments/scaling/` and skim the JAX Scaling Book chapters on TPUs, GPUs and rooflines.\n\n**Next: Phase 3 — Lecture 9** dives inside a single accelerator (GPU tensor cores, TPU MXUs, HBM, XLA fusion and MFU) to explain every millisecond of training your chosen L08 model."
+      },
+      "tutor_context": "Recap of L08 and Phase 2 conclusion, handing off to Phase 3 (L09 hardware roofline and profiling)."
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L08.M1",
+      "kind": "manim",
+      "title": "Chinchilla IsoFLOP curves and muP transfer",
+      "file": "lecture_08/l08_chinchilla_mup.mp4",
+      "duration_s": 46,
+      "alt": "Narrated Manim animation: Chinchilla IsoFLOP curves and muP transfer.",
+      "bytes": 889019,
+      "transcript_md": "In Act 1, plotting Chinchilla’s parametric loss L(N, D) = E + A/N^alpha + B/D^beta under C ≈ 6 N D across three compute budgets (C = 1e19, 1e20, 1e21) produces U-shaped IsoFLOP parabolas whose vertices trace the compute-optimal frontier. In Act 2, that frontier gives D* ≈ 20 N*, contrasting under-trained Gopher (280B params x 0.3T tokens ≈ 1.1 tok/param) against Chinchilla (70B params x 1.4T tokens = 20 tok/param), and illustrating why serving-heavy models deliberately over-train past 20 N*. In Act 3, sweeping learning rate across widths d = 256, 1024, and 4096 shows the optimal LR drifting left under Standard Parameterization (SP) while aligning at a single eta* under muP (hidden LR ~ 1/m, attention scale 1/d_h, readout ~ 1/m), enabling zero-shot transfer."
+    },
+    {
+      "media_id": "L08.M2",
+      "kind": "diagram",
+      "title": "Scaling laws: Chinchilla and muP transfer map",
+      "file": "lecture_08/l08_chinchilla_mup_scaling_map.png",
+      "alt": "Technical architecture diagram: Scaling laws: Chinchilla and muP transfer map.",
+      "bytes": 980482
+    },
+    {
+      "media_id": "L08.V1",
+      "kind": "youtube",
+      "title": "LLM Scaling Laws Explained: Kaplan vs. Chinchilla vs. Inference-Optimal (Why We Over-Train LLMs now)",
+      "youtube_id": "Zy23dMqk_Rs",
+      "url": "https://www.youtube.com/watch?v=Zy23dMqk_Rs",
+      "resource_id": "R.yt.Zy23dMqk_Rs",
+      "start_s": 215,
+      "end_s": 575,
+      "speaker": "Ryan Rad",
+      "window_verified": true,
+      "chapters": [
+        {
+          "t_s": 130,
+          "title": "The Compute Budget Equation (C ≈ 6ND)"
+        },
+        {
+          "t_s": 215,
+          "title": "OpenAI's Kaplan Scaling Law (The 73/27 Rule)"
+        },
+        {
+          "t_s": 305,
+          "title": "The Chinchilla Paradigm Shift"
+        },
+        {
+          "t_s": 440,
+          "title": "The Total Cost Equation: Training vs. Inference"
+        },
+        {
+          "t_s": 540,
+          "title": "Why We Intentionally Overtrain Small LLMs"
+        }
+      ],
+      "alt": "Ryan Rad: explainer contrasting Kaplan, Chinchilla and inference-optimal scaling laws for LLMs.",
+      "channel": "Ryan Rad"
+    },
+    {
+      "media_id": "L08.V2",
+      "kind": "youtube",
+      "title": "Chinchilla Explained: Compute-Optimal Massive Language Models",
+      "youtube_id": "PZXN7jm9IC0",
+      "url": "https://www.youtube.com/watch?v=PZXN7jm9IC0",
+      "resource_id": "R.yt.PZXN7jm9IC0",
+      "start_s": 375,
+      "end_s": 675,
+      "speaker": "Edan Meyer",
+      "window_verified": true,
+      "chapters": [
+        {
+          "t_s": 0,
+          "title": "Overview"
+        },
+        {
+          "t_s": 375,
+          "title": "Methods"
+        },
+        {
+          "t_s": 1094,
+          "title": "Scaling Implications"
+        }
+      ],
+      "alt": "Edan Meyer: walkthrough of the Chinchilla paper on compute-optimal training of large language models.",
+      "channel": "Edan Meyer"
+    },
+    {
+      "media_id": "L08.V3",
+      "kind": "youtube",
+      "title": "Greg Yang - \"Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer\"",
+      "youtube_id": "XpU3mDKJOak",
+      "url": "https://www.youtube.com/watch?v=XpU3mDKJOak",
+      "resource_id": "R.yt.XpU3mDKJOak",
+      "start_s": 0,
+      "end_s": 300,
+      "speaker": "Greg Yang",
+      "window_verified": false,
+      "chapters": [],
+      "alt": "AutoML Seminars: Greg Yang presenting Tensor Programs V on zero-shot hyperparameter transfer with μP.",
+      "channel": "AutoML Seminars"
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.arxiv.2001.08361",
+      "kind": "paper",
+      "title": "Scaling Laws for Neural Language Models",
+      "url": "https://arxiv.org/abs/2001.08361",
+      "verified": true,
+      "authors": "Kaplan et al.",
+      "year": 2020,
+      "note": "Original power-law scaling study reporting N_opt ∝ C^0.73 under fixed cosine horizons.",
+      "snippet_md": "Paraphrase: cross-entropy loss decays smoothly as power laws in N, D and C over many orders of magnitude."
+    },
+    {
+      "resource_id": "R.arxiv.2203.15556",
+      "kind": "paper",
+      "title": "Training Compute-Optimal Large Language Models (Chinchilla)",
+      "url": "https://arxiv.org/abs/2203.15556",
+      "verified": true,
+      "authors": "Hoffmann et al.",
+      "year": 2022,
+      "note": "Three fitting methods establishing equal scaling of N and D (~20 tokens per parameter).",
+      "snippet_md": "Paraphrase: matching cosine decay to each run's token budget shows N and D should scale equally (~20 tokens/param); Chinchilla 70B beats Gopher 280B."
+    },
+    {
+      "resource_id": "R.arxiv.2203.03466",
+      "kind": "paper",
+      "title": "Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer (muP)",
+      "url": "https://arxiv.org/abs/2203.03466",
+      "verified": true,
+      "authors": "Yang et al.",
+      "year": 2022,
+      "note": "Complete muP scaling table, coordinate check, and 40M -> 6.7B zero-shot transfer.",
+      "snippet_md": "Paraphrase: scaling init and Adam learning rates via muP keeps feature updates O(1) across width, transferring optimal hyperparameters zero-shot."
+    },
+    {
+      "resource_id": "R.yt.Zy23dMqk_Rs",
+      "kind": "video",
+      "title": "LLM Scaling Laws Explained: Kaplan vs. Chinchilla vs. Inference-Optimal (Why We Over-Train LLMs now)",
+      "url": "https://www.youtube.com/watch?v=Zy23dMqk_Rs",
+      "verified": true,
+      "authors": "Ryan Rad",
+      "youtube_id": "Zy23dMqk_Rs",
+      "note": "Explainer contrasting the Kaplan, Chinchilla and inference-optimal views of how to split a compute budget.",
+      "channel": "Ryan Rad"
+    },
+    {
+      "resource_id": "R.yt.XpU3mDKJOak",
+      "kind": "video",
+      "title": "Greg Yang - \"Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer\"",
+      "url": "https://www.youtube.com/watch?v=XpU3mDKJOak",
+      "verified": true,
+      "authors": "Greg Yang",
+      "youtube_id": "XpU3mDKJOak",
+      "note": "Seminar talk (AutoML Seminars channel) by the first author of Tensor Programs V.",
+      "channel": "AutoML Seminars"
+    },
+    {
+      "resource_id": "R.yt.PZXN7jm9IC0",
+      "kind": "video",
+      "title": "Chinchilla Explained: Compute-Optimal Massive Language Models",
+      "url": "https://www.youtube.com/watch?v=PZXN7jm9IC0",
+      "verified": true,
+      "authors": "Edan Meyer",
+      "youtube_id": "PZXN7jm9IC0",
+      "note": "Walkthrough of the Chinchilla paper (Hoffmann et al., 2022).",
+      "channel": "Edan Meyer"
+    },
+    {
+      "resource_id": "R.yt.TE-z28zk8eU",
+      "kind": "video",
+      "title": "Stanford University CS336 2025 Lecture 11 Application of Scaling Laws in Large Language Models and",
+      "url": "https://www.youtube.com/watch?v=TE-z28zk8eU",
+      "verified": true,
+      "authors": "Learn by Doing with Steven",
+      "youtube_id": "TE-z28zk8eU",
+      "note": "Optional third-party video about the CS336 lecture on applications of scaling laws; not an official course upload.",
+      "channel": "Learn by Doing with Steven"
+    },
+    {
+      "resource_id": "R.yt.tc0s_LWfRFk",
+      "kind": "video",
+      "title": "CS336 | Overview 3/5 | Scaling Laws: How to Spend a Compute Budget",
+      "url": "https://www.youtube.com/watch?v=tc0s_LWfRFk",
+      "verified": true,
+      "authors": "CatDataING",
+      "youtube_id": "tc0s_LWfRFk",
+      "note": "Optional third-party overview of how to spend a compute budget; not an official course upload.",
+      "channel": "CatDataING"
+    },
+    {
+      "resource_id": "R.yt.2oO8dQwT0ek",
+      "kind": "video",
+      "title": "CMU Advanced NLP Fall 2024 (5): Pre-training and Pre-trained Models",
+      "url": "https://www.youtube.com/watch?v=2oO8dQwT0ek",
+      "verified": true,
+      "authors": "Graham Neubig",
+      "year": 2024,
+      "youtube_id": "2oO8dQwT0ek",
+      "approx_minutes": 75,
+      "note": "Optional: pretraining corpora and scaling laws in context.",
+      "channel": "Graham Neubig"
+    },
+    {
+      "resource_id": "R.yt.hW8PLg3Hitk",
+      "kind": "video",
+      "title": "Session 1: LLM Scaling and the Role of Synthetic Data",
+      "url": "https://www.youtube.com/watch?v=hW8PLg3Hitk",
+      "verified": true,
+      "authors": "Tatsunori Hashimoto (Stanford / Simons Institute)",
+      "year": 2025,
+      "youtube_id": "hW8PLg3Hitk",
+      "note": "Optional: scaling limits when unique web data saturates and the role of synthetic data.",
+      "channel": "Columbia Engineering"
+    },
+    {
+      "resource_id": "R.web.cs336-stanford-edu",
+      "kind": "doc",
+      "title": "Stanford CS336 Canonical Website",
+      "url": "https://cs336.stanford.edu/",
+      "verified": true,
+      "note": "Course home for scaling-law lecture notes and assignments."
+    },
+    {
+      "resource_id": "R.web.deep-learning-alchemy-github-io",
+      "kind": "doc",
+      "title": "Stanford CS 312: Deep Learning Alchemy (Official Course Website & Syllabus)",
+      "url": "https://deep-learning-alchemy.github.io/",
+      "verified": true,
+      "authors": "Tatsunori Hashimoto & Suhas Kotha",
+      "note": "Empirical prediction, scaling laws, and hyperparameter transfer readings."
+    },
+    {
+      "resource_id": "R.web.optax-readthedocs-io",
+      "kind": "doc",
+      "title": "Optax Official Documentation",
+      "url": "https://optax.readthedocs.io/",
+      "verified": true,
+      "note": "Reference for `optax.partition` used to assign per-group muP learning rates."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-roofline",
+      "kind": "book",
+      "title": "Intro to Rooflines (All About Rooflines)",
+      "url": "https://jax-ml.github.io/scaling-book/roofline/",
+      "verified": true,
+      "note": "Read before Lecture 9 to profile the model configuration you select here."
+    },
+    {
+      "resource_id": "R.arxiv.2412.19437",
+      "kind": "paper",
+      "title": "DeepSeek-V3 Technical Report",
+      "url": "https://arxiv.org/abs/2412.19437",
+      "verified": true,
+      "authors": "DeepSeek-AI",
+      "year": 2024,
+      "note": "Real-world example of heavy over-training (14.8T tokens) and scaling economics."
+    },
+    {
+      "resource_id": "R.web.cs336-playlist",
+      "kind": "doc",
+      "title": "Stanford CS336 Spring 2025 Official YouTube Playlist (Stanford Online)",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_",
+      "verified": true,
+      "note": "Optional companion: the official Stanford CS336 lecture series, including its two scaling-laws lectures. Opens on YouTube; it is not playable in the in-app player."
+    },
+    {
+      "resource_id": "R.arxiv.2406.19146",
+      "kind": "paper",
+      "title": "Resolving Discrepancies in Compute-Optimal Scaling of Language Models",
+      "url": "https://arxiv.org/abs/2406.19146",
+      "verified": true,
+      "authors": "Porian et al.",
+      "year": 2024,
+      "note": "§§3.2–3.5 resolve the Kaplan–Chinchilla discrepancy via output-layer FLOPs, LR warmup, and batch/LR/β₂ tuning (LR decay length had limited impact, §3.4)."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L08.EX1",
+      "title": "IsoFLOP parabola fitting and parametric `L(N, D)` fit",
+      "objective_ids": [
+        "L08.O1"
+      ],
+      "concept_ids": [
+        "train.scaling_laws",
+        "tfm.lm_objective"
+      ],
+      "est_min": 14,
+      "homework_min": 20,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/scaling.py",
+      "suggested_test_class": "ScalingFitTest",
+      "test_class": "ScalingFitTest",
+      "functions": [
+        "fit_isoflop_vertex",
+        "fit_isoflop_power_law",
+        "chinchilla_loss",
+        "fit_chinchilla_parametric"
+      ],
+      "stretch_functions": [
+        "run_toy_isoflop_sweep"
+      ],
+      "brief_md": "Implement Chinchilla Approaches 2 and 3 in `nanolm/scaling.py`, the library that the sweep scripts under `experiments/scaling/` import.\n\n**In class:** `fit_isoflop_vertex` and `fit_isoflop_power_law`. **Homework:** `chinchilla_loss` and `fit_chinchilla_parametric`, then the after-class `run_toy_isoflop_sweep`.\n\n- `fit_isoflop_vertex(ns, losses)`: fit a degree-2 polynomial `c2·u² + c1·u + c0` to `(u = log(N), L)` via `jnp.linalg.lstsq` (or `jnp.polyfit`). Require `c2 > 0` and return `(n_opt = exp(-c1 / (2*c2)), min_loss)`.\n- `fit_isoflop_power_law(budgets_c, n_opts)`: fit `log(N_opt) = a·log(C) + log(k)` in log-log space and return `(a, k)` so `N_opt(C) = k · C^a`.\n- `chinchilla_loss(n, d, E, A, B, alpha, beta)`: evaluate `E + A * n**(-alpha) + B * d**(-beta)`.\n- `fit_chinchilla_parametric(ns, ds, losses, steps=2000)`: parameterize `(e, a_log, b_log, alpha, beta)` with `jax.nn.softplus` (or `exp`) for positivity, predict `log_L_hat = jax.nn.logsumexp(jnp.stack(jnp.broadcast_arrays(e, a_log - alpha * log_N, b_log - beta * log_D), axis=0), axis=0)`, minimize Huber loss (`delta=1e-3`) against `log(losses)` using `optax.adam`, and return the recovered `(E, A, B, alpha, beta)`.\n- After class: `run_toy_isoflop_sweep` runs a mini synthetic/real `nanolm` IsoFLOP sweep across 3 tiny compute budgets.",
+      "hints_md": "- Fitting in `log L` via `jax.nn.logsumexp` guarantees `L_hat > 0` and prevents overflow from huge `A` (often `~400`) and tiny `N^(-alpha)`.\n- Initialize `e` near `log(min(losses) * 0.7)`, `alpha ≈ 0.35`, `beta ≈ 0.30`, and run 3–5 random restarts picking the lowest Huber loss.\n- Test `fit_isoflop_power_law` on noiseless synthetic data generated from known `(alpha=0.35, beta=0.35)` — you must recover `a = 0.50` to within `1e-3`.",
+      "done_when_md": "`ScalingFitTest` passes against your code (`LAB_STARTER=1`): Checks verified by the bundled test suite:\n\n- `fit_isoflop_vertex` on the exact parabola `L = 2.0 + 0.1 · (ln N − ln 1e8)²`, sampled at 7 model sizes from `1e7` to `1e9`, returns `n_opt = 1e8` (relative error below `1e-3`) and `min_loss = 2.0`.\n- `fit_isoflop_power_law` on `N_opt = 3 · C^0.5` returns `(a, k) = (0.5, 3)` to `1e-3`.\n- Homework: `chinchilla_loss(1e9, 2e10, E=1.69, A=406.4, B=410.7, alpha=0.34, beta=0.28)` is `2.580` to three decimals.\n- Homework: on noiseless losses generated by `chinchilla_loss` with those constants over a 7 × 7 log-spaced grid (`N` from `3e7` to `3e10`, `D` from `1e9` to `1e12`), the best of 3–5 restarts of `fit_chinchilla_parametric` predicts held-out `(N, D)` losses to within `2%`, with `alpha` and `beta` within about `0.03` of `0.34` and `0.28`. `E`, `A` and `B` trade off against each other, so judge the fit by predicted loss, not by `A` and `B`.",
+      "starter_file": "labs/lecture_08/exercises.py",
+      "test_file": "labs/lecture_08/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::ScalingFitTest",
+      "test_command_cwd": "labs/lecture_08"
+    },
+    {
+      "exercise_id": "L08.EX2",
+      "title": "Compute-optimal and inference-optimal budget planner",
+      "objective_ids": [
+        "L08.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws",
+        "train.flop_memory_arithmetic"
+      ],
+      "est_min": 11,
+      "homework_min": 10,
+      "difficulty": "warm-up",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/scaling.py",
+      "suggested_test_class": "BudgetPlannerTest",
+      "test_class": "BudgetPlannerTest",
+      "functions": [
+        "compute_optimal_split",
+        "tokens_for_target_loss",
+        "plan_lifecycle_optimal"
+      ],
+      "stretch_functions": [
+        "estimate_cluster_days"
+      ],
+      "brief_md": "Turn a fitted scaling law into an actionable training plan.\n\n**In class:** `compute_optimal_split` and `tokens_for_target_loss`. **Homework:** `plan_lifecycle_optimal`, then the after-class `estimate_cluster_days`.\n\n- `compute_optimal_split(budget_flops, A, B, alpha, beta)`: return `(n_opt, d_opt, a, b)` using the exact closed-form Lagrange solution `a = beta / (alpha + beta)`, `b = alpha / (alpha + beta)`, `G = ((alpha * A) / (beta * B)) ** (1 / (alpha + beta))`, `n_opt = G * (C / 6) ** a`, `d_opt = (1 / G) * (C / 6) ** b`.\n- `tokens_for_target_loss(n, target_loss, E, A, B, alpha, beta)`: invert `target_loss = E + A*n**(-alpha) + B*d**(-beta)` to return the required `D` (raise `ValueError` if `target_loss <= E + A*n**(-alpha)`).\n- `plan_lifecycle_optimal(target_loss, inference_tokens, E, A, B, alpha, beta, n_grid)`: over candidate model sizes `n_grid`, compute the required `D` (skipping infeasible `N`), evaluate `C_total = 6*N*D + 2*N*inference_tokens`, and return `(best_n, best_d, min_total_flops)`.\n- After class: `estimate_cluster_days` estimates wall-clock days on `K` H100s at 40% MFU (previewing L09).",
+      "hints_md": "- Sanity check `compute_optimal_split`: `6 * n_opt * d_opt` must equal `budget_flops`, and `alpha * A * n_opt**(-alpha)` must equal `beta * B * d_opt**(-beta)`!\n- In `plan_lifecycle_optimal`, verify that when `inference_tokens = 0` you recover the Chinchilla-optimal `N`, and as `inference_tokens` grows to `10¹⁴`, `best_n` shrinks and `best_d / best_n` jumps well above 20.",
+      "done_when_md": "`BudgetPlannerTest` passes against your code (`LAB_STARTER=1`): Checks verified by the bundled test suite:\n\n- `compute_optimal_split(1e21, 406.4, 410.7, 0.34, 0.28)` returns `a ≈ 0.4516`, `b ≈ 0.5484`, `n_opt ≈ 1.82e9` and `d_opt ≈ 9.14e10`; `6 * n_opt * d_opt` equals `1e21`, and `alpha * A * n_opt**(-alpha)` equals `beta * B * d_opt**(-beta)` (both `≈ 0.0981`), to a relative `1e-5`.\n- `tokens_for_target_loss(n, chinchilla_loss(n, d, …), …)` returns `d` again (relative `1e-5`), and it raises `ValueError` when `target_loss <= E + A * n**(-alpha)`.\n- Homework: with `inference_tokens = 0`, `plan_lifecycle_optimal` picks the grid point that minimizes `6 · N · D`; as `inference_tokens` rises through `1e12`, `1e13`, `1e14`, `best_n` never increases and `best_d / best_n` rises.",
+      "starter_file": "labs/lecture_08/exercises.py",
+      "test_file": "labs/lecture_08/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::BudgetPlannerTest",
+      "test_command_cwd": "labs/lecture_08"
+    },
+    {
+      "exercise_id": "L08.EX3",
+      "title": "μP parameterization and `optax.partition`",
+      "objective_ids": [
+        "L08.O4"
+      ],
+      "concept_ids": [
+        "train.mup",
+        "train.adamw",
+        "train.init_stability"
+      ],
+      "est_min": 14,
+      "homework_min": 15,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/mup.py",
+      "suggested_test_class": "MupConfigTest",
+      "test_class": "MupConfigTest",
+      "functions": [
+        "mup_init_std",
+        "mup_label_fn",
+        "mup_adamw",
+        "mup_attention_scale",
+        "mup_readout_logits"
+      ],
+      "stretch_functions": [
+        "init_mup_transformer_params"
+      ],
+      "brief_md": "Implement the complete AdamW μP scaling rules for the v2 `nanolm` parameter tree in `nanolm/mup.py`.\n\n**In class:** `mup_init_std` and `mup_label_fn`. **Homework:** `mup_adamw`, `mup_attention_scale` and `mup_readout_logits`, then the after-class `init_mup_transformer_params`.\n\n- `mup_init_std(kind, sigma_base, width_mult)`: where `kind ∈ {'embed', 'hidden', 'head_untied', 'norm'}` and `width_mult = d / d_base`. Return `sigma_base` (`embed`), `sigma_base / sqrt(m)` (`hidden`), `sigma_base / m` (`head_untied`), and `0.0` (`norm`: gains start at exactly one and biases at zero, so there is no random part).\n- `mup_label_fn(params)`: label every leaf **by its key, not its rank** (stacked norm gains are `(n_layers, d_model)` and stacked projections are `(n_layers, d_in, d_out)`, so an `ndim` test mislabels both). With `MATRIX_KEYS = {\"wq\", \"wk\", \"wv\", \"wo\", \"w_up\", \"w_down\", \"w_gate\"}`: `path[-1].key in MATRIX_KEYS` → `'hidden'`; `wte` / `wpe` → `'embed'`; `lm_head` → `'head'`; everything else (`norm1_g`, `norm2_g`, `q_norm_g`, `k_norm_g`, `norm_f_g`) → `'norm'`. Use `jax.tree_util.tree_map_with_path`.\n- `mup_adamw(eta_base, width_mult, b1=0.9, b2=0.95, wd_base=0.1, independent_wd=True)`: return `optax.partition` with LR `eta_base` for `embed`/`norm` and `eta_base / m` for `hidden`/`head`. Decay only `hidden` (Lecture 6's `decay_mask`), with `wd_base * m` when `independent_wd=True`, else `wd_base`; every other group uses `weight_decay=0.0`.\n- `mup_attention_scale(head_dim, base_head_dim)`: return `(1.0 / sqrt(base_head_dim)) * (base_head_dim / head_dim)` (which equals `1/sqrt(d_h)` at `d_h = base_head_dim` and scales as `1/d_h` as `d_h` grows!). Pass it as `scale=` to L07's `gqa_attention`.\n- `mup_readout_logits(h, w_out, width_mult, tied=False)`: return `(h @ w_out) / width_mult` when `tied=True` (with `w_out = params[\"wte\"].T`, the `cfg.tie_weights` case), else `h @ w_out` (with `w_out = params[\"lm_head\"]`).\n- After class: `init_mup_transformer_params` wires `mup_init_std` into `nanolm/model.py` v2 `init_params` alongside L05's `1/sqrt(2*L)` residual scaling.",
+      "hints_md": "- At `width_mult = 1.0`, every single function MUST match standard parameterization identically (`mup_init_std` returns `sigma_base`, all LRs equal `eta_base`, `mup_attention_scale` returns `1/sqrt(d_h)`, readout divider is `1.0`).\n- Check `mup_label_fn` on the real tree from `init_params(key, cfg)`, not on a toy dict: `blocks/norm1_g` has rank 2 and `blocks/wq` has rank 3, which is exactly what a rank-based rule gets wrong.",
+      "done_when_md": "`MupConfigTest` passes against your code (`LAB_STARTER=1`): Checks verified by the bundled test suite:\n\n- At `width_mult = 1.0` everything reduces to the base recipe: `mup_init_std(kind, 0.02, 1.0) == 0.02` for `'embed'`, `'hidden'` and `'head_untied'`, and `mup_attention_scale(64, 64) == 0.125`.\n- `mup_init_std('hidden', 0.02, 4.0) == 0.01` and `mup_init_std('head_untied', 0.02, 4.0) == 0.005`.\n- On the real tree `init_params(key, ModelConfig(tie_weights=False))`, `mup_label_fn` returns `'embed'` for `wte`, `'hidden'` for `blocks/wq` (rank 3), `'norm'` for `blocks/norm1_g` (rank 2) and `norm_f_g`, and `'head'` for `lm_head`.\n- Homework: `mup_attention_scale(256, 64) == 0.03125` (that is `1/32`), and `mup_readout_logits(h, w, 4.0, tied=True)` equals `(h @ w) / 4`.\n- Homework: with `wd_base=0.0`, one `mup_adamw(eta_base=1e-2, width_mult=4.0)` step on all-ones gradients moves every `'hidden'` entry by `2.5e-3` and every `'embed'` entry by `1e-2`.",
+      "starter_file": "labs/lecture_08/exercises.py",
+      "test_file": "labs/lecture_08/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::MupConfigTest",
+      "test_command_cwd": "labs/lecture_08"
+    },
+    {
+      "exercise_id": "L08.EX4",
+      "title": "Coordinate check and zero-shot LR transfer",
+      "objective_ids": [
+        "L08.O4",
+        "L08.O3"
+      ],
+      "concept_ids": [
+        "train.mup",
+        "train.init_stability"
+      ],
+      "est_min": 12,
+      "homework_min": 15,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/mup.py",
+      "suggested_test_class": "CoordCheckTest",
+      "test_class": "CoordCheckTest",
+      "functions": [
+        "loglog_slope",
+        "run_mlp_coord_check",
+        "check_mup_invariance"
+      ],
+      "stretch_functions": [
+        "sweep_lr_sp_vs_mup"
+      ],
+      "brief_md": "Build the automated μP unit test and confirm it catches standard parameterization and missing `1/m` bugs.\n\n**In class:** `loglog_slope` and `run_mlp_coord_check`. **Homework:** `check_mup_invariance`, then the after-class `sweep_lr_sp_vs_mup`.\n\n- `loglog_slope(widths, magnitudes)`: fit the slope `s` of `log(magnitudes) = s · log(widths) + c` via least squares and return a Python `float`.\n- `run_mlp_coord_check(widths, d_base, eta_base, parameterization, num_steps=5, seed=0)`: using the bundled 3-layer toy MLP helpers (`embed -> hidden -> readout`) shipped directly in `labs/lecture_08/exercises.py` on fixed random inputs/targets (self-contained even before implementing `mup_adamw`), record `mean(|h_t - h_{t-1}|)` for `embed`, `hidden`, and `logits` at `t = 1..num_steps` for `parameterization ∈ {'mup', 'sp', 'mup_buggy_head'}` (where `'mup_buggy_head'` forgets the `1/m` LR on `lm_head`).\n- `check_mup_invariance(coord_table, widths, max_abs_slope=0.15)`: compute `loglog_slope` for every `(layer, step)` in `coord_table` and return `(passed, slopes_dict)` where `passed` is `True` iff every `|slope| <= max_abs_slope`.\n- After class: `sweep_lr_sp_vs_mup` sweeps `eta_base ∈ {1e-3, 3e-3, 1e-2, 3e-2, 1e-1, 3e-1}` for `d ∈ {128, 256, 512, 1024}` to check that the argmin aligns across width under μP while drifting left under SP.",
+      "hints_md": "- Use `widths = [64, 128, 256, 512, 1024]` (powers of 2 spanning 16×) and a batch size of `32` so finite-width variance is small.\n- Add `eps = 1e-12` inside `log(magnitudes)` to prevent `log(0)` on degenerate inputs.\n- Expect `'sp'` and `'mup_buggy_head'` to show `slope ≈ +0.5` to `+1.0` on `hidden` or `logits`, failing `check_mup_invariance`, while `'mup'` passes with `|slope| < 0.15`.",
+      "done_when_md": "`CoordCheckTest` passes against your code (`LAB_STARTER=1`): Checks verified by the bundled test suite:\n\n- `loglog_slope([64, 128, 256], [8.0, 16.0, 32.0])` is `1.0` and `loglog_slope([64, 128, 256], [3.0, 3.0, 3.0])` is `0.0` (to `1e-6`).\n- `run_mlp_coord_check` with `widths = [64, 128, 256, 512, 1024]` returns one finite, positive magnitude per `(layer, step, width)` for `embed`, `hidden` and `logits` at steps `1..num_steps`.\n- Homework: `check_mup_invariance` returns `passed=True` for `'mup'` at the default `max_abs_slope=0.15`, and `passed=False` for both `'sp'` and `'mup_buggy_head'`, each with at least one `hidden` or `logits` slope above `+0.3`. If a `'mup'` slope sits just outside the band, average over 3 seeds before concluding you have a bug.",
+      "starter_file": "labs/lecture_08/exercises.py",
+      "test_file": "labs/lecture_08/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::CoordCheckTest",
+      "test_command_cwd": "labs/lecture_08"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L08.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L08.S08",
+      "objective_ids": [
+        "L08.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws",
+        "train.flop_memory_arithmetic"
+      ],
+      "prompt": "Using the Chinchilla rule of thumb (`D ≈ 20·N`) and `C ≈ 6·N·D`, how many training tokens and total FLOPs are compute-optimal for a `7B`-parameter model?",
+      "choices": [
+        "14B tokens; ≈ 5.88 × 10²⁰ FLOPs",
+        "140B tokens; ≈ 5.88 × 10²¹ FLOPs",
+        "1.4T tokens; ≈ 5.88 × 10²² FLOPs",
+        "350M tokens; ≈ 1.47 × 10¹⁹ FLOPs"
+      ],
+      "answer_index": 1,
+      "explanation": "`D = 20 × 7×10⁹ = 140×10⁹` tokens (`140B`). Compute is `6 × 7×10⁹ × 140×10⁹ = 5.88 × 10²¹` FLOPs.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L08.Q02",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L08.S08",
+      "objective_ids": [
+        "L08.O2"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic"
+      ],
+      "prompt": "Under `C ≈ 6·N·D`, if you double both the parameter count `N` and the number of training tokens `D`, by what factor does total training compute `C` increase?",
+      "choices": [
+        "2×",
+        "3×",
+        "6×",
+        "4×"
+      ],
+      "answer_index": 3,
+      "explanation": "`6 · (2N) · (2D) = 4 · (6·N·D)`: compute quadruples when you scale both `N` and `D` by 2× (the Chinchilla `a = b = 0.5` scaling).",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L08.Q01"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "train.flop_memory_arithmetic"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "train.flop_memory_arithmetic",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L08.Q03",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L08.S08",
+      "objective_ids": [
+        "L08.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws"
+      ],
+      "prompt": "Minimizing `L(N, D) = E + A·N^(−α) + B·D^(−β)` subject to `6·N·D = C` gives `N_opt ∝ C^a` and `D_opt ∝ C^b`. What are `a` and `b`?",
+      "choices": [
+        "a = β / (α + β),   b = α / (α + β)",
+        "a = α / (α + β),   b = β / (α + β)",
+        "a = α · β,   b = 1 − α · β",
+        "a = 0.73,   b = 0.27 for all α, β"
+      ],
+      "answer_index": 0,
+      "explanation": "Setting `∂L/∂N = 0` yields `α·A·N^(−α) = β·B·(C/6N)^(−β)`, giving `N^(α+β) ∝ C^β`, so `a = β/(α+β)` and `b = α/(α+β)`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L08.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L08.S08",
+      "objective_ids": [
+        "L08.O1",
+        "L08.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws"
+      ],
+      "prompt": "According to Porian et al. (2024, arXiv:2406.19146), which set of methodological differences primarily explains why Chinchilla found `N_opt ∝ C^0.50` while Kaplan et al. found `N_opt ∝ C^0.73`?",
+      "choices": [
+        "Chinchilla trained every model with plain SGD, while Kaplan et al. used Adam with decay.",
+        "Chinchilla replaced the cross-entropy objective with a mean-squared-error loss on the logits.",
+        "Counting output-layer (last-layer) FLOPs, fixing LR warmup, and tuning batch size/LR/`β₂` (whereas LR decay horizon had limited impact).",
+        "Chinchilla fitted only models below 10M parameters, where embedding tables dominate `N`."
+      ],
+      "answer_index": 2,
+      "explanation": "Porian et al. (arXiv:2406.19146, §§3.2–3.5) reproduced Kaplan et al. and showed that counting last-layer/output FLOPs, lengthening warmup, and tuning batch size, LR, and `β₂` account for the `0.73 → 0.50` shift, while matching the cosine LR decay schedule (§3.4) had only a limited effect.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L08.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L08.S18",
+      "objective_ids": [
+        "L08.O3"
+      ],
+      "concept_ids": [
+        "train.mup"
+      ],
+      "prompt": "Under standard parameterization (`σ = 1/√d`), why does Adam's optimal learning rate shrink as hidden width `d` grows?",
+      "choices": [
+        "Because `σ = 1/√d` makes pre-activations grow as `Θ(√d)` already at step 0, before any update.",
+        "Because after one step `ΔW` aligns with `x`, so `Δh = x·ΔW` sums `d` terms to `Θ(η·d)`.",
+        "Because Adam's second-moment estimate shrinks as `1/d`, inflating every update by `d`.",
+        "Because the softmax temperature rises with `d`, so wider layers must take smaller steps."
+      ],
+      "answer_index": 1,
+      "explanation": "Step 0 is independent (CLT gives `√d · 1/√d = 1`), but after one step `ΔW` (size `Θ(η)` under Adam) correlates with `x` (LLN gives `d · η`), blowing up unless `η ∝ 1/d`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L08.Q06",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L08.S18",
+      "objective_ids": [
+        "L08.O3"
+      ],
+      "concept_ids": [
+        "train.init_stability"
+      ],
+      "prompt": "A hidden pre-activation `h = Σᵢ wᵢ·xᵢ` sums `d` terms, with inputs `xᵢ = Θ(1)` and independent zero-mean weights of standard deviation `σ`. Which initialization keeps `h = Θ(1)` as the width `d` grows (the fan-in rule from Lecture 5)?",
+      "choices": [
+        "`σ = 1` (independent of the width)",
+        "`σ = 1/d` (inverse fan-in)",
+        "`σ = √d` (grows with fan-in)",
+        "`σ = 1/√d` (inverse root fan-in)"
+      ],
+      "answer_index": 3,
+      "explanation": "Independent zero-mean terms add in variance: `Var(h) = d · σ² · mean(x²)`. `σ = 1/√d` gives `Θ(1)`; `σ = 1` grows as `d` and `σ = 1/d` shrinks as `1/d`. This is the step-0 (CLT) half of the standard-parameterization argument.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L08.Q05"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "train.init_stability"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "train.init_stability",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L08.Q07",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L08.S18",
+      "objective_ids": [
+        "L08.O4"
+      ],
+      "concept_ids": [
+        "train.mup"
+      ],
+      "prompt": "Under μP when scaling the head dimension `d_h`, why does attention scale logits by `1/d_h` instead of the standard `1/√d_h`?",
+      "choices": [
+        "Because trained `q` and `k` align, so `q·k` sums `d_h` correlated terms and grows as `Θ(d_h)`.",
+        "Because `1/d_h` makes the score `q·k` independent of the token positions `m` and `n`.",
+        "Because dividing by `d_h` is cheaper than a square root inside the fused XLA attention kernel.",
+        "Because `q` and `k` stay independent during training, and independent sums need `1/d_h`."
+      ],
+      "answer_index": 0,
+      "explanation": "`1/√d_h` holds for independent step-0 vectors. Once learned updates correlate `q` and `k`, `q·k = Θ(d_h)`, so `1/d_h` keeps attention logits `Θ(1)`.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L08.Q05"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L08.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L08.S22",
+      "objective_ids": [
+        "L08.O4"
+      ],
+      "concept_ids": [
+        "train.mup"
+      ],
+      "prompt": "In a passing μP **coordinate check**, what do the curves of `log mean(|Δh_t|)` versus `log d` look like for every activation site at steps `t = 1, 2, 5, 10`?",
+      "choices": [
+        "Steeply rising lines with slope `≈ +1`, showing that updates grow with width.",
+        "Steeply falling lines with slope `≈ −1`, showing that updates vanish with width.",
+        "Nearly flat lines with slope `≈ 0`, showing update sizes are independent of width.",
+        "Lines with slope `≈ +0.5` at every step, matching the CLT scaling at initialization."
+      ],
+      "answer_index": 2,
+      "explanation": "A flat slope (`≈ 0`) confirms width-invariant `mean(|Δh|)` (the L1 coordinate-check metric used by Yang et al.). Note that flat `mean(|Δh|)` is NOT algebraically identical to flat `RMS(Δh)` in general (e.g. one entry of `d` and `d − 1` zeros has mean `1` but RMS `√d`), so coordinate checks verify typical per-entry `Θ(1)` update magnitude alongside well-conditioned activations.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L08.Q09",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L08.S22",
+      "objective_ids": [
+        "L08.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws"
+      ],
+      "prompt": "Why did LLaMA-3 8B train on roughly `15T` tokens (`~1,875` tokens/param) instead of the Chinchilla-optimal `~160B` tokens?",
+      "choices": [
+        "To minimize lifecycle cost: with huge inference volume, a small over-trained model is cheaper to serve.",
+        "Because 8B-parameter models diverge unless they see at least 10T tokens of training data in total.",
+        "Because the Chinchilla fit does not apply to models that use SwiGLU and grouped-query attention.",
+        "Because training on 15T tokens costs fewer total training FLOPs than training on 160B tokens."
+      ],
+      "answer_index": 0,
+      "explanation": "Chinchilla minimizes training FLOPs `6ND` alone. When `D_inf` is huge, minimizing `6ND + 2ND_inf` strongly favors smaller, heavily over-trained models.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L08.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L08.S22",
+      "objective_ids": [
+        "L08.O4"
+      ],
+      "concept_ids": [
+        "train.mup"
+      ],
+      "prompt": "In a μP Transformer with **tied** input/output embeddings (`W_out = W_embᵀ`) and width multiplier `m = d / d_base`, how do you keep readout logits `Θ(1)` without shrinking `W_emb`'s `Θ(1)` input LR?",
+      "choices": [
+        "Multiply the output logits by `m` and keep `W_emb`'s init std and learning rate at `× 1`.",
+        "Divide the input embedding lookup by `m` and leave the output logits unscaled.",
+        "Freeze `W_emb` after the first step and train only an untied `lm_head` at LR `× 1/m`.",
+        "Multiply the output logits by `1/m` and keep `W_emb`'s init std and learning rate at `× 1`."
+      ],
+      "answer_index": 3,
+      "explanation": "Multiplying readout logits by `1/m` makes the effective output weight `W_embᵀ / m`, giving `1/m` effective readout init and update scale while leaving embedding lookups `Θ(1)`.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L08.Q03"
+          },
+          {
+            "type": "correct",
+            "quiz_id": "L08.Q08"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for L08, computed with course.json gap_policy at mastery_prior = 0.3.",
+    "contrasts": [
+      {
+        "segment_id": "L08.S03",
+        "question": "What are flops and how do we count them?",
+        "primary_concept_id": "math.flop_counting",
+        "probe": "definitional",
+        "t_lec": 3,
+        "t_q": 1,
+        "contrast_delta": 2,
+        "relation": "ancestor",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe (tier-1 ancestor): probe matrix-shape prerequisites, inject the FLOP-counting bridge card and two checks here, and add a prerequisite gate at the start of L09."
+      },
+      {
+        "segment_id": "L08.S14",
+        "question": "Why does bfloat16 rounding matter when scaling learning rates down?",
+        "primary_concept_id": "math.floating_point",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 1,
+        "contrast_delta": 2,
+        "relation": "ancestor",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate: explain that smaller `η_base / m` updates are even easier to swamp in `bf16`, reinforcing `fp32` master weights; inject the floating-point bridge card and two checks, and schedule a warm-up in L09."
+      },
+      {
+        "segment_id": "L08.S03",
+        "question": "What is perplexity?",
+        "primary_concept_id": "tfm.lm_objective",
+        "probe": "definitional",
+        "t_lec": 3,
+        "t_q": 3,
+        "contrast_delta": 0,
+        "relation": "assumed",
+        "gap_score": 0.35,
+        "severity": "minor",
+        "response": "Minor: recap `PPL = exp(L)` where `L` is mean next-token cross-entropy in nats (and note `E` is the irreducible floor of `L`), then insert one quick check question."
+      },
+      {
+        "segment_id": "L08.S14",
+        "question": "Why does mup scale the hidden learning rate by 1/m under Adam?",
+        "primary_concept_id": "train.mup",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 3,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: contrast Adam's normalized `Θ(η)` entries with SGD's `Θ(η/m)` entries and connect back to `x·ΔW = Θ(m·η)`. Inject nothing."
+      },
+      {
+        "segment_id": "L08.S09",
+        "question": "How does the roofline model affect our choice between 8B and 70B at inference?",
+        "primary_concept_id": "sys.roofline_model",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 4,
+        "contrast_delta": -1,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: give a two-sentence preview (low-batch decode is memory-bandwidth bound, so latency scales with bytes of weights + KV cache rather than raw FLOPs) and attach a stretch card pointing to L09."
+      }
+    ]
+  }
+}

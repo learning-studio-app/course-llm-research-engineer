@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "question_id": "Q-000001",
+  "lecture_id": "L01",
+  "decision": "bridge",
+  "rationale": "The learner asks for the definition of the derivative matrix that the VJP on screen multiplies by.",
+  "primary_concept_id": "math.jacobian",
+  "detected_concepts": [
+    {
+      "concept_id": "math.jacobian",
+      "probe": "definitional",
+      "confidence": 0.95
+    }
+  ],
+  "answer_summary": "Explained J as outputs-by-inputs partial derivatives on f(x, y) = [x·y, x + y]; showed a row via vjp and a column via jvp.",
+  "proposed_ops": [
+    {
+      "lecture_id": "L01",
+      "type": "annotate_segment",
+      "anchor": {
+        "segment_id": "L01.S09",
+        "position": "after"
+      },
+      "est_min": 0,
+      "payload": {
+        "note_md": "You asked what a Jacobian is here. Rows are outputs, columns are inputs: uᵀ·J picks rows, J·v picks columns."
+      }
+    }
+  ],
+  "unmapped_concept": null
+}

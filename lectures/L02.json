@@ -1,0 +1,1468 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L02",
+  "number": 2,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P1",
+  "title": "A Transformer forward pass in pure JAX: embeddings, causal attention, the residual stream",
+  "short_title": "Transformer forward pass in pure JAX",
+  "subtitle": "Embeddings, causal multi-head attention, pre-norm blocks, and lax.scan",
+  "expected_tier": 3,
+  "duration_min": 120,
+  "summary": "Write a decoder-only Transformer as one pure function `forward(params, ids, cfg) -> logits` over a pytree of weights, with layers applied by `lax.scan`, and annotate every line with its shape and FLOP cost.",
+  "builds_on": {
+    "lecture_ids": [
+      "L01"
+    ],
+    "math": "Matmul shapes and 2·M·K·N FLOP counting from L01 become the per-line cost annotations of the forward pass; softmax stability is the first new piece of math.",
+    "mental_model": "`params` is a pytree and the model is a pure function of it; `vmap` adds the batch axis and `jit` compiles the whole forward pass.",
+    "codebase": "Imports `encode` from `nanolm/tokenizer.py` and `count_params` / `memory_budget` from `nanolm/budget.py` (your L01 functions, moved into your own package) to feed and check the new `nanolm/model.py`."
+  },
+  "feeds_into": {
+    "lecture_id": "L03",
+    "handoff_md": "L03 wraps `forward(params, ids, cfg)` in `loss_fn` with numerically stable next-token cross-entropy built on top of today's log-sum-exp softmax, feeds it shifted BPE batches from `nanolm/data.py`, and threads `params` inside an explicit `TrainState` pytree through a jitted Optax `train_step` stacked with `jax.lax.scan`.",
+    "math": "Shift-invariant softmax from L02 extends directly to log-softmax / log-sum-exp cross-entropy, KL divergence, and maximum likelihood in L03.",
+    "mental_model": "The pure `forward(params, ids, cfg)` pytree function expands into a pure `train_step(state, batch)` threading `(params, opt_state, step, key)`.",
+    "codebase": "`nanolm/model.py` (`TransformerConfig`, `init_params`, `forward`) is imported unchanged by `nanolm/train.py` in L03."
+  },
+  "objectives": [
+    {
+      "objective_id": "L02.O1",
+      "bloom": "apply",
+      "text": "Initialise a parameter pytree for embeddings, attention and MLP blocks from explicit PRNG keys.",
+      "concept_ids": [
+        "jax.pytrees",
+        "jax.prng_keys",
+        "tfm.embeddings"
+      ]
+    },
+    {
+      "objective_id": "L02.O2",
+      "bloom": "apply",
+      "text": "Implement causal multi-head self-attention with a numerically stable softmax and verify the mask.",
+      "concept_ids": [
+        "tfm.self_attention",
+        "math.softmax_logsumexp",
+        "math.vectors_matrices"
+      ]
+    },
+    {
+      "objective_id": "L02.O3",
+      "bloom": "apply",
+      "text": "Assemble pre-norm residual blocks and apply a stack of them with `jax.lax.scan` over stacked layer parameters.",
+      "concept_ids": [
+        "tfm.normalization",
+        "tfm.transformer_block",
+        "jax.control_flow"
+      ]
+    },
+    {
+      "objective_id": "L02.O4",
+      "bloom": "analyze",
+      "text": "Predict the parameter count and forward FLOPs from the config and confirm them against the L01 calculators.",
+      "concept_ids": [
+        "train.flop_memory_arithmetic",
+        "tfm.transformer_block",
+        "tfm.embeddings"
+      ]
+    }
+  ],
+  "teaches": [
+    "tfm.embeddings",
+    "tfm.self_attention",
+    "tfm.normalization",
+    "tfm.transformer_block",
+    "jax.control_flow"
+  ],
+  "previews": [],
+  "reviews": [
+    "math.softmax_logsumexp",
+    "math.vectors_matrices"
+  ],
+  "assumes": [
+    "jax.pure_functions",
+    "jax.pytrees",
+    "jax.prng_keys",
+    "jax.tracing_jit",
+    "jax.vmap",
+    "tfm.bpe_tokenization",
+    "train.flop_memory_arithmetic",
+    "math.vectors_matrices",
+    "math.softmax_logsumexp",
+    "math.probability_basics"
+  ],
+  "lab": {
+    "title": "labs/lecture_02 (nanolm/model.py)",
+    "deliverable": "The four core test classes (`InitAndEmbedTest`, `AttentionTest`, `ForwardTest`, `AuditAndCausalityTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`InitAndEmbedStretchTest`, `AttentionStretchTest`, `ForwardStretchTest`, `AuditAndCausalityStretchTest`) verify after-class functions.",
+    "starter_status": "bundled_runnable"
+  },
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 50,
+    "manim": 2,
+    "paper": 5,
+    "quiz": 9,
+    "reading": 28,
+    "recap": 2,
+    "video": 19
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "segment_id": "L02.S01",
+      "order": 1,
+      "start_min": 0,
+      "duration_min": 2,
+      "kind": "reading",
+      "title": "Orientation: one pure function forward(params, ids, cfg)",
+      "tier": 3,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**One function, zero hidden state.** In Lecture 1 you built the four primitives of the stack: pytrees, JVP/VJP autodiff, byte-level BPE, and roofline math. Today those four pieces become a real decoder-only Transformer — `nanolm/model.py` — written as one pure JAX function `forward(params, ids, cfg) → logits`.\n\nThere are no module classes, no mutable weight buffers, and no hidden RNG streams. Every weight sits in a single nested dict `params`, every layer is evaluated cleanly inside a single compiled function, and every line carries a shape and a FLOP count.\n\n**Plan.** A · Config, PRNG init & embeddings (0:00–0:25) → B · Causal multi-head self-attention & stable softmax (0:25–0:58) → break → C · LayerNorm, pre-norm residual blocks & `lax.scan` (1:01–1:35) → D · Exact parameter and forward-FLOP audit (1:35–1:58) → recap.\n\n**Architecture note.** Today we build the clean GPT-2-style baseline (learned embeddings, pre-norm LayerNorm, exact GELU MLP, bias-free linear projections, optional tied unembedding). In Lecture 7 we will upgrade each slot to RMSNorm, RoPE, SwiGLU, and GQA and ablate every swap at equal parameter count."
+      },
+      "tutor_context": "Learner is reading the Lecture 2 roadmap and architecture scope. No new technical math yet."
+    },
+    {
+      "segment_id": "L02.S02",
+      "order": 2,
+      "start_min": 2,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "The Transformer as a residual-stream pipeline (3Blue1Brown, Ch. 5)",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O1",
+        "L02.O3"
+      ],
+      "concept_ids": [
+        "tfm.embeddings",
+        "tfm.transformer_block"
+      ],
+      "content": {
+        "media_id": "L02.V1",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Watch 0:00–5:00 ('Predict, sample, repeat' and the start of 'Inside a transformer' at 3:03) for the macro picture: tokens enter as vectors in a shared embedding space, pass through alternating attention and MLP blocks that *add* updates back into that space, and project out to a vocabulary distribution."
+      },
+      "tutor_context": "Opening of 3Blue1Brown Deep Learning Chapter 5 introducing the high-level Transformer dataflow: tokens → embeddings → blocks → logits."
+    },
+    {
+      "segment_id": "L02.S03",
+      "order": 3,
+      "start_min": 7,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Embeddings, unembedding, and the parameter pytree",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O1"
+      ],
+      "concept_ids": [
+        "tfm.embeddings",
+        "jax.pytrees",
+        "jax.prng_keys"
+      ],
+      "content": {
+        "body_md": "**An embedding layer is a table lookup, not a dense matmul.** Given a sequence of integer BPE token ids `ids` of shape `(T,)` with entries in `{0, …, V − 1}`, indexing `wte ∈ ℝ^(V×D)` gathers `T` rows in O(T·D) memory reads and zero multiplies:\n\nh₀ = wte[ids] + wpe[jnp.arange(T)]    # shape (T, D)\n\nMathematically `wte[i]` equals `eᵢᵀ · wte` where `eᵢ` is the i-th one-hot vector, so the row-wise correspondence to a linear map is exact without paying O(T·V·D) FLOPs.\n\n**Why add `wpe`?** Self-attention operates over dot products between vectors and has no built-in sense of token order. Without a positional signal (and aside from the causal mask), permuting earlier tokens leaves attention's view of them permutation-equivariant. Adding a learned positional table `wpe ∈ ℝ^(S_max×D)` breaks that symmetry for sequence lengths `T ≤ S_max`. (Lecture 7 replaces `wpe` with RoPE, which rotates queries and keys by relative offset.)\n\n**Config and parameter pytree.** Store structural hyperparameters in a frozen dataclass (hashable so it can be passed as a static argument to `jit`), and store all learned weights in a plain dict of JAX arrays. Split one PRNG key into disjoint streams — never reuse a key:\n\n```python\nfrom dataclasses import dataclass\nimport jax\nimport jax.numpy as jnp\n\n@dataclass(frozen=True)\nclass TransformerConfig:\n    vocab_size: int\n    max_seq_len: int\n    n_layers: int\n    d_model: int\n    n_heads: int\n    d_ff: int\n    tie_weights: bool = True\n    eps: float = 1e-5\n\ndef init_block(key, cfg: TransformerConfig):\n    k_q, k_k, k_v, k_o, k_up, k_dn = jax.random.split(key, 6)\n    D, F = cfg.d_model, cfg.d_ff\n    s_d = 0.02\n    s_res = 0.02 / jnp.sqrt(2.0 * cfg.n_layers)  # GPT-2 residual scaling\n    return {\n        'ln1_g': jnp.ones((D,)),  'ln1_b': jnp.zeros((D,)),\n        'wq': jax.random.normal(k_q, (D, D)) * s_d,\n        'wk': jax.random.normal(k_k, (D, D)) * s_d,\n        'wv': jax.random.normal(k_v, (D, D)) * s_d,\n        'wo': jax.random.normal(k_o, (D, D)) * s_res,\n        'ln2_g': jnp.ones((D,)),  'ln2_b': jnp.zeros((D,)),\n        'w_up': jax.random.normal(k_up, (D, F)) * s_d,\n        'w_down': jax.random.normal(k_dn, (F, D)) * s_res,\n    }\n\ndef init_params(key, cfg: TransformerConfig):\n    assert cfg.d_model % cfg.n_heads == 0\n    k_te, k_pe, k_blk, k_head = jax.random.split(key, 4)\n    V, S, D, L = cfg.vocab_size, cfg.max_seq_len, cfg.d_model, cfg.n_layers\n    # vmap over L keys initializes one parameter pytree across all L layers\n    blocks = jax.vmap(lambda k: init_block(k, cfg))(jax.random.split(k_blk, L))\n    params = {\n        'wte': jax.random.normal(k_te, (V, D)) * 0.02,\n        'wpe': jax.random.normal(k_pe, (S, D)) * 0.02,\n        'blocks': blocks,\n        'ln_f_g': jnp.ones((D,)),\n        'ln_f_b': jnp.zeros((D,)),\n    }\n    if not cfg.tie_weights:\n        params['lm_head'] = jax.random.normal(k_head, (D, V)) * 0.02\n    return params\n```\n\n**Weight tying at the unembedding.** At the output, the final normalized state `h ∈ ℝ^(T×D)` projects back to logits `z ∈ ℝ^(T×V)`. When `tie_weights=True`, we reuse `wteᵀ` (`logits = h @ params['wte'].T`), saving `V·D` parameters — about 38.6M of GPT-2 small's 124M parameters — and linking input/output token geometry. When `V` is huge relative to `D`, modern large models (such as 70B+ dense models) often untie `lm_head` because `V·D` is a small fraction of `N` and untying helps optimization.",
+        "resource_ids": [
+          "R.web.docs-jax-dev-en-latest-101-pytrees-html",
+          "R.web.oreilly-com-library-view-deep-learning-with-9781633438880"
+        ]
+      },
+      "tutor_context": "Reading explaining token/position embedding lookup vs one-hot matmul, learned positional embeddings, frozen dataclass config, explicit PRNG splitting with vmap-stacked layer leaves (L, ...), and tied vs untied unembedding.",
+      "proposition_ids": [
+        "P-tfm-embeddings-tying",
+        "P-jax-pytrees"
+      ]
+    },
+    {
+      "segment_id": "L02.S04",
+      "order": 4,
+      "start_min": 13,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 1: TransformerConfig, init_params & embeddings",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O1"
+      ],
+      "concept_ids": [
+        "tfm.embeddings",
+        "jax.pytrees",
+        "jax.prng_keys"
+      ],
+      "content": {
+        "exercise_id": "L02.EX1"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_02/exercises.py (target nanolm/model.py; run with LAB_STARTER=1). Learner implements init_block, init_params (with vmap-stacked layer parameters, optional weight tying and reserved special-token rows) and embed_tokens; after class unstack_blocks."
+    },
+    {
+      "segment_id": "L02.S05",
+      "order": 5,
+      "start_min": 25,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Attention step by step: the attention pattern (3Blue1Brown, Ch. 6)",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O2"
+      ],
+      "concept_ids": [
+        "tfm.self_attention",
+        "math.softmax_logsumexp"
+      ],
+      "content": {
+        "media_id": "L02.V2",
+        "start_s": 269,
+        "end_s": 569,
+        "notes_md": "Watch 4:29–9:29 ('The attention pattern') to see how queries and keys produce the attention weight matrix. Masking follows at 11:08; keep three questions ready for the reading that follows: what is a token looking for (query), what does it offer (key), and what does it pass along when matched (value)?"
+      },
+      "tutor_context": "Opening of 3Blue1Brown Deep Learning Chapter 6 motivating attention; the Q, K, V projections and masking are developed in the reading that follows and later in the video."
+    },
+    {
+      "segment_id": "L02.S06",
+      "order": 6,
+      "start_min": 30,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Causal multi-head self-attention & numerically stable softmax",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O2"
+      ],
+      "concept_ids": [
+        "tfm.self_attention",
+        "math.softmax_logsumexp",
+        "math.vectors_matrices"
+      ],
+      "content": {
+        "body_md": "**Why scale by 1/√dₕ?** Suppose a query vector `q ∈ ℝ^dₕ` and a key vector `k ∈ ℝ^dₕ` have independent entries with mean 0 and variance 1. Their dot product `q·k = Σᵢ qᵢ·kᵢ` has mean 0 and variance `dₕ` (standard deviation `√dₕ`). Without scaling, large `dₕ` pushes softmax inputs into extreme magnitudes where one probability saturates near 1 and the remaining gradients collapse toward 0. Dividing by `√dₕ` restores unit variance: Var((q·k) / √dₕ) = 1.\n\n**Shift-invariant stable softmax.** For any vector `z ∈ ℝᵀ` and any scalar `c`, adding `c` to every coordinate leaves softmax unchanged:\n\nsoftmax(z − c)ᵢ = exp(zᵢ − c) / Σⱼ exp(zⱼ − c) = exp(zᵢ) / Σⱼ exp(zⱼ)\n\nChoosing `c = maxⱼ zⱼ` guarantees every exponent satisfies `zᵢ − c ≤ 0`, so `exp(zᵢ − c) ∈ (0, 1]`: overflow to `inf` (and `inf / inf = NaN`) is impossible, and at least one term equals `exp(0) = 1`, so the denominator is ≥ 1 and never underflows to 0.\n\n**Causal masking without NaNs.** Position `i` may attend only to positions `j ≤ i` (`mask = jnp.tril(jnp.ones((T, T), dtype=bool))`). Apply the mask *before* softmax using `jnp.where(mask, scores, -jnp.inf)` — **never** `scores + (~mask) * (-jnp.inf)`, because `0.0 × (−∞) = NaN` in IEEE 754 floating point (and gradients through the unused branch also stay clean with `jnp.where`). Every row `i ≥ 0` has `mask[i, i] = True`, so `max` is always finite.\n\n**Multi-head shape dance.** Project `x ∈ ℝ^(T×D)` to `Q, K, V ∈ ℝ^(T×D)`, split `D = H · dₕ` into `(H, T, dₕ)`, run attention independently per head, concatenate back to `(T, D)`, and mix heads with `W_o ∈ ℝ^(D×D)`:\n\n```python\ndef stable_softmax(logits, axis=-1):\n    m = jnp.max(logits, axis=axis, keepdims=True)\n    shifted = jnp.exp(logits - m)\n    return shifted / jnp.sum(shifted, axis=axis, keepdims=True)\n\ndef causal_mha(bp, x, n_heads: int, mask):\n    # x: (T, D), mask: (T, T) bool with True for j <= i\n    T, D = x.shape\n    d_h = D // n_heads\n    def split_heads(u):\n        return u.reshape(T, n_heads, d_h).transpose(1, 0, 2)  # (H, T, d_h)\n    q = split_heads(x @ bp['wq'])          # FLOPs: 2·T·D²\n    k = split_heads(x @ bp['wk'])          # FLOPs: 2·T·D²\n    v = split_heads(x @ bp['wv'])          # FLOPs: 2·T·D²\n    scores = jnp.einsum('htd,hsd->hts', q, k) / jnp.sqrt(d_h)  # (H, T, T), 2·T²·D\n    scores = jnp.where(mask[None, :, :], scores, -jnp.inf)\n    probs = stable_softmax(scores, axis=-1)              # (H, T, T)\n    ctx = jnp.einsum('hts,hsd->htd', probs, v)           # (H, T, d_h), 2·T²·D\n    ctx = ctx.transpose(1, 0, 2).reshape(T, D)           # (T, D)\n    return ctx @ bp['wo']                                # (T, D), 2·T·D²\n```\n\n**Subtlety in `bfloat16`.** In bf16 (only 7 mantissa bits), summing many exponentials loses precision, so production models upcast `scores` to `fp32` for the softmax and cast `probs` back to `bf16` before `probs @ v` (studied in detail in Lecture 12).",
+        "resource_ids": [
+          "R.arxiv.1706.03762",
+          "R.web.jax-ml-github-io-scaling-book-transformers"
+        ]
+      },
+      "tutor_context": "Reading covering 1/sqrt(d_h) variance scaling, max-shifted stable softmax, IEEE-754-safe causal masking via jnp.where, and the full multi-head reshape/einsum implementation with per-line FLOP annotations.",
+      "prediction": {
+        "prompt_md": "Before reading: suppose q and k have independent entries with mean 0 and variance 1, and you increase head dimension d_k from 64 to 4096 without dividing by √d_k. What happens to the variance and standard deviation of q·k, the softmax distribution, and the gradient flowing back into q and k?",
+        "hint_md": "The variance of a sum of d_k independent zero-mean, unit-variance products is d_k (standard deviation √d_k).",
+        "expected_key_idea_md": "Without 1/√d_k, the variance of q·k grows 64× (from 64 to 4096) and its standard deviation grows from 8 (at d_k = 64) to 64 (at d_k = 4096). Larger logit spreads push softmax near a one-hot vector, where its Jacobian diag(p) − p·pᵀ collapses toward zero and gradients vanish."
+      },
+      "proposition_ids": [
+        "P-tfm-causal-qkv",
+        "P-tfm-attn-scaling",
+        "P-math-softmax-saturation",
+        "P-math-softmax-shift"
+      ]
+    },
+    {
+      "segment_id": "L02.S07",
+      "order": 7,
+      "start_min": 35,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: Decoder-only Transformer block dataflow",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O2"
+      ],
+      "concept_ids": [
+        "tfm.self_attention",
+        "math.softmax_logsumexp",
+        "math.vectors_matrices"
+      ],
+      "content": {
+        "media_id": "L02.M2",
+        "notes_md": "Study the diagram end-to-end (Decoder-only Transformer block dataflow), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L02: Decoder-only Transformer block dataflow."
+    },
+    {
+      "segment_id": "L02.S08",
+      "order": 8,
+      "start_min": 37,
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: Scaled dot-product & multi-head attention (Vaswani et al.)",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O2"
+      ],
+      "concept_ids": [
+        "tfm.self_attention"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§3.2.1–3.2.2):** scaled dot-product attention maps queries Q, keys K (width `d_k`, written `d_h` in this course), and values V (width `d_v` = `d_h`) to `softmax(Q·Kᵀ / √d_k) · V`. Dot-product attention is chosen over additive attention because it reduces to fast, highly optimized matrix multiplication; the `1/√d_k` factor prevents dot products from growing large enough with `d_k` to push softmax into vanishing-gradient regions. Rather than running one `d_model`-wide attention, multi-head attention projects into `h` narrower subspaces (`d_k = d_v = d_model / h`), runs attention in parallel so the model can attend to different positions and representation subspaces jointly, concatenates, and projects back with `W_O` — keeping total FLOPs equal to single-head attention.\n\n**What we change:** we use only the masked *decoder* self-attention stack (no encoder and no cross-attention), drop the original sinusoidal positions in favor of learned `wpe` (then RoPE in L07), and move LayerNorm *before* each sublayer (pre-norm) rather than after it.\n\n**Hands-on replication prompt (Vaswani §3.2.1):** In a 10-line JAX script, draw `q, k ~ N(0, I)` for `d_h ∈ {32, 64, 128, 512}`, compute empirical `Var(q·k)` and `Var(q·k / √d_h)`, and inspect `max(softmax(scores))` and gradient norm `‖∂L/∂q‖` with vs without `1/√d_h` scaling to reproduce the softmax-saturation argument.",
+        "attribution": "Vaswani et al., Attention Is All You Need, arXiv:1706.03762, §3.2.1–3.2.2. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.1706.03762",
+        "section": "§3.2.1 Scaled Dot-Product Attention & §3.2.2 Multi-Head Attention"
+      },
+      "tutor_context": "Paraphrased summary of Vaswani et al. §3.2.1-3.2.2 explaining dot-product vs additive attention, 1/sqrt(d_k) scaling, and why splitting into h heads keeps total compute unchanged.",
+      "proposition_ids": [
+        "P-tfm-causal-qkv",
+        "P-tfm-attn-scaling"
+      ]
+    },
+    {
+      "segment_id": "L02.S09",
+      "order": 9,
+      "start_min": 40,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: embeddings, softmax stability & causal masks",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O1",
+        "L02.O2"
+      ],
+      "concept_ids": [
+        "tfm.embeddings",
+        "tfm.self_attention",
+        "math.softmax_logsumexp",
+        "math.vectors_matrices"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L02.Q01",
+          "L02.Q02",
+          "L02.Q03"
+        ]
+      },
+      "tutor_context": "Check-in covering 1/sqrt(d_h) variance scaling (baseline), matmul shape of Q@K^T (remedial), and stable causal masking (baseline)."
+    },
+    {
+      "segment_id": "L02.S10",
+      "order": 10,
+      "start_min": 43,
+      "duration_min": 15,
+      "kind": "exercise",
+      "title": "Exercise 2: Stable softmax & causal multi-head self-attention",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O2"
+      ],
+      "concept_ids": [
+        "tfm.self_attention",
+        "math.softmax_logsumexp"
+      ],
+      "content": {
+        "exercise_id": "L02.EX2"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_02/exercises.py (target nanolm/model.py; run with LAB_STARTER=1). Learner implements stable_softmax, causal_mask and causal_mha, checking equivalence to jax.nn.softmax on huge logits and invariance of past outputs to future token edits; after class causal_mha_with_weights."
+    },
+    {
+      "segment_id": "L02.S11",
+      "order": 11,
+      "start_min": 58,
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: stand up, then ask one question",
+      "tier": 3,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. When you return, note any shape or masking step from attention that felt fuzzy and ask the tutor — after the break we wrap attention in a residual block and stack `L` layers with `lax.scan`."
+      },
+      "tutor_context": "Mid-lecture 3-minute break between attention and block assembly."
+    },
+    {
+      "segment_id": "L02.S12",
+      "order": 12,
+      "start_min": 61,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "From a single attention head to a GPT block (Karpathy)",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O3"
+      ],
+      "concept_ids": [
+        "tfm.transformer_block",
+        "tfm.normalization"
+      ],
+      "content": {
+        "media_id": "L02.V3",
+        "start_s": 4919,
+        "end_s": 5219,
+        "notes_md": "Watch 1:21:59–1:26:59 (Multi-Head Self-Attention and Feed-Forward Layers, stopping right as Residual Connections starts at 1:26:48). Mentally translate PyTorch modules into our pure JAX functions; keep the full walkthrough as an optional after-class reference."
+      },
+      "tutor_context": "Opening of Karpathy's 'Let's build GPT: from scratch, in code, spelled out.' as motivation for composing the full decoder-only block."
+    },
+    {
+      "segment_id": "L02.S13",
+      "order": 13,
+      "start_min": 66,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "LayerNorm, pre-norm vs post-norm, and the residual stream",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O3"
+      ],
+      "concept_ids": [
+        "tfm.normalization",
+        "tfm.transformer_block"
+      ],
+      "content": {
+        "body_md": "**LayerNorm normalizes across features, never across the batch.** For each token vector `x ∈ ℝᴰ` independently:\n\nμ = (1/D) · Σᵢ xᵢ,    σ² = (1/D) · Σᵢ (xᵢ − μ)²\nLayerNorm(x) = γ · (x − μ) / √(σ² + ε) + β\n\nwhere `γ, β ∈ ℝᴰ` are learned scale (init 1) and shift (init 0), and `ε ≈ 1e-5` prevents division by zero. Unlike BatchNorm, LayerNorm has zero cross-example statistics, no train/eval mode drift, and works identically for batch size 1 or 4096 and variable sequence lengths. (In Lecture 7 we drop the mean subtraction and `β` to get RMSNorm.)\n\n**Pre-norm vs post-norm.** Compare the two placements of LayerNorm around a sublayer `F`:\n\n- *Post-norm (2017 original):* `x ← LN(x + F(x))`. Gradients flowing backward must pass through every LayerNorm in the main path, making deep models brittle without delicate learning-rate warmup.\n- *Pre-norm (modern default):* `x ← x + F(LN(x))`, plus one final `LN_f(x)` before the unembedding. Unrolling `L` layers gives `x_L = x₀ + Σₗ Fₗ(LN(xₗ))` — an unobstructed identity path through the residual stream (`∂x_L / ∂x₀ = I + …`). Note the exact theoretical scope: Xiong et al. (§3.3, Theorem 1) prove that at **initialization** Pre-LN keeps the **last-layer gradient norm** bounded independent of depth (unlike Post-LN), which eases early-step optimization—it is an initialization-time result rather than a universal guarantee against vanishing gradients or removing warmup across all training regimes.\n\n**The residual-stream mental model.** Instead of thinking of layer `ℓ` as transforming `x` into an unrelated tensor, view `x ∈ ℝ^(T×D)` as a shared memory bus (the *residual stream*). Each attention head reads a low-rank subspace (`x @ W_q, W_k, W_v`), moves information *across tokens*, and adds its result back (`+ ctx @ W_o`). Each MLP reads a single token, computes nonlinear features *within that token* (`gelu(h @ W_up) @ W_down`, typically expanding width to `F = 4·D`), and adds its update back. Attention communicates; MLPs compute.\n\n```python\ndef layer_norm(x, gamma, beta, eps=1e-5):\n    mean = jnp.mean(x, axis=-1, keepdims=True)\n    var = jnp.mean((x - mean) ** 2, axis=-1, keepdims=True)\n    return gamma * (x - mean) * jax.lax.rsqrt(var + eps) + beta\n\ndef mlp(bp, x):\n    # x: (T, D) -> (T, F) -> (T, D)\n    h = jax.nn.gelu(x @ bp['w_up'], approximate=False)\n    return h @ bp['w_down']\n\ndef transformer_block(bp, x, n_heads: int, eps: float, mask):\n    x = x + causal_mha(bp, layer_norm(x, bp['ln1_g'], bp['ln1_b'], eps), n_heads, mask)\n    x = x + mlp(bp, layer_norm(x, bp['ln2_g'], bp['ln2_b'], eps))\n    return x\n```\n\n**Why scale `W_o` and `W_down` by 1/√(2L)?** Because `2L` independent residual updates (one attention + one MLP per layer) are added into the stream. Without `1/√(2L)`, the residual variance grows linearly with `L`; with it, the sum stays O(1) at initialization. We verify that signal-propagation claim quantitatively in Lecture 5.",
+        "resource_ids": [
+          "R.arxiv.1910.07467",
+          "R.web.oreilly-com-library-view-hands-on-large-language-9781098150952"
+        ]
+      },
+      "tutor_context": "Reading on LayerNorm per-token feature normalization, pre-norm vs post-norm gradient highway, residual-stream interpretation (attention moves across tokens, MLP computes within tokens), GELU MLP code, and 1/sqrt(2L) residual scaling.",
+      "prediction": {
+        "prompt_md": "Before comparing pre-norm and post-norm: trace ∂L/∂x₀ backward across 64 stacked layers for xₗ₊₁ = x_l + f(Norm(x_l)) versus xₗ₊₁ = Norm(x_l + f(x_l)). Which preserves a direct, unattenuated identity term back to layer 0?",
+        "hint_md": "Apply the chain rule to the addition node: in pre-norm the residual stream itself is never passed through Norm between additions.",
+        "expected_key_idea_md": "Pre-norm preserves an unobstructed identity highway (∂x_L/∂x_l = I + Σ …), keeping gradients well-conditioned even without warmup; post-norm repeatedly passes the skip path through LayerNorm Jacobians, which can attenuate or distort early-layer gradients at large depth."
+      },
+      "proposition_ids": [
+        "P-tfm-prenorm-residual"
+      ]
+    },
+    {
+      "segment_id": "L02.S14",
+      "order": 14,
+      "start_min": 70,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: Causal self-attention, masking and rotary position",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O3"
+      ],
+      "concept_ids": [
+        "tfm.normalization",
+        "tfm.transformer_block"
+      ],
+      "content": {
+        "media_id": "L02.M1",
+        "notes_md": "Watch this narrated animation (40s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L02: Causal self-attention, masking and rotary position."
+    },
+    {
+      "segment_id": "L02.S15",
+      "order": 15,
+      "start_min": 72,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Stacking L layers with jax.lax.scan (and why not a Python loop)",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O3"
+      ],
+      "concept_ids": [
+        "jax.control_flow",
+        "jax.tracing_jit",
+        "jax.vmap"
+      ],
+      "content": {
+        "body_md": "**A Python `for` loop unrolls into XLA.** If you write `for bp in params['blocks']: x = transformer_block(bp, x)` inside `@jax.jit`, JAX's tracer executes the loop body `L` separate times and emits `L` copies of the entire block into the jaxpr. For `L = 4` that is harmless; for `L = 80` (Llama-class 70B) or `L = 126`, XLA compile time and HLO graph size balloon by `L×` (and XLA may struggle to reuse instructions).\n\n**`jax.lax.scan` compiles the block once.** `lax.scan` is JAX's structured loop primitive with a fixed carry and a leading-axis scan input:\n\nfinal_carry, stacked_ys = jax.lax.scan(f, init_carry, xs)\n# f: (carry, x_t) -> (new_carry, y_t)\n\nHere `carry` is the residual stream `x ∈ ℝ^(T×D)` and `xs` is `params['blocks']` — the pytree whose every leaf has leading dimension `L` (produced by `jax.vmap(init_block)` in Exercise 1). JAX slices index `ℓ = 0, …, L − 1` along axis 0 of every leaf in `params['blocks']`, traces `f` **once**, and emits a single XLA `while` loop:\n\n```python\ndef forward_single(params, ids, cfg: TransformerConfig):\n    # ids: (T,) int32 -> logits: (T, V) float32\n    T = ids.shape[0]\n    x = params['wte'][ids] + params['wpe'][jnp.arange(T)]\n    mask = jnp.tril(jnp.ones((T, T), dtype=jnp.bool_))\n\n    def body(h, bp):\n        return transformer_block(bp, h, cfg.n_heads, cfg.eps, mask), None\n\n    x, _ = jax.lax.scan(body, x, params['blocks'])\n    x = layer_norm(x, params['ln_f_g'], params['ln_f_b'], cfg.eps)\n    if cfg.tie_weights:\n        return x @ params['wte'].T\n    return x @ params['lm_head']\n\ndef forward(params, ids, cfg: TransformerConfig):\n    # ids: (B, T) int32 -> logits: (B, T, V)\n    return jax.vmap(lambda seq: forward_single(params, seq, cfg))(ids)\n```\n\n**What `lax.scan` requires — and unlocks.**\n1. Every scanned leaf must share the same leading axis `L`, and the carry's shape and dtype must never change across iterations.\n2. Every layer must have the same structure (for heterogeneous layers, e.g., alternating local/global attention, scan pairs of layers or unroll small groups).\n3. It is trivially reverse-mode differentiable — JAX stores per-layer intermediates in a `(L, …)` stack and scans backward automatically. In Lecture 12, wrapping `body` in `jax.checkpoint` (remat) discards those `(L, …)` activations in one line.\n\n**Companion control-flow primitives.** When you cannot branch with Python `if` on a traced scalar, use `jax.lax.cond` (two branches, identical output shape/dtype) or `jnp.where` (elementwise, evaluates both sides). For data-dependent trip counts use `jax.lax.while_loop` (note: reverse-mode autodiff cannot differentiate through an unbounded `while_loop`; use `scan` whenever an upper bound is known).\n\n**Compile note.** Because `cfg` is a Python dataclass (not a JAX array), pass it with `static_argnums=(2,)` or `functools.partial(jax.jit, static_argnames=('cfg',))`. Notice `vmap` lifts `forward_single` from `(T,) → (T, V)` to `(B, T) → (B, T, V)` without mentioning `B` once inside attention or LayerNorm.",
+        "resource_ids": [
+          "R.web.docs-jax-dev-en-latest-201-control-flow-html",
+          "R.web.docs-jax-dev-en-latest-201-jit-html"
+        ]
+      },
+      "tutor_context": "Reading explaining Python for-loop unrolling vs jax.lax.scan O(1) tracing/compilation, scan constraints and reverse-mode differentiability, lax.cond/while_loop overview, and forward_single + vmap + static_argnames.",
+      "prediction": {
+        "prompt_md": "Before reading: if you build an 80-layer Transformer inside jax.jit using a plain Python for-loop over layers instead of jax.lax.scan, how does the traced HLO/IR loop-body size scale with L, and what happens to the leading shape of each weight array?",
+        "hint_md": "Remember that jax.jit unrolls Python control flow at trace time—it cannot see a Python loop, only 80 separate copies of the block.",
+        "expected_key_idea_md": "A Python loop duplicates the block’s traced IR 80 times (O(L) jaxpr/HLO ops, typically bloating compile time and executable size) with 80 separate weight pytree leaves. jax.lax.scan traces the loop body once (O(1) body IR count, avoiding linear HLO duplication—though not a strict guarantee on every downstream compiler pass) and packs all 80 layers along a single leading axis of length L."
+      },
+      "proposition_ids": [
+        "P-jax-scan-layers",
+        "P-jax-jit-tracing"
+      ]
+    },
+    {
+      "segment_id": "L02.S16",
+      "order": 16,
+      "start_min": 78,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: LayerNorm, residual blocks & lax.scan",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O3"
+      ],
+      "concept_ids": [
+        "tfm.normalization",
+        "tfm.transformer_block",
+        "jax.control_flow",
+        "jax.pytrees"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L02.Q04",
+          "L02.Q05",
+          "L02.Q06"
+        ]
+      },
+      "tutor_context": "Check-in covering pre-norm identity gradient path (baseline), lax.scan vs Python for-loop compilation (baseline), and pytree leading-axis layout under vmap (remedial)."
+    },
+    {
+      "segment_id": "L02.S17",
+      "order": 17,
+      "start_min": 81,
+      "duration_min": 14,
+      "kind": "exercise",
+      "title": "Exercise 3: Pre-norm block & forward(params, ids, cfg) via lax.scan",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O3"
+      ],
+      "concept_ids": [
+        "tfm.normalization",
+        "tfm.transformer_block",
+        "jax.control_flow"
+      ],
+      "content": {
+        "exercise_id": "L02.EX3"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_02/exercises.py (target nanolm/model.py; run with LAB_STARTER=1). Learner implements layer_norm, mlp, transformer_block, forward_single (using jax.lax.scan) and batched forward (using jax.vmap); after class forward_unrolled_reference as the naive unrolled reference."
+    },
+    {
+      "segment_id": "L02.S18",
+      "order": 18,
+      "start_min": 95,
+      "duration_min": 4,
+      "kind": "video",
+      "title": "Attention & Transformer design choices (CMU 11-711, Neubig)",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O2",
+        "L02.O4"
+      ],
+      "concept_ids": [
+        "tfm.self_attention",
+        "tfm.transformer_block"
+      ],
+      "content": {
+        "media_id": "L02.V4",
+        "start_s": 0,
+        "end_s": 240,
+        "notes_md": "Watch the first four minutes for how Transformer design choices connect expressivity to computational cost. Before starting the next reading, predict the exact number of parameters in one block of width `D` with `F = 4·D`."
+      },
+      "tutor_context": "Opening of Graham Neubig's CMU 11-711 Lecture 4 on attention and Transformers, framing the cost and scaling section."
+    },
+    {
+      "segment_id": "L02.S19",
+      "order": 19,
+      "start_min": 99,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Exact parameter count and forward FLOPs, line by line",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O4"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic",
+        "tfm.transformer_block",
+        "tfm.embeddings"
+      ],
+      "content": {
+        "body_md": "**Count every parameter first.** For our bias-free architecture with `L` layers, width `D`, heads `H` (`dₕ = D / H`), MLP hidden width `F`, vocab `V`, and max length `S_max`:\n\n- Attention projections (`W_q, W_k, W_v, W_o`): `4·D²` per layer (independent of `H`!).\n- MLP projections (`W_up, W_down`): `2·D·F` per layer (=` 8·D²` when `F = 4·D`).\n- LayerNorms (`ln1`, `ln2` each have `γ, β`): `4·D` per layer; final `ln_f`: `2·D`.\n- Embeddings: `wte` is `V·D`, `wpe` is `S_max·D`. Add `lm_head` (`+V·D`) only if `tie_weights=False`.\n\nSo for `F = 4·D`:\n\nN_nonemb = L·(12·D² + 4·D) + 2·D ≈ 12·L·D²\nN_total  = N_nonemb + V·D + S_max·D   (tied)\n\n**Sanity check on GPT-2 small** (`L=12, D=768, H=12, F=3072, V=50,257, S_max=1024`, tied): `N_nonemb = 84,973,056` and embeddings = `39,383,808`, totaling `124,356,864` (~124.4M; adding the 9·D linear biases per layer gives 124,439,808).\n\n**Count every forward FLOP** for a batch of shape `(B, T)` using `gemm_flops(M, N, K) = 2·M·N·K` from Lecture 1:\n\n| Operation (per layer) | Shapes | Forward FLOPs |\n|---|---|---|\n| Q, K, V projections | 3 × `(BT, D)·(D, D)` | `6·B·T·D²` |\n| Attention scores `Q·Kᵀ` | `BH` × `(T, dₕ)·(dₕ, T)` | `2·B·T²·D` |\n| Weighted sum `P·V` | `BH` × `(T, T)·(T, dₕ)` | `2·B·T²·D` |\n| Output projection `W_o` | `(BT, D)·(D, D)` | `2·B·T·D²` |\n| MLP `W_up`, `W_down` | `(BT, D)·(D, F)` + back | `4·B·T·D·F` |\n\nSumming over `L` layers (with `F = 4·D`, so `4·D·F = 16·D²`) and adding the unembedding matmul `(BT, D)·(D, V)` (`2·B·T·D·V`):\n\nFLOPs_fwd = 24·L·B·T·D² + 4·L·B·T²·D + 2·B·T·D·V\n          ≈ 2·N_nonemb·(B·T) + 4·L·B·T²·D + 2·B·T·D·V\n\n**Two nuances every research engineer keeps straight.**\n1. *Dense vs causal-masked attention:* our dense `einsum` computes the full `T×T` upper triangle before masking it out (`4·L·B·T²·D`). A causal-aware kernel like FlashAttention skips masked tiles and pays half (`2·L·B·T²·D`).\n2. *When does attention dominate?* Comparing dense attention `4·L·T²·D` against linear projections `24·L·T·D²` gives a crossover at `T = 6·D`. At `D = 4096` (8B-class), attention only catches up to the projections around `T = 24,576` tokens! Yet its *memory* (`B·H·T²`) explodes much sooner, as we will prove in Lecture 4.\n\nNotice why embedding lookup `wte[ids]` contributes 0 FLOPs, whereas unembedding `x @ wte.T` contributes `2·B·T·D·V` FLOPs (a real matmul, even when `wte` is tied!).",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-transformers"
+        ]
+      },
+      "tutor_context": "Reading deriving exact bias-free parameter count (12*L*D^2 + norms + embeddings) and exact forward FLOPs (2*N_nonemb*BT + 4*L*B*T^2*D + 2*B*T*D*V), highlighting GPT-2 small numbers, dense vs triangular attention, T=6D crossover, and lookup vs unembedding FLOPs."
+    },
+    {
+      "segment_id": "L02.S20",
+      "order": 20,
+      "start_min": 104,
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Book note: Transformer FLOPs & params (JAX Scaling Book)",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O4"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic",
+        "tfm.transformer_block"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (Transformers chapter):** a standard Transformer's forward pass requires `2·P` FLOPs per token for its matmul parameters `P`, plus a quadratic attention term proportional to `L·T·D` per token (and `6·P` per training token once backward is included). Notice that changing the number of heads `H` while holding `D = H·dₕ` fixed leaves both parameter count and total FLOPs unchanged; it only alters the shape of the batched attention matmuls and the size of the softmax score tensor.\n\n**Why it matters here:** your `expected_params` formula in Exercise 4 must equal the leaf-size sum from `jax.tree_util` exactly. Treat `compiled.cost_analysis()` as a rough cross-check of `forward_flops`, not an equality: `forward` applies its layers with `lax.scan`, which lowers to an XLA `while` loop, and XLA's cost analysis counts that loop body for a single iteration. Compare one layer's FLOPs, or compile `forward_unrolled_reference`, and look for a duplicated matmul or a wrong broadcast axis rather than for matching digits.",
+        "attribution": "Austin et al., How to Scale Your Model: Transformers chapter, jax-ml.github.io/scaling-book/transformers/. Paraphrased, not quoted.",
+        "resource_id": "R.web.jax-ml-github-io-scaling-book-transformers",
+        "section": "Part 4: All the Transformer Math You Need to Know — Global FLOPs and Params Calculation"
+      },
+      "tutor_context": "Paraphrased excerpt from the JAX Scaling Book Transformers chapter linking 2P matmul FLOPs and head-count invariance of FLOPs; notes that cost_analysis counts a lax.scan body once, so compare per layer or on forward_unrolled_reference."
+    },
+    {
+      "segment_id": "L02.S21",
+      "order": 21,
+      "start_min": 106,
+      "duration_min": 9,
+      "kind": "exercise",
+      "title": "Exercise 4: Parameter/FLOP audit & causality verification",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O4",
+        "L02.O2"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic",
+        "tfm.self_attention",
+        "tfm.transformer_block"
+      ],
+      "content": {
+        "exercise_id": "L02.EX4"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_02/exercises.py (target nanolm/model.py; run with LAB_STARTER=1). Learner implements expected_params, forward_flops and check_causality (perturbing a future token and checking past logits are unchanged), compared against L01's count_params and gemm_flops; after class attention_crossover_len."
+    },
+    {
+      "segment_id": "L02.S22",
+      "order": 22,
+      "start_min": 115,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Exit check: params, 2·N + attention FLOPs & weight tying",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O4",
+        "L02.O1"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic",
+        "tfm.embeddings",
+        "tfm.self_attention"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L02.Q07",
+          "L02.Q08",
+          "L02.Q09",
+          "L02.Q10"
+        ]
+      },
+      "tutor_context": "Exit check: tiny model per-layer param count (baseline), attention crossover T=6D (stretch), tied unembedding FLOPs (baseline), and changing H at fixed D (stretch)."
+    },
+    {
+      "segment_id": "L02.S23",
+      "order": 23,
+      "start_min": 118,
+      "duration_min": 2,
+      "kind": "recap",
+      "title": "Recap and the bridge to Lecture 3",
+      "tier": 3,
+      "objective_ids": [
+        "L02.O1",
+        "L02.O2",
+        "L02.O3",
+        "L02.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**What you now own in `nanolm/model.py`.**\n\n- `TransformerConfig`, `init_block`, and `init_params` — an explicit, deterministic pytree with `vmap`-stacked `(L, …)` leaves and optional weight tying.\n- `stable_softmax`, `causal_mask`, and `causal_mha` — `1/√dₕ`-scaled multi-head attention with IEEE-754-safe causal masking.\n- `layer_norm`, `mlp`, `transformer_block`, `forward_single` via `jax.lax.scan`, and batched `forward` via `jax.vmap`.\n- Exact `expected_params`, `forward_flops`, and an automated causality test.\n\n**Before Lecture 3.** Finish the stretch functions (e.g. `jax.make_jaxpr` inspection comparing `lax.scan` vs unrolled loop) and confirm GPT-2 small's ~124.4M param count against your calculator.\n\n**Next: Lecture 3** brings `forward` to life. We wrap it in a numerically stable next-token cross-entropy loss (derived from maximum likelihood and log-sum-exp), feed it deterministic BPE batches from Lecture 1, and thread `(params, opt_state, step, key)` through a jitted Optax `train_step` stacked with `jax.lax.scan`."
+      },
+      "tutor_context": "Recap of Lecture 2's pure-JAX Transformer and handoff to Lecture 3 (LM objective and jitted training loop)."
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L02.M1",
+      "kind": "manim",
+      "title": "Causal self-attention, masking and rotary position",
+      "file": "lecture_02/l02_causal_attention_rope.mp4",
+      "duration_s": 40,
+      "alt": "Narrated Manim animation: Causal self-attention, masking and rotary position.",
+      "bytes": 1077299,
+      "transcript_md": "In Act 1, a sequence of four token IDs looks up token embeddings wte and adds positional embeddings wpe to form h0 of shape (T, D), which projects through W_Q, W_K, and W_V into queries, keys, and values of shape (T, d_h) and scaled scores S = Q K^T / sqrt(d_h). In Act 2, causal masking sets every future position j > i to minus infinity via jnp.where before max-shifted row-wise softmax turns each row into finite probabilities summing to 1.00, producing O = P @ V. In Act 3, we contrast Lecture 2’s learned additive table wpe with Lecture 7’s Rotary Position Embedding (RoPE): rotating each 2D feature pair of Q by m*theta and K by n*theta places the exact relative offset (m - n)*theta directly inside the dot product (R_{m*theta} q)^T (R_{n*theta} k) = q^T R_{(m-n)*theta} k."
+    },
+    {
+      "media_id": "L02.M2",
+      "kind": "diagram",
+      "title": "Decoder-only Transformer block dataflow",
+      "file": "lecture_02/l02_decoder_block_dataflow.png",
+      "alt": "Technical architecture diagram: Decoder-only Transformer block dataflow.",
+      "bytes": 928164
+    },
+    {
+      "media_id": "L02.V1",
+      "kind": "youtube",
+      "start_s": 0,
+      "end_s": 300,
+      "chapters": [
+        {
+          "t_s": 0,
+          "title": "Predict, sample, repeat"
+        },
+        {
+          "t_s": 183,
+          "title": "Inside a transformer"
+        },
+        {
+          "t_s": 747,
+          "title": "Word embeddings"
+        }
+      ],
+      "window_verified": true,
+      "alt": "Grant Sanderson (3Blue1Brown): Transformers, the tech behind LLMs, Deep Learning Chapter 5.",
+      "title": "Transformers, the tech behind LLMs | Deep Learning Chapter 5",
+      "youtube_id": "wjZofJX0v4M",
+      "url": "https://www.youtube.com/watch?v=wjZofJX0v4M",
+      "resource_id": "R.yt.wjZofJX0v4M",
+      "duration_s": 1620,
+      "speaker": "Grant Sanderson (3Blue1Brown)",
+      "channel": "3Blue1Brown"
+    },
+    {
+      "media_id": "L02.V2",
+      "kind": "youtube",
+      "start_s": 269,
+      "end_s": 569,
+      "chapters": [
+        {
+          "t_s": 0,
+          "title": "Recap on embeddings"
+        },
+        {
+          "t_s": 269,
+          "title": "The attention pattern"
+        },
+        {
+          "t_s": 668,
+          "title": "Masking"
+        }
+      ],
+      "window_verified": true,
+      "alt": "Grant Sanderson (3Blue1Brown): Attention in transformers, step-by-step, Deep Learning Chapter 6.",
+      "title": "Attention in transformers, step-by-step | Deep Learning Chapter 6",
+      "youtube_id": "eMlx5fFNoYc",
+      "url": "https://www.youtube.com/watch?v=eMlx5fFNoYc",
+      "resource_id": "R.yt.eMlx5fFNoYc",
+      "duration_s": 1560,
+      "speaker": "Grant Sanderson (3Blue1Brown)",
+      "channel": "3Blue1Brown"
+    },
+    {
+      "media_id": "L02.V3",
+      "kind": "youtube",
+      "start_s": 4919,
+      "end_s": 5219,
+      "chapters": [
+        {
+          "t_s": 4919,
+          "title": "Multi-Head Self-Attention"
+        },
+        {
+          "t_s": 5065,
+          "title": "Feed-Forward Layers (Transformer Block)"
+        },
+        {
+          "t_s": 5208,
+          "title": "Residual Connections"
+        }
+      ],
+      "window_verified": true,
+      "alt": "Andrej Karpathy: Let's build GPT: from scratch, in code, spelled out.",
+      "title": "Let's build GPT: from scratch, in code, spelled out.",
+      "youtube_id": "kCc8FmEb1nY",
+      "url": "https://www.youtube.com/watch?v=kCc8FmEb1nY",
+      "resource_id": "R.yt.kCc8FmEb1nY",
+      "duration_s": 6900,
+      "speaker": "Andrej Karpathy",
+      "channel": "Andrej Karpathy"
+    },
+    {
+      "media_id": "L02.V4",
+      "kind": "youtube",
+      "start_s": 0,
+      "end_s": 240,
+      "chapters": [],
+      "window_verified": false,
+      "alt": "Graham Neubig: CMU Advanced NLP Fall 2024 Lecture 4, Attention and Transformers.",
+      "title": "CMU Advanced NLP Fall 2024 (4): Attention and Transformers",
+      "youtube_id": "vlAIa1eZVR4",
+      "url": "https://www.youtube.com/watch?v=vlAIa1eZVR4",
+      "resource_id": "R.yt.vlAIa1eZVR4",
+      "duration_s": 4500,
+      "speaker": "Graham Neubig",
+      "channel": "Graham Neubig"
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.yt.kCc8FmEb1nY",
+      "kind": "video",
+      "title": "Let's build GPT: from scratch, in code, spelled out.",
+      "url": "https://www.youtube.com/watch?v=kCc8FmEb1nY",
+      "verified": true,
+      "authors": "Andrej Karpathy",
+      "year": 2023,
+      "youtube_id": "kCc8FmEb1nY",
+      "approx_minutes": 115,
+      "channel": "Andrej Karpathy"
+    },
+    {
+      "resource_id": "R.yt.eMlx5fFNoYc",
+      "kind": "video",
+      "title": "Attention in transformers, step-by-step | Deep Learning Chapter 6",
+      "url": "https://www.youtube.com/watch?v=eMlx5fFNoYc",
+      "verified": true,
+      "authors": "Grant Sanderson (3Blue1Brown)",
+      "year": 2024,
+      "youtube_id": "eMlx5fFNoYc",
+      "approx_minutes": 26,
+      "channel": "3Blue1Brown"
+    },
+    {
+      "resource_id": "R.yt.wjZofJX0v4M",
+      "kind": "video",
+      "title": "Transformers, the tech behind LLMs | Deep Learning Chapter 5",
+      "url": "https://www.youtube.com/watch?v=wjZofJX0v4M",
+      "verified": true,
+      "authors": "Grant Sanderson (3Blue1Brown)",
+      "year": 2024,
+      "youtube_id": "wjZofJX0v4M",
+      "approx_minutes": 27,
+      "channel": "3Blue1Brown"
+    },
+    {
+      "resource_id": "R.yt.vlAIa1eZVR4",
+      "kind": "video",
+      "title": "CMU Advanced NLP Fall 2024 (4): Attention and Transformers",
+      "url": "https://www.youtube.com/watch?v=vlAIa1eZVR4",
+      "verified": true,
+      "authors": "Graham Neubig",
+      "year": 2024,
+      "youtube_id": "vlAIa1eZVR4",
+      "approx_minutes": 75,
+      "channel": "Graham Neubig"
+    },
+    {
+      "resource_id": "R.arxiv.1706.03762",
+      "kind": "paper",
+      "title": "Attention Is All You Need",
+      "url": "https://arxiv.org/abs/1706.03762",
+      "verified": true,
+      "authors": "Vaswani et al.",
+      "year": 2017,
+      "note": "§3.2.1–3.2.2 define scaled dot-product and multi-head attention.",
+      "snippet_md": "Paraphrase: compute softmax(Q·Kᵀ / √d_k)·V in h parallel subspaces of width d_model / h, concatenate, and project with W_O at the same total FLOP cost as a single full head."
+    },
+    {
+      "resource_id": "R.arxiv.1910.07467",
+      "kind": "paper",
+      "title": "Root Mean Square Layer Normalization (RMSNorm)",
+      "url": "https://arxiv.org/abs/1910.07467",
+      "verified": true,
+      "authors": "Zhang & Sennrich",
+      "year": 2019,
+      "note": "Background for LayerNorm vs RMSNorm (adopted in Lecture 7)."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-transformers",
+      "kind": "book",
+      "title": "Transformers (How to Scale Your Model)",
+      "url": "https://jax-ml.github.io/scaling-book/transformers/",
+      "verified": true,
+      "note": "Exact parameter and FLOP accounting referenced in Exercise 4."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-201-control-flow-html",
+      "kind": "doc",
+      "title": "JAX Control Flow (lax.scan / cond)",
+      "url": "https://docs.jax.dev/en/latest/201/control-flow.html",
+      "verified": true,
+      "note": "Reference for `lax.scan`, `lax.cond`, and `while_loop`."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-101-pytrees-html",
+      "kind": "doc",
+      "title": "JAX Pytrees",
+      "url": "https://docs.jax.dev/en/latest/101/pytrees.html",
+      "verified": true
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-201-jit-html",
+      "kind": "doc",
+      "title": "JAX JIT Compilation",
+      "url": "https://docs.jax.dev/en/latest/201/jit.html",
+      "verified": true,
+      "note": "Covers `static_argnames` for frozen config dataclasses."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-deep-learning-with-9781633438880",
+      "kind": "book",
+      "title": "Deep Learning with JAX",
+      "url": "https://www.oreilly.com/library/view/deep-learning-with/9781633438880/",
+      "verified": true,
+      "authors": "Grigory Sapunov",
+      "note": "Ch 2–6 and Ch 9–11: arrays, jit, vmap, PRNG, pytrees."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-hands-on-large-language-9781098150952",
+      "kind": "book",
+      "title": "Hands-On Large Language Models",
+      "url": "https://www.oreilly.com/library/view/hands-on-large-language/9781098150952/",
+      "verified": true,
+      "authors": "Jay Alammar & Maarten Grootendorst",
+      "note": "Ch 3: visual walkthrough inside Transformer LLMs."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-build-a-large-9781633437166",
+      "kind": "book",
+      "title": "Build a Large Language Model (From Scratch) — O'Reilly Online Learning",
+      "url": "https://www.oreilly.com/library/view/build-a-large/9781633437166/",
+      "verified": true,
+      "authors": "Sebastian Raschka",
+      "note": "Ch 3–4: coding attention mechanisms and GPT blocks."
+    },
+    {
+      "resource_id": "R.yt.bCz4OMemCcA",
+      "kind": "video",
+      "title": "Attention is all you need (Transformer) - Model explanation (including math), Inference and Training",
+      "url": "https://www.youtube.com/watch?v=bCz4OMemCcA",
+      "verified": true,
+      "authors": "Umar Jamil",
+      "year": 2023,
+      "youtube_id": "bCz4OMemCcA",
+      "note": "Optional companion deriving every Transformer equation.",
+      "channel": "Umar Jamil"
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L02.EX1",
+      "title": "Parameter pytree initialization & token embeddings",
+      "objective_ids": [
+        "L02.O1"
+      ],
+      "concept_ids": [
+        "jax.pytrees",
+        "jax.prng_keys",
+        "tfm.embeddings"
+      ],
+      "est_min": 12,
+      "homework_min": 10,
+      "difficulty": "warm-up",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/model.py",
+      "suggested_test_class": "InitAndEmbedTest",
+      "test_class": "InitAndEmbedTest",
+      "functions": [
+        "init_block",
+        "init_params",
+        "embed_tokens"
+      ],
+      "stretch_functions": [
+        "unstack_blocks"
+      ],
+      "brief_md": "**In class (12 min):** `init_block` and `init_params`. **Homework (about 10 min):** `embed_tokens`, the self-checks below and the after-class `unstack_blocks`.\n\nBuild the deterministic parameter layout of `nanolm/model.py` using the frozen `TransformerConfig` from the reading.\n\n- Vocabulary size: set `cfg.vocab_size = 256 + len(merges) + N_SPECIAL` with `N_SPECIAL = 8`, and define the constants in `nanolm/tokenizer.py`: `EOD_ID = 256 + len(merges)` (end of document, used from L03), `PAD_ID = EOD_ID + 1`, and six spare ids kept for later special tokens such as the chat delimiters of L17. Reserving the rows now means the tied embedding and unembedding table does not have to be resized after training.\n- `init_block(key, cfg)`: split `key` into 6 independent keys for `wq, wk, wv, wo, w_up, w_down` (bias-free). Draw from `N(0, 0.02²)` for `wq, wk, wv, w_up`, and scale `wo` and `w_down` by `0.02 / √(2·n_layers)`. Set `ln1_g, ln2_g` to ones and `ln1_b, ln2_b` to zeros.\n- `init_params(key, cfg)`: validate `d_model % n_heads == 0`, split keys for `wte (V, D)`, `wpe (S_max, D)`, `blocks` (created by `jax.vmap` over `L` split keys so every leaf has leading axis `L`), final `ln_f_g / ln_f_b`, and `lm_head (D, V)` only when `cfg.tie_weights` is False.\n- `embed_tokens(params, ids)`: return `wte[ids] + wpe[jnp.arange(T)]` for `ids` of shape `(T,)`, raising `ValueError` outside jit if `T > wpe.shape[0]`.\n- After class: `unstack_blocks(params)` returns a Python list of `n_layers` per-layer dicts by slicing axis 0 of every leaf under `params['blocks']` (used by the unrolled reference in Exercise 3).",
+      "hints_md": "- Use `jax.random.split(key, 6)` so no two weight matrices share a PRNG stream; identical `wq` and `wk` mean you reused a key.\n- `jax.vmap(lambda k: init_block(k, cfg))(jax.random.split(k_blk, cfg.n_layers))` stacks all leaves along axis 0 automatically.\n- Verify determinism: calling `init_params` twice with the same key must produce identical pytrees.",
+      "done_when_md": "`InitAndEmbedTest` passes against your code (`LAB_STARTER=1`): every leaf of `init_params(key, cfg)` has its documented shape, with a leading `n_layers` axis under `blocks`; `blocks['wq'][0]` differs from `blocks['wq'][1]` and from `blocks['wk'][0]`; the same key gives an identical pytree twice; `'lm_head' in params` is true only when `cfg.tie_weights` is false; `embed_tokens(params, ids)` has shape `(T, D)`; `wte.shape[0] == 256 + len(merges) + 8`.",
+      "starter_file": "labs/lecture_02/exercises.py",
+      "test_file": "labs/lecture_02/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::InitAndEmbedTest",
+      "test_command_cwd": "labs/lecture_02"
+    },
+    {
+      "exercise_id": "L02.EX2",
+      "title": "Stable softmax & causal multi-head self-attention",
+      "objective_ids": [
+        "L02.O2"
+      ],
+      "concept_ids": [
+        "tfm.self_attention",
+        "math.softmax_logsumexp",
+        "math.vectors_matrices"
+      ],
+      "est_min": 15,
+      "homework_min": 15,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/model.py",
+      "suggested_test_class": "AttentionTest",
+      "test_class": "AttentionTest",
+      "functions": [
+        "stable_softmax",
+        "causal_mask",
+        "causal_mha"
+      ],
+      "stretch_functions": [
+        "causal_mha_with_weights"
+      ],
+      "brief_md": "**In class (15 min):** `stable_softmax` and `causal_mask`, then start `causal_mha`. **Homework (about 15 min):** finish `causal_mha`, run the self-checks, then the after-class `causal_mha_with_weights`.\n\nImplement causal multi-head self-attention for a single sequence `x` of shape `(T, D)`.\n\n- `stable_softmax(logits, axis=-1)`: subtract `jnp.max(logits, axis=axis, keepdims=True)` before `exp` and divide by the sum. Must handle `+1e4` shifts without `NaN` or `inf` and match `jax.nn.softmax` to `1e-6`.\n- `causal_mask(seq_len)`: return a `(T, T)` boolean lower-triangular matrix with `True` where `j <= i`.\n- `causal_mha(block_params, x, n_heads, mask)`: project to `Q, K, V`, reshape to `(H, T, d_h)`, compute `Q·Kᵀ / √d_h`, mask future entries with `jnp.where(mask[None], scores, -jnp.inf)`, apply `stable_softmax`, contract with `V`, merge heads back to `(T, D)`, and multiply by `wo`.\n- After class: `causal_mha_with_weights(block_params, x, n_heads, mask)` returns `(out, probs)` with `probs` of shape `(H, T, T)` so you can inspect the attention pattern.",
+      "hints_md": "- Check the reshape order: `u.reshape(T, H, d_h).transpose(1, 0, 2)` — never `u.reshape(H, T, d_h)` directly, which scrambles tokens across heads.\n- Annotate every line with its output shape and check `probs.sum(axis=-1) == 1` and `probs[mask == False] == 0`.\n- Avoid `scores + (~mask) * (-jnp.inf)` to prevent `0 × (-inf) = NaN`.",
+      "done_when_md": "`AttentionTest` passes against your code (`LAB_STARTER=1`): `stable_softmax(z + 1e4)` is finite and matches `jax.nn.softmax(z)` to `1e-6`; every row of the attention probabilities sums to 1 and every entry above the diagonal is exactly 0; changing `x[t]` leaves the outputs at positions before `t` unchanged (max abs difference below `1e-6`), also when `causal_mha` is wrapped in `jax.jit`.",
+      "starter_file": "labs/lecture_02/exercises.py",
+      "test_file": "labs/lecture_02/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::AttentionTest",
+      "test_command_cwd": "labs/lecture_02"
+    },
+    {
+      "exercise_id": "L02.EX3",
+      "title": "Pre-norm residual block & forward(params, ids, cfg) via lax.scan",
+      "objective_ids": [
+        "L02.O3"
+      ],
+      "concept_ids": [
+        "tfm.normalization",
+        "tfm.transformer_block",
+        "jax.control_flow",
+        "jax.vmap"
+      ],
+      "est_min": 14,
+      "homework_min": 15,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/model.py",
+      "suggested_test_class": "ForwardTest",
+      "test_class": "ForwardTest",
+      "functions": [
+        "layer_norm",
+        "mlp",
+        "transformer_block",
+        "forward_single",
+        "forward"
+      ],
+      "stretch_functions": [
+        "forward_unrolled_reference"
+      ],
+      "brief_md": "**In class (14 min):** `layer_norm`, `mlp` and `transformer_block`. **Homework (about 15 min):** `forward_single` and `forward`, the self-checks, then the after-class `forward_unrolled_reference`.\n\nAssemble the full pure-JAX decoder stack of `nanolm/model.py`.\n\n- `layer_norm(x, gamma, beta, eps=1e-5)`: normalize along `axis=-1` using mean and variance, then apply `gamma` and `beta`.\n- `mlp(block_params, x)`: `jax.nn.gelu(x @ w_up, approximate=False) @ w_down`.\n- `transformer_block(block_params, x, n_heads, eps, mask)`: pre-norm attention residual followed by pre-norm MLP residual.\n- `forward_single(params, ids, cfg)`: embed `ids (T,)`, run `jax.lax.scan` over `params['blocks']`, apply `ln_f`, and project via `wte.T` (tied) or `lm_head` (untied) to `(T, V)`.\n- `forward(params, ids, cfg)`: batch `forward_single` over `ids (B, T)` using `jax.vmap`.\n- After class: `forward_unrolled_reference(params, ids, cfg)` runs the same blocks in a plain Python `for` loop over `unstack_blocks(params)`; it is the reference that `forward_single` must match.",
+      "hints_md": "- Inside `jax.lax.scan(body, x, params['blocks'])`, `body` must return `(new_carry, None)` when you do not collect per-layer outputs.\n- Close over `mask` (shape `(T, T)`) inside `forward_single` so it is constructed once, not re-sliced across layers.\n- Compare `jax.make_jaxpr(forward_single, static_argnums=(2,))` for `L=2` and `L=16`: the jaxpr length stays constant with `lax.scan`.",
+      "done_when_md": "`ForwardTest` passes against your code (`LAB_STARTER=1`): `forward(params, ids, cfg)` has shape `(B, T, V)`; `forward_single` agrees with an explicit Python `for` loop over the layers to `1e-5`; `jax.jit(forward, static_argnames=('cfg',))` compiles, and a second call with the same shapes does not trace again (count traces with a Python `print` inside `forward`).",
+      "starter_file": "labs/lecture_02/exercises.py",
+      "test_file": "labs/lecture_02/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::ForwardTest",
+      "test_command_cwd": "labs/lecture_02"
+    },
+    {
+      "exercise_id": "L02.EX4",
+      "title": "Parameter & forward-FLOP audit plus causality verification",
+      "objective_ids": [
+        "L02.O4",
+        "L02.O2"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic",
+        "tfm.self_attention",
+        "tfm.transformer_block"
+      ],
+      "est_min": 9,
+      "homework_min": 15,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/model.py",
+      "suggested_test_class": "AuditAndCausalityTest",
+      "test_class": "AuditAndCausalityTest",
+      "functions": [
+        "expected_params",
+        "forward_flops",
+        "check_causality"
+      ],
+      "stretch_functions": [
+        "attention_crossover_len"
+      ],
+      "brief_md": "**In class (9 min):** `expected_params`. **Homework (about 15 min):** `forward_flops` and `check_causality`, then the after-class `attention_crossover_len`.\n\nVerify your model against closed-form formulas and Lecture 1 calculators (`count_params`, `gemm_flops`).\n\n- `expected_params(cfg)`: return a dict with `'nonemb'`, `'embeddings'`, and `'total'` matching `L·(4·D² + 2·D·F + 4·D) + 2·D` plus `V·D + S_max·D` (and `+V·D` when untied).\n- `forward_flops(cfg, batch_size, seq_len, include_unembed=True)`: compute exact dense matmul FLOPs using `2·M·N·K` for QKV, `Q·Kᵀ`, `P·V`, `W_o`, MLP `up`/`down`, and (optionally) `lm_head`.\n- `check_causality(params, ids, cfg, perturb_pos)`: alter `ids[:, perturb_pos]` to a different token id and return the maximum absolute difference in `logits[:, :perturb_pos]` (must be `0.0` or `< 1e-6`).\n- After class: `attention_crossover_len(cfg)` returns the sequence length at which the dense attention matmuls (`4·T²·D` per layer) cost as much as the projections and MLP (`8·T·D² + 4·T·D·F` per layer), that is `T = 2·D + F` (`6·D` when `F = 4·D`).",
+      "hints_md": "- Test `expected_params(cfg)['total'] == count_params(init_params(key, cfg))` for both `tie_weights=True` and `False`.\n- For GPT-2 small (`L=12, D=768, H=12, F=3072, V=50257, S_max=1024`, tied), expect `124,356,864` total parameters.\n- Also verify `check_causality` returns a *positive* diff at `logits[:, perturb_pos:]` so the check cannot pass trivially.",
+      "done_when_md": "`AuditAndCausalityTest` passes against your code (`LAB_STARTER=1`): `expected_params(cfg)['total'] == count_params(init_params(key, cfg))` for tied and untied configs; the GPT-2 small config gives `124,356,864`; `check_causality` returns less than `1e-6` for `logits[:, :perturb_pos]` and a positive difference at or after `perturb_pos`; `attention_crossover_len` returns `6·D` when `F = 4·D`.",
+      "starter_file": "labs/lecture_02/exercises.py",
+      "test_file": "labs/lecture_02/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::AuditAndCausalityTest",
+      "test_command_cwd": "labs/lecture_02"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L02.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L02.S09",
+      "objective_ids": [
+        "L02.O2"
+      ],
+      "concept_ids": [
+        "tfm.self_attention"
+      ],
+      "prompt": "Suppose q and k in ℝ^dₕ have independent entries with mean 0 and variance 1. Why does scaled dot-product attention divide q·k by √dₕ before softmax?",
+      "choices": [
+        "To ensure every row of the score matrix sums to exactly 1 before softmax is applied",
+        "Because Var(q·k) = dₕ, so dividing by √dₕ restores unit variance before softmax",
+        "To cut the FLOP count of the Q·Kᵀ matmul by a factor of √dₕ on every head",
+        "Because dₕ is always larger than the vocabulary size V in practical models"
+      ],
+      "answer_index": 1,
+      "explanation": "Summing dₕ independent unit-variance products gives variance dₕ. Dividing by √dₕ restores unit variance, preventing huge logits that saturate softmax into near-zero gradients.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L02.Q02",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L02.S09",
+      "objective_ids": [
+        "L02.O2"
+      ],
+      "concept_ids": [
+        "math.vectors_matrices"
+      ],
+      "prompt": "For one attention head, Q and K both have shape (T, dₕ) = (128, 64). What is the shape of the score matrix Q @ Kᵀ?",
+      "choices": [
+        "(128, 64, 64)",
+        "(128, 64)",
+        "(128, 128)",
+        "(64, 128)"
+      ],
+      "answer_index": 2,
+      "explanation": "Kᵀ has shape (64, 128). Multiplying (128, 64) by (64, 128) contracts the inner 64 and yields (128, 128): one score per (query, key) pair.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L02.Q01"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.vectors_matrices"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.vectors_matrices",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L02.Q03",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L02.S09",
+      "objective_ids": [
+        "L02.O2"
+      ],
+      "concept_ids": [
+        "tfm.self_attention",
+        "math.softmax_logsumexp"
+      ],
+      "prompt": "Why is `jnp.where(mask, scores, -jnp.inf)` preferred over `scores + (~mask) * (-jnp.inf)` when applying a causal mask?",
+      "choices": [
+        "`False * (-inf)` is `0.0 × (-inf) = NaN` in IEEE 754, corrupting the unmasked entries",
+        "`jnp.where` skips computing `Q @ Kᵀ` on the upper triangle, halving the matmul FLOPs",
+        "`-jnp.inf` cannot be passed to `jnp.exp` after an addition without raising an error",
+        "`jnp.where` automatically re-normalizes each row of `scores` to sum to 1"
+      ],
+      "answer_index": 0,
+      "explanation": "Multiplying zero (False cast to float) by −∞ produces NaN in IEEE 754. `jnp.where` selects between branches without ever forming 0 × (−∞), keeping forward and backward values clean.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L02.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L02.S16",
+      "objective_ids": [
+        "L02.O3"
+      ],
+      "concept_ids": [
+        "tfm.normalization",
+        "tfm.transformer_block"
+      ],
+      "prompt": "What is the primary optimization advantage of pre-norm (`x + F(LN(x))`) over post-norm (`LN(x + F(x))`) in deep Transformers?",
+      "choices": [
+        "Pre-norm removes all learned γ and β parameters from every LayerNorm layer in the stack",
+        "Pre-norm keeps an unnormalized identity skip path from input to output for gradients",
+        "Pre-norm reduces self-attention complexity from O(T²) to O(T) in sequence length",
+        "Pre-norm eliminates the need for a causal mask in the decoder's self-attention"
+      ],
+      "answer_index": 1,
+      "explanation": "Unrolling pre-norm gives x_L = x₀ + Σ Fₗ(LN(xₗ)), leaving a direct identity term in ∂x_L/∂x₀. Post-norm wraps the skip connection inside LN at every layer.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L02.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L02.S16",
+      "objective_ids": [
+        "L02.O3"
+      ],
+      "concept_ids": [
+        "jax.control_flow",
+        "jax.tracing_jit"
+      ],
+      "prompt": "You replace a Python `for` loop over `L = 64` identical Transformer blocks inside `@jax.jit` with `jax.lax.scan`. What changes most dramatically?",
+      "choices": [
+        "The total number of forward FLOPs drops by 64× because the layers share one body",
+        "All 64 layers are forced to share the exact same weight values",
+        "The model switches from pre-norm to post-norm automatically",
+        "JAX traces and compiles the block body once instead of unrolling 64 copies"
+      ],
+      "answer_index": 3,
+      "explanation": "`lax.scan` still executes 64 layers with distinct weight slices (same FLOPs), but traces and compiles one loop body, cutting jaxpr size and compile time from O(L) to O(1).",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L02.Q06",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L02.S16",
+      "objective_ids": [
+        "L02.O1",
+        "L02.O3"
+      ],
+      "concept_ids": [
+        "jax.pytrees",
+        "jax.vmap"
+      ],
+      "prompt": "`init_block(key)` returns a dict of arrays `{'wq': ..., 'ln1_g': ...}` with shapes `(64, 64)` and `(64,)`. After calling `jax.vmap(init_block)(jax.random.split(key, 6))`, what is the shape of `blocks['wq']`?",
+      "choices": [
+        "(6, 64, 64)",
+        "(64, 64, 6)",
+        "(384, 64)",
+        "(64, 64)"
+      ],
+      "answer_index": 0,
+      "explanation": "`vmap` maps over the 6 keys and stacks every output pytree leaf along a new leading axis 0, giving shape (6, 64, 64) ready for `lax.scan`.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L02.Q05"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "jax.pytrees"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "jax.pytrees",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L02.Q07",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L02.S22",
+      "objective_ids": [
+        "L02.O4"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic",
+        "tfm.transformer_block"
+      ],
+      "prompt": "Consider one bias-free pre-norm block with `D = 64`, `H = 4`, and `F = 4·D = 256` (including `γ, β` for two LayerNorms). How many parameters are in that single block?",
+      "choices": [
+        "32,768",
+        "49,152",
+        "49,408",
+        "65,536"
+      ],
+      "answer_index": 2,
+      "explanation": "Matmul weights: 12·D² = 12 × 4,096 = 49,152. Two LayerNorms (each γ and β): 4·D = 256. Total: 49,152 + 256 = 49,408.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L02.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L02.S22",
+      "objective_ids": [
+        "L02.O4",
+        "L02.O1"
+      ],
+      "concept_ids": [
+        "tfm.embeddings",
+        "train.flop_memory_arithmetic"
+      ],
+      "prompt": "When `tie_weights=True` (`logits = x @ wte.T`), which statement is true about the parameter count and forward FLOPs of embedding lookup vs unembedding?",
+      "choices": [
+        "Both lookup and unembedding add `V·D` parameters and each costs `2·B·T·D·V` forward FLOPs",
+        "Unembedding adds 0 parameters but still costs `2·B·T·D·V` forward FLOPs; lookup costs 0 FLOPs",
+        "Unembedding adds 0 extra parameters and 0 forward FLOPs, because the `wte` matrix is simply reused",
+        "Tying weights doubles `N_nonemb` so that parameter count and forward FLOPs stay identical"
+      ],
+      "answer_index": 1,
+      "explanation": "Sharing `wte` saves V·D parameters, and `wte[ids]` is just a row gather (0 FLOPs). Computing `x @ wte.T` is still a dense `(BT, D)·(D, V)` matmul costing 2·B·T·D·V FLOPs.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L02.Q09",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L02.S22",
+      "objective_ids": [
+        "L02.O4"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic",
+        "tfm.self_attention"
+      ],
+      "prompt": "For a standard dense block (`F = 4·D`) of width `D = 4096`, at roughly what sequence length `T` do dense attention matmul FLOPs (`4·T²·D`) equal the linear projection FLOPs (`24·T·D²`)?",
+      "choices": [
+        "T = 1,024",
+        "T = 4,096",
+        "T = 12,288",
+        "T = 24,576"
+      ],
+      "answer_index": 3,
+      "explanation": "Setting 4·T²·D = 24·T·D² and dividing by 4·T·D gives T = 6·D = 6 × 4,096 = 24,576 tokens (49,152 if a causal kernel skips half the triangle).",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L02.Q07"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L02.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L02.S22",
+      "objective_ids": [
+        "L02.O2",
+        "L02.O4"
+      ],
+      "concept_ids": [
+        "tfm.self_attention",
+        "train.flop_memory_arithmetic"
+      ],
+      "prompt": "You double `n_heads` from `H = 8` to `H = 16` while keeping `d_model = 512` fixed (so `dₕ` drops from 64 to 32). What happens to the attention parameters, `Q·Kᵀ` FLOPs, and the number of entries in the `probs` tensor?",
+      "choices": [
+        "Params unchanged, FLOPs unchanged, `probs` entries double",
+        "Params double, FLOPs double, `probs` entries double",
+        "Params unchanged, FLOPs halve, `probs` entries stay unchanged",
+        "Params halve, FLOPs unchanged, `probs` entries double"
+      ],
+      "answer_index": 0,
+      "explanation": "Params stay 4·D² and FLOPs stay 2·B·H·T²·(D/H) = 2·B·T²·D. Only the score/prob tensor `(B, H, T, T)` doubles in size when H doubles.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L02.Q01"
+          },
+          {
+            "type": "correct",
+            "quiz_id": "L02.Q07"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for Lecture 2, computed with course.json gap_policy at mastery_prior = 0.3.",
+    "contrasts": [
+      {
+        "segment_id": "L02.S06",
+        "question": "Wait, what is a softmax?",
+        "primary_concept_id": "math.softmax_logsumexp",
+        "probe": "definitional",
+        "t_lec": 3,
+        "t_q": 1,
+        "contrast_delta": 2,
+        "relation": "reviewed",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe: probe prerequisites first, inject the softmax & log-sum-exp bridge card and two checks here, then add a prerequisite gate in L03 and warm-up in L05."
+      },
+      {
+        "segment_id": "L02.S03",
+        "question": "Remind me what a pytree is?",
+        "primary_concept_id": "jax.pytrees",
+        "probe": "definitional",
+        "t_lec": 3,
+        "t_q": 2,
+        "contrast_delta": 1,
+        "relation": "assumed",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate: bridge pytrees with `params` on screen plus two check questions; schedule a warm-up in L03 (the next lecture that directly assumes `jax.pytrees`)."
+      },
+      {
+        "segment_id": "L02.S13",
+        "question": "How does lax.scan handle stacked layer weights?",
+        "primary_concept_id": "jax.control_flow",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 2,
+        "contrast_delta": 1,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: `jax.control_flow` is taught here. Explain slicing axis 0 of every leaf and compiling `body` once; inject nothing."
+      },
+      {
+        "segment_id": "L02.S06",
+        "question": "How is a causal mask applied in multi-head attention?",
+        "primary_concept_id": "tfm.self_attention",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 3,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: `tfm.self_attention` is taught here. Walk through `jnp.where(mask, scores, -jnp.inf)` before softmax; inject nothing."
+      },
+      {
+        "segment_id": "L02.S03",
+        "question": "How does rotary position embedding replace learned wpe?",
+        "primary_concept_id": "tfm.rope",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 3,
+        "contrast_delta": 0,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: preview in two sentences that RoPE rotates Q and K pairs by angle proportional to position so `q·k` depends on relative offset `i − j`; add a stretch card pointing to L07."
+      },
+      {
+        "segment_id": "L02.S06",
+        "question": "How do you compute a matrix multiplication?",
+        "primary_concept_id": "math.vectors_matrices",
+        "probe": "procedural",
+        "t_lec": 3,
+        "t_q": 1,
+        "contrast_delta": 2,
+        "relation": "reviewed",
+        "gap_score": 1.05,
+        "severity": "moderate",
+        "response": "Moderate: `2 × 0.75 × 0.7 = 1.05`. Inject the matmul bridge card and two checks using `Q @ Kᵀ` shapes."
+      }
+    ]
+  }
+}

@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "learner_id": "local",
+  "course_id": "llm-research-engineer-2027-jax",
+  "course_version": "1.0.0",
+  "version": 12,
+  "updated_at": "2027-01-11T18:37:50Z",
+  "current": {
+    "lecture_id": "L01",
+    "segment_id": "L01.S09",
+    "media_id": null,
+    "media_time_s": null
+  },
+  "pace": {
+    "mode": "standard"
+  },
+  "lecture_progress": {
+    "L01": {
+      "status": "in_progress",
+      "segments_done": [
+        "L01.S01",
+        "L01.S02",
+        "L01.S03",
+        "L01.S04",
+        "L01.S05",
+        "L01.S06",
+        "L01.S07",
+        "L01.S08"
+      ],
+      "exercises": {
+        "L01.EX1": {
+          "status": "tests_passed",
+          "updated_at": "2027-01-11T18:27:10Z"
+        }
+      },
+      "quizzes": {
+        "L01.Q01": {
+          "attempts": 1,
+          "correct": true,
+          "last_answer_index": 2,
+          "answered_at": "2027-01-11T18:16:05Z"
+        },
+        "L01.Q02": {
+          "attempts": 1,
+          "correct": true,
+          "last_answer_index": 0,
+          "answered_at": "2027-01-11T18:16:40Z"
+        }
+      },
+      "overlay_added_min": 6
+    }
+  },
+  "concept_mastery": {
+    "jax.tracing_jit": {
+      "mastery": 0.51,
+      "evidence_count": 1,
+      "consecutive_correct": 1,
+      "status": "developing",
+      "open_gap_ids": [],
+      "last_evidence_at": "2027-01-11T18:16:05Z"
+    },
+    "jax.pytrees": {
+      "mastery": 0.657,
+      "evidence_count": 2,
+      "consecutive_correct": 2,
+      "status": "proficient",
+      "open_gap_ids": [],
+      "last_evidence_at": "2027-01-11T18:27:10Z"
+    },
+    "math.jacobian": {
+      "mastery": 0.6129,
+      "evidence_count": 3,
+      "consecutive_correct": 2,
+      "status": "proficient",
+      "open_gap_ids": [],
+      "last_evidence_at": "2027-01-11T18:37:40Z"
+    }
+  },
+  "gaps": {
+    "G-000001": {
+      "gap_id": "G-000001",
+      "concept_id": "math.jacobian",
+      "status": "resolved",
+      "severity": "moderate",
+      "first_lecture_id": "L01",
+      "question_ids": [
+        "Q-000001"
+      ],
+      "op_ids": [
+        "OP-000001",
+        "OP-000002",
+        "OP-000003",
+        "OP-000004",
+        "OP-000005"
+      ],
+      "opened_at": "2027-01-11T18:36:10Z",
+      "resolved_at": "2027-01-11T18:37:50Z"
+    }
+  },
+  "review_queue": [
+    {
+      "concept_id": "math.jacobian",
+      "due_lecture_id": "L04",
+      "gap_id": "G-000001",
+      "op_id": "OP-000004"
+    }
+  ],
+  "counters": {
+    "next_event_seq": 13,
+    "next_op_seq": 6,
+    "next_gap_seq": 2,
+    "next_question_seq": 2
+  }
+}

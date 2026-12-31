@@ -1,0 +1,1466 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L07",
+  "number": 7,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P2",
+  "title": "The modern block: RMSNorm, RoPE, SwiGLU and grouped-query attention",
+  "short_title": "Modern block: RMSNorm, RoPE, SwiGLU and GQA",
+  "subtitle": "Upgrading the decoder block to frontier open-model design and ablating each change at equal budget",
+  "expected_tier": 3,
+  "duration_min": 120,
+  "summary": "Upgrade the L02 block to the architecture used by current open models and ablate each change at equal parameter count.",
+  "builds_on": {
+    "lecture_ids": [
+      "L06",
+      "L02"
+    ],
+    "math": "RoPE is a block-diagonal rotation (an orthogonal matrix, L05/L06) applied to queries and keys; parameter parity uses the L01 counting.",
+    "mental_model": "Architecture changes are controlled experiments: one change, equal budget, same optimizer and instruments.",
+    "codebase": "`nanolm/model.py` v2 behind one frozen `ModelConfig` and one parameter schema (both defined in the architecture-comparison reading); training uses the L06 optimizer and L05 diagnostics."
+  },
+  "feeds_into": {
+    "lecture_id": "L08",
+    "math": "Exact parameter counts for SwiGLU and GQA plug directly into L08's `C ≈ 6·N·D` Chinchilla fits, and `1/√d_h` vs `1/d_h` enters μP attention scaling.",
+    "mental_model": "Once the block architecture is locked in behind config flags, you can sweep width `d`, depth `L` and tokens `D` cleanly to forecast loss before launching.",
+    "codebase": "L08 adds `nanolm/scaling.py` and `nanolm/mup.py`, with sweep scripts under `experiments/scaling/` driving `nanolm/model.py` v2 with the L06 optimizer over a multi-size grid and a μP coordinate check.",
+    "handoff_md": "L08 launches `experiments/scaling/` directly on your `nanolm/model.py` v2 (RMSNorm, RoPE, SwiGLU, GQA) to fit `L(N, D)` IsoFLOP curves and verify zero-shot μP hyperparameter transfer across width."
+  },
+  "lab": {
+    "title": "labs/lecture_07 (nanolm/model.py v2)",
+    "deliverable": "The four core test classes (`RmsNormTest`, `RopeTest`, `SwiGluTest`, `GqaBlockTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`RmsNormStretchTest`, `RopeStretchTest`, `SwiGluStretchTest`, `GqaBlockStretchTest`) verify after-class functions.",
+    "starter_status": "bundled_runnable"
+  },
+  "objectives": [
+    {
+      "objective_id": "L07.O1",
+      "bloom": "apply",
+      "text": "Replace LayerNorm with pre-norm RMSNorm and explain what is lost and gained (and when QK-Norm is added).",
+      "concept_ids": [
+        "tfm.normalization",
+        "tfm.transformer_block",
+        "train.init_stability"
+      ]
+    },
+    {
+      "objective_id": "L07.O2",
+      "bloom": "apply",
+      "text": "Implement rotary position embeddings (RoPE) and show algebraically that attention scores depend only on relative position `m − n`.",
+      "concept_ids": [
+        "tfm.rope",
+        "tfm.self_attention"
+      ]
+    },
+    {
+      "objective_id": "L07.O3",
+      "bloom": "apply",
+      "text": "Implement the SwiGLU feed-forward layer and size its hidden width `d_ff ≈ (8/3)·d_model` (rounded to a hardware tile multiple) for parameter parity.",
+      "concept_ids": [
+        "tfm.swiglu_gqa",
+        "tfm.transformer_block"
+      ]
+    },
+    {
+      "objective_id": "L07.O4",
+      "bloom": "apply",
+      "text": "Implement grouped-query attention (GQA), quantify its effect on parameters and KV-cache memory, and design an equal-budget ablation.",
+      "concept_ids": [
+        "tfm.swiglu_gqa",
+        "tfm.self_attention",
+        "tfm.rope"
+      ]
+    }
+  ],
+  "teaches": [
+    "tfm.rope",
+    "tfm.swiglu_gqa"
+  ],
+  "previews": [],
+  "reviews": [
+    "tfm.normalization",
+    "tfm.self_attention"
+  ],
+  "assumes": [
+    "tfm.transformer_block",
+    "tfm.self_attention",
+    "tfm.normalization",
+    "train.adamw",
+    "train.init_stability"
+  ],
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 51,
+    "manim": 2,
+    "paper": 10,
+    "quiz": 9,
+    "reading": 26,
+    "recap": 3,
+    "video": 14
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "segment_id": "L07.S01",
+      "order": 1,
+      "start_min": 0,
+      "duration_min": 2,
+      "kind": "reading",
+      "title": "Orientation: four upgrades, one controlled ablation",
+      "tier": 3,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**From 2019 GPT-2 to the 2025–2027 standard block.** Almost every competitive dense open-weight LLM (LLaMA 2/3, Gemma 2/3, Mistral, Qwen 2/2.5/3) differs from Lecture 2's vanilla GPT-2 block in four disciplined swaps — plus dropping biases on linear projections:\n\n1. **A · RMSNorm** (0:00–0:24) — drop mean subtraction, keep re-scaling invariance, accumulate in `fp32`, and add optional QK-Norm.\n2. **B · RoPE** (0:24–0:53) — replace additive positional embeddings with block-diagonal 2D rotations on `Q` and `K`.\n3. **Break** (0:53–0:56).\n4. **C · SwiGLU** (0:56–1:18) — replace `4d` GELU MLP with gated 3-matrix MLP at `d_ff ≈ (8/3)·d` for exact parameter parity.\n5. **D · GQA & controlled ablations** (1:18–1:57) — share KV heads across query groups to slash KV-cache bytes, compare modern architectures, and wire `nanolm/model.py` v2 → **Recap** (1:57–2:00)."
+      },
+      "tutor_context": "Learner is reading the L07 orientation introducing the four upgrades from GPT-2 to the modern dense LLM block."
+    },
+    {
+      "segment_id": "L07.S02",
+      "order": 2,
+      "start_min": 2,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Why modern open models converged on the LLaMA block (Umar Jamil)",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O1",
+        "L07.O2",
+        "L07.O3",
+        "L07.O4"
+      ],
+      "concept_ids": [
+        "tfm.rope",
+        "tfm.swiglu_gqa",
+        "tfm.normalization"
+      ],
+      "content": {
+        "media_id": "L07.V1",
+        "start_s": 140,
+        "end_s": 419,
+        "notes_md": "Watch 2:20–6:59 ('Transformer vs LLaMA' through LLaMA 1 & 2, stopping before Input Embeddings). Viewing goal: name the four places where LLaMA's block differs from the original Transformer (RMSNorm, RoPE, SwiGLU and GQA), which you implement today."
+      },
+      "tutor_context": "Opening of Umar Jamil's 'LLaMA explained' motivating RMSNorm, RoPE, SwiGLU, GQA, and KV-cache motivation."
+    },
+    {
+      "segment_id": "L07.S03",
+      "order": 3,
+      "start_min": 7,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Pre-norm RMSNorm and QK-Norm",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O1"
+      ],
+      "concept_ids": [
+        "tfm.normalization",
+        "tfm.transformer_block",
+        "train.init_stability"
+      ],
+      "content": {
+        "body_md": "**LayerNorm vs RMSNorm.** For a token vector `x ∈ ℝᵈ`:\n\n- **LayerNorm:** `μ = (1/d) Σ xᵢ`, `σ² = (1/d) Σ (xᵢ − μ)²`, `y = ((x − μ) / √(σ² + ε)) ⊙ γ + β`.\n- **RMSNorm:** `RMS(x) = √((1/d) Σ xᵢ² + ε)`, `y = (x / RMS(x)) ⊙ γ`.\n\n**What you drop and what you gain:**\n- *Dropped:* mean subtraction (`μ`) and the learnable shift bias `β` (fewer parameters, and **one** reduction instead of two — which matters on GPUs/TPUs because normalization is memory-bound, Lecture 1/9!). Also removes shift invariance (`RMSNorm(x + c) ≠ RMSNorm(x)`).\n- *Kept:* **re-scaling invariance** (`RMSNorm(α·x) = RMSNorm(x)` for `α > 0` as `ε → 0`), and the learned per-channel gain `γ ∈ ℝᵈ` (initialized to `1.0`, excluded from weight decay in L06!). Empirically, perplexity matches LayerNorm while reducing overall model running time by 7%–64% across the models and frameworks benchmarked in Zhang & Sennrich (§§6–7).\n- **Precision rule:** always square and average in `float32`, then cast the normalized output back to `x.dtype` (`bf16`), matching Lecture 5's stability discipline:\n\n```python\nimport jax\nimport jax.numpy as jnp\nfrom jax import lax\n\ndef rms_norm(x: jax.Array, gamma: jax.Array, eps: float = 1e-6) -> jax.Array:\n    x32 = x.astype(jnp.float32)\n    inv_rms = lax.rsqrt(jnp.mean(x32 * x32, axis=-1, keepdims=True) + eps)\n    return (x32 * inv_rms).astype(x.dtype) * gamma\n```\n\n**QK-Norm (2024–2027 standard for large/long runs):** apply RMSNorm (with head-dim gains `q_norm_g, k_norm_g ∈ ℝ^(d_h)`, shared across heads) to `Q` and `K` right before RoPE and `Q·Kᵀ`. As seen in Lecture 5, this clamps attention-logit growth and prevents entropy collapse (Gemma 3 adopted QK-Norm in place of the attention-logit soft-capping that Gemma 2 used for the same job). Some models (Gemma 2) also add a **post-sublayer** RMSNorm outside the sublayer (`x + RMSNorm_post(F(RMSNorm_pre(x)))`) to keep residual stream norms strictly bounded — without putting the norm *on* the skip connection like Post-LN!\n\n**No biases on linear layers:** modern blocks omit additive `b` on `W_Q, W_K, W_V, W_O, W_gate, W_up, W_down` (tiny savings, cleaner sharding, and RMSNorm/weight-decay simplicity; Qwen 2.5 is a notable exception keeping biases on `QKV`).",
+        "resource_ids": [
+          "R.web.flax-readthedocs-io-en-latest-nnx-index-html",
+          "R.web.magazine-sebastianraschka-com-p-the-big-llm-architecture-comparison"
+        ]
+      },
+      "tutor_context": "Reading comparing LayerNorm and RMSNorm, fp32 rsqrt implementation, re-scaling vs shift invariance, QK-Norm (gains q_norm_g / k_norm_g; adopted by Gemma 3 in place of Gemma 2 logit soft-capping), sandwich/post-sublayer RMSNorm, and bias-free linears.",
+      "prediction": {
+        "prompt_md": "Before reading RMSNorm: LayerNorm is invariant to shifting all activations by a constant (x + c) and scaling them by α > 0 (ignoring ε). RMSNorm removes mean subtraction. Which invariance does it lose, what happens when α < 0, and what empirical result did the paper report?",
+        "hint_md": "Compare RMSNorm(x + c) vs RMSNorm(α·x) when c ≠ 0, for both α > 0 and α < 0, assuming ε is negligible.",
+        "expected_key_idea_md": "RMSNorm loses shift (re-centering) invariance while keeping positive re-scaling invariance (for α > 0 and negligible ε; flipping the sign with α < 0 negates the output). Zhang & Sennrich showed that removing re-centering preserves quality while eliminating mean reductions and bias terms—cutting model running time by 7%–64% across the tested models and frameworks."
+      }
+    },
+    {
+      "segment_id": "L07.S04",
+      "order": 4,
+      "start_min": 12,
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Paper: Root Mean Square Layer Normalization (Zhang & Sennrich)",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O1"
+      ],
+      "concept_ids": [
+        "tfm.normalization"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§4, §6 & §7):** across machine translation, language modeling and image tasks, removing the mean-centering term from LayerNorm preserves convergence quality while reducing overall model running time by roughly 7%–64% across the architectures and frameworks reported in the paper. The authors conclude that re-scaling invariance is the essential property of LayerNorm; geometrically, RMSNorm projects `x` onto the sphere of radius `√d` before scaling each coordinate by `γᵢ`.\n\n**Hands-on replication prompt (Zhang & Sennrich §4.1 & §§6–7):** Empirically verify Eq. (4) on random vectors `x ∈ ℝ^4096` (with `ε = 1e-6`): check `max|RMSNorm(α·x) − RMSNorm(x)|` for `α = 5.0` vs `α = -5.0` (sign flip!) and `RMSNorm(x + c)` for `c = 10.0`, then time jitted `LayerNorm` vs `RMSNorm` on `(B=16, T=1024, D=1024)`.",
+        "attribution": "Zhang & Sennrich, Root Mean Square Layer Normalization, arXiv:1910.07467, §4 & §§6–7. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.1910.07467",
+        "section": "§4 RMSNorm, §6 Experiments & §7 Conclusion"
+      },
+      "tutor_context": "Paraphrased excerpt of Zhang & Sennrich (2019) §3-4 on RMSNorm's runtime savings and projection onto the radius-sqrt(d) sphere.",
+      "proposition_ids": [
+        "P-tfm-rmsnorm"
+      ]
+    },
+    {
+      "segment_id": "L07.S05",
+      "order": 5,
+      "start_min": 14,
+      "duration_min": 10,
+      "kind": "exercise",
+      "title": "Exercise 1: fp32-safe RMSNorm and pre-norm block wrapper",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O1"
+      ],
+      "concept_ids": [
+        "tfm.normalization",
+        "tfm.transformer_block"
+      ],
+      "content": {
+        "exercise_id": "L07.EX1"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_07/exercises.py (target nanolm/model.py; run with LAB_STARTER=1). In class: rms_norm and pre_norm_residual. Homework: apply_qk_norm; stretch: sandwich_norm_residual. Checks: positive-scaling invariance, finite gradient at zero, bf16 dtype preservation."
+    },
+    {
+      "segment_id": "L07.S06",
+      "order": 6,
+      "start_min": 24,
+      "duration_min": 4,
+      "kind": "video",
+      "title": "Review: 2D rotations as linear transformations (3Blue1Brown)",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O2"
+      ],
+      "concept_ids": [
+        "tfm.rope"
+      ],
+      "content": {
+        "media_id": "L07.V2",
+        "start_s": 0,
+        "end_s": 240,
+        "notes_md": "As you watch, refresh how a 2×2 matrix acts on the plane: a rotation by angle `θ` preserves lengths and the angles between vectors. RoPE simply runs `d_h / 2` such independent 2D rotations at geometrically spaced speeds."
+      },
+      "tutor_context": "Short 3Blue1Brown review of 2D linear transformations/rotations as visual intuition for RoPE."
+    },
+    {
+      "segment_id": "L07.S07",
+      "order": 7,
+      "start_min": 28,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "RoPE: encoding relative position with block-diagonal rotations",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O2"
+      ],
+      "concept_ids": [
+        "tfm.rope",
+        "tfm.self_attention"
+      ],
+      "content": {
+        "body_md": "**Why additive absolute embeddings fall short.** Self-attention is permutation-equivariant: without positional info, a Transformer is a bag of tokens. Learned absolute embeddings (`x_m + P_m`) fail completely past `max_seq_len` and inject position at layer 0 only. We want a function `f(x, m)` applied to `q` at position `m` and `k` at position `n` such that their dot product depends **only** on `q`, `k`, and the relative offset **`n − m`**.\n\n**The 2D rotation proof.** Pair the `d_h` coordinates of each head into `d_h / 2` two-dimensional slices (`i = 0, 1, …, d_h/2 − 1`), and assign each slice an angular frequency (a clock hand spinning from fast to slow):\n\n`θᵢ = base^(−2i / d_h)`   (originally `base = 10,000`; modern long-context models like LLaMA 3 use `base = 500,000` or `1,000,000`).\n\nRotate slice `i` of a vector at position `m` by angle `m · θᵢ`:\n\n`R(α) = [[cos α, −sin α], [sin α, cos α]]`.\n\nBecause `R(α)` is orthogonal (`R(α)ᵀ = R(−α)`) and rotations add (`R(α)·R(β) = R(α + β)`):\n\n`(R(m·θᵢ) q⁽ⁱ⁾)ᵀ · (R(n·θᵢ) k⁽ⁱ⁾) = (q⁽ⁱ⁾)ᵀ · R(−m·θᵢ) · R(n·θᵢ) · k⁽ⁱ⁾ = (q⁽ⁱ⁾)ᵀ · R((n − m)·θᵢ) · k⁽ⁱ⁾`!\n\nEquivalently in complex numbers (`q = q₀ + j·q₁`): `Re[(q · e^(j m θ)) · conj(k · e^(j n θ))] = Re[q · conj(k) · e^(j (m−n) θ)]`.\n\n**Two implementation details that catch everyone out:**\n1. **Apply to `Q` and `K` only — never to `V`**, and inside *every* attention layer (after QK-Norm, before `Q·Kᵀ`). Because `R` is orthogonal, `‖R_m q‖₂ = ‖q‖₂` — RoPE preserves norms!\n2. **Two pairing conventions** (both mathematically equivalent up to a fixed weight permutation — just never mix them with another repo's checkpoint!):\n   - *Interleaved* (original RoFormer & Meta LLaMA): pairs `(x[0], x[1]), (x[2], x[3]), …`\n   - *Half-split* (Hugging Face / `rotate_half`): pairs `(x[i], x[i + d_h/2])`.\n\n```python\ndef rope_cos_sin(positions: jax.Array, head_dim: int, base: float = 10000.0):\n    # Always compute angles in float32 (or float64 for >128k context)!\n    if head_dim % 2:\n        raise ValueError(\"head_dim must be even\")\n    idx = jnp.arange(0, head_dim, 2, dtype=jnp.float32)\n    inv_freq = base ** (-idx / head_dim)                           # (d_h/2,)\n    angles = positions.astype(jnp.float32)[..., None] * inv_freq   # (..., T, d_h/2)\n    return jnp.cos(angles), jnp.sin(angles)\n\ndef apply_rope_half_split(x: jax.Array, cos: jax.Array, sin: jax.Array) -> jax.Array:\n    # x: (B, H, T, d_h), cos/sin: (T, d_h/2)\n    x1, x2 = jnp.split(x.astype(jnp.float32), 2, axis=-1)\n    c, s = cos[None, None, :, :], sin[None, None, :, :]\n    out = jnp.concatenate([x1 * c - x2 * s, x1 * s + x2 * c], axis=-1)\n    return out.astype(x.dtype)\n```\n\n(Note: `rope_cos_sin` takes explicit `positions`, not a length, so decoding a single token at position `m` in L21 reuses the same function.)",
+        "resource_ids": [
+          "R.arxiv.2104.09864",
+          "R.web.jax-ml-github-io-scaling-book-transformers"
+        ]
+      },
+      "tutor_context": "Reading deriving RoPE frequencies, 2x2 rotation orthogonality proof (R_m^T R_n = R_{n-m}), interleaved vs half-split pairing, fp32 angle computation, and Q/K-only application.",
+      "prediction": {
+        "prompt_md": "Before reading: RoPE rotates q at position m by angle m·θ and k at position n by angle n·θ. Predict (a) how the dot product depends on m and n, and (b) whether rotating q changes its Euclidean norm ‖q‖₂.",
+        "hint_md": "Use the identity R_mᵀ·R_n = R_(n−m) for 2D orthogonal rotation matrices.",
+        "expected_key_idea_md": "The dot product (R_m·q)ᵀ·(R_n·k) = qᵀ·R_(n−m)·k depends strictly on the relative offset n − m (shift-invariant attention!). And because rotation matrices are orthogonal, ‖R_m·q‖₂ = ‖q‖₂—position encoding injects zero norm inflation."
+      },
+      "proposition_ids": [
+        "P-tfm-rope-relative"
+      ]
+    },
+    {
+      "segment_id": "L07.S08",
+      "order": 8,
+      "start_min": 32,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: Modern Transformer block: RMSNorm, RoPE, SwiGLU and GQA",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O2"
+      ],
+      "concept_ids": [
+        "tfm.rope",
+        "tfm.self_attention"
+      ],
+      "content": {
+        "media_id": "L07.M2",
+        "notes_md": "Study the diagram end-to-end (Modern Transformer block: RMSNorm, RoPE, SwiGLU and GQA), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L07: Modern Transformer block: RMSNorm, RoPE, SwiGLU and GQA."
+    },
+    {
+      "segment_id": "L07.S09",
+      "order": 9,
+      "start_min": 34,
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Paper: RoFormer — rotary position embedding (Su et al.)",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O2"
+      ],
+      "concept_ids": [
+        "tfm.rope"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§3.2 & §3.4):** RoPE unifies absolute and relative position: each token is transformed using only its own absolute index `m`, yet the resulting inner product encodes strictly the relative displacement `m − n`. Because `R` multiplies `Q` and `K` directly without materializing an `L × L` additive bias table, RoPE works cleanly with linear attention (as noted in the paper) and, in modern stacks, integrates seamlessly with FlashAttention (L10). By Abel's summation over the geometric spectrum `θᵢ = 10000^(−2i/d)`, the upper bound on `|q_mᵀ k_n|` naturally decays as `|m − n|` grows.",
+        "attribution": "Su et al., RoFormer: Enhanced Transformer with Rotary Position Embedding, arXiv:2104.09864, §3.2 & §3.4. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2104.09864",
+        "section": "§3.2 Rotary position embedding & §3.4 Theoretical Explanation"
+      },
+      "tutor_context": "Paraphrased excerpt of Su et al. (2021) §3.2 & §3.4 on RoPE's long-term decay and zero LxL bias overhead."
+    },
+    {
+      "segment_id": "L07.S10",
+      "order": 10,
+      "start_min": 36,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: RMSNorm and RoPE rotations",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O1",
+        "L07.O2"
+      ],
+      "concept_ids": [
+        "tfm.normalization",
+        "tfm.rope"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L07.Q01",
+          "L07.Q02",
+          "L07.Q03",
+          "L07.Q04"
+        ]
+      },
+      "tutor_context": "Quiz covering RMSNorm vs LayerNorm, computing RMS([3, 4]) (remedial), RoPE relative-offset proof, and where RoPE is applied."
+    },
+    {
+      "segment_id": "L07.S11",
+      "order": 11,
+      "start_min": 39,
+      "duration_min": 14,
+      "kind": "exercise",
+      "title": "Exercise 2: RoPE frequencies, rotation and relative-offset test",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O2"
+      ],
+      "concept_ids": [
+        "tfm.rope",
+        "tfm.self_attention"
+      ],
+      "content": {
+        "exercise_id": "L07.EX2"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_07/exercises.py (target nanolm/model.py; run with LAB_STARTER=1). In class: rope_cos_sin and apply_rope_half_split. Homework: apply_rope_interleaved; stretch: rope_long_range_decay_probe. Checks: norm preservation, relative-offset invariance, and interleaved vs half-split equivalence under the pair permutation."
+    },
+    {
+      "segment_id": "L07.S12",
+      "order": 12,
+      "start_min": 53,
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: stretch and reset for SwiGLU and GQA",
+      "tier": 3,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. Before coming back, sanity-check RoPE with `m = n`: `R_mᵀ R_m = I`, so a token's self-attention score `q_mᵀ k_m` is completely invariant to its position `m`."
+      },
+      "tutor_context": "Mid-lecture break between RMSNorm/RoPE and SwiGLU/GQA."
+    },
+    {
+      "segment_id": "L07.S13",
+      "order": 13,
+      "start_min": 56,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "SwiGLU and parameter-parity width sizing",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O3"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa",
+        "tfm.transformer_block"
+      ],
+      "content": {
+        "body_md": "**From 2-matrix GELU MLP to 3-matrix SwiGLU.** In a standard Transformer FFN (omitting biases):\n\n`MLP(x) = GELU(x · W_1) · W_2`,   with `W_1 ∈ ℝ^(d × 4d)`, `W_2 ∈ ℝ^(4d × d)`   →   **`8·d²` parameters**.\n\nA **Gated Linear Unit (GLU)** splits the upward path into a *gate* and a *value* branch multiplied elementwise (`⊙`). Using **Swish / SiLU** (`SiLU(z) = z · σ(z) = z / (1 + e^(−z))`) gives **SwiGLU**:\n\n`SwiGLU(x) = (SiLU(x · W_gate) ⊙ (x · W_up)) · W_down`,\n\nwith `W_gate, W_up ∈ ℝ^(d × d_ff)` and `W_down ∈ ℝ^(d_ff × d)`   →   **`3·d·d_ff` parameters**.\n\n**Parameter-parity sizing.** To keep the exact same parameter count (and FLOPs!) as the standard `4d` MLP:\n\n`3 · d · d_ff = 8 · d²   ⇒   d_ff = (8 / 3) · d`.\n\nIn practice, we round `d_ff` up to a multiple of `m ∈ {128, 256}` so matmuls fill GPU tensor cores / TPU MXU `128 × 128` systolic tiles and divide cleanly across tensor-parallel shards (Lecture 14):\n\n```python\ndef swiglu_hidden_dim(d_model: int, multiple_of: int = 256) -> int:\n    raw = (8 * d_model + 2) // 3          # integer ceil of 8d/3\n    return multiple_of * ((raw + multiple_of - 1) // multiple_of)\n\ndef swiglu_mlp(x: jax.Array, w_gate: jax.Array, w_up: jax.Array, w_down: jax.Array) -> jax.Array:\n    # Optionally fuse w_gate and w_up into one (d, 2*d_ff) GEMM for higher arithmetic intensity!\n    return (jax.nn.silu(x @ w_gate) * (x @ w_up)) @ w_down\n```\n\nCheck real numbers:\n- `d = 768` → `(8/3)·768 = 2048` (exact).\n- `d = 4096` → `(8/3)·4096 = 10922.7` → rounded to multiple of 256 is **`11008`** (the exact LLaMA-7B/2-7B `d_ff`!). LLaMA-3 8B pushes it further to `14336` (`3.5·d`) to re-allocate the parameters saved by GQA into the MLP!",
+        "resource_ids": [
+          "R.arxiv.2002.05202",
+          "R.web.jax-ml-github-io-scaling-book-transformers"
+        ]
+      },
+      "tutor_context": "Reading deriving SwiGLU, SiLU(x)=x*sigmoid(x), parameter parity d_ff=(8/3)*d, rounding to 128/256 multiples (LLaMA-7B 11008, LLaMA-3 8B 14336), and fusing W_gate/W_up.",
+      "proposition_ids": [
+        "P-tfm-swiglu-parity"
+      ]
+    },
+    {
+      "segment_id": "L07.S14",
+      "order": 14,
+      "start_min": 61,
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Paper: GLU variants improve Transformer (Shazeer)",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O3"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§2–§3):** comparing ReLU, GELU, Swish, GLU, ReGLU, GEGLU and SwiGLU at **equal parameter count and FLOPs** (shrinking `d_ff` by `2/3` for every gated variant), SwiGLU and GEGLU consistently achieve the lowest pretraining perplexity and strongest downstream transfer on T5-scale benchmarks. In §4 (*Conclusions*), Shazeer famously adds: *\"We offer no explanation as to why these architectures seem to work; we attribute their success, as all else, to divine benevolence.\"* — a reminder that controlled, iso-parameter ablation is what settles architecture debates.",
+        "attribution": "Noam Shazeer, GLU Variants Improve Transformer, arXiv:2002.05202, §2–§4. Paraphrased with classic line referenced.",
+        "resource_id": "R.arxiv.2002.05202",
+        "section": "§2 Gated Linear Units (GLU) and Variants, §3 Experiments & §4 Conclusions"
+      },
+      "tutor_context": "Paraphrased excerpt of Shazeer (2020) comparing GLU variants at equal parameter/FLOP count via 2/3 width scaling.",
+      "proposition_ids": [
+        "P-tfm-swiglu-parity"
+      ]
+    },
+    {
+      "segment_id": "L07.S15",
+      "order": 15,
+      "start_min": 63,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 3: SwiGLU MLP and parameter-parity sizing",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O3"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa",
+        "tfm.transformer_block"
+      ],
+      "content": {
+        "exercise_id": "L07.EX3"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_07/exercises.py (target nanolm/model.py; run with LAB_STARTER=1). In class: swiglu_hidden_dim and swiglu_mlp (3 separate matrices). Homework: swiglu_mlp_fused (1 concatenated W_gate_up GEMM); stretch: mlp_param_and_flop_report. Checks: 768 -> 2048, 4096 -> 11008, 384 -> 1024 with multiple 128, fused vs separate parity in output and gradient."
+    },
+    {
+      "segment_id": "L07.S16",
+      "order": 16,
+      "start_min": 75,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: SwiGLU gating and RoPE orthogonality",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O3",
+        "L07.O2"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa",
+        "tfm.transformer_block",
+        "tfm.rope"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L07.Q05",
+          "L07.Q06",
+          "L07.Q07"
+        ]
+      },
+      "tutor_context": "Quiz on SwiGLU d_ff for d=768, rounding to tile multiples (remedial), and RoPE norm preservation (stretch)."
+    },
+    {
+      "segment_id": "L07.S17",
+      "order": 17,
+      "start_min": 78,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Coding LLaMA 2 from scratch: GQA and the full block (Umar Jamil)",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O4"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa",
+        "tfm.self_attention"
+      ],
+      "content": {
+        "media_id": "L07.V3",
+        "start_s": 5352,
+        "end_s": 5654,
+        "notes_md": "Watch 1:29:12–1:34:14 (the full 'Grouped Query Attention' chapter right up to 'Coding the Self Attention'). Compare its `repeat_kv` mental model with the zero-copy broadcast approach in the next reading."
+      },
+      "tutor_context": "Umar Jamil's LLaMA 2 coding walkthrough framing the combined modern block and GQA."
+    },
+    {
+      "segment_id": "L07.S18",
+      "order": 18,
+      "start_min": 83,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "Grouped-query attention (GQA): shrinking the KV cache",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O4"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa",
+        "tfm.self_attention"
+      ],
+      "content": {
+        "body_md": "**Why inference hates standard multi-head attention (MHA).** During autoregressive decoding, we cache past keys and values so we never recompute them (Lecture 21). For each token and each layer, MHA stores `n_q` key heads and `n_q` value heads:\n\n`kv_bytes_per_token = L · 2 · n_kv · d_h · b`   (`b = 2` for `bf16`).\n\nRemember Lecture 1's roofline: decode is **memory-bandwidth bound**. Streaming a giant KV cache from HBM for every single generated token caps both latency and batch size!\n\n**The MHA → GQA → MQA spectrum.** Partition `n_q` query heads into `n_kv` groups of size **`g = n_q / n_kv`** (so `n_kv` divides `n_q`), where all `g` queries in a group attend to the *same* `K` and `V` head:\n\n- **MHA (`n_kv = n_q`, `g = 1`):** maximum KV capacity, largest KV cache (`W_Q, W_K, W_V, W_O` are `4·d²` params).\n- **MQA (`n_kv = 1`, `g = n_q`):** `n_q×` smaller KV cache, fastest decode, slight quality drop and training instability on some tasks.\n- **GQA (`1 < n_kv < n_q`):** `g×` smaller KV cache, nearly identical quality to MHA! Attention projection params drop from `4·d²` to `(2 + 2/g)·d²` (when `n_q·d_h = d`) — teams usually reinvest those saved params into a slightly wider SwiGLU `d_ff`.\n\n**Worked example (LLaMA-3 8B):** `L = 32`, `n_q = 32`, `n_kv = 8` (`g = 4`), `d_h = 128`, `bf16`:\n- Per token: `32 × 2 × 8 × 128 × 2 = 131,072 bytes = 128 KiB` (vs `512 KiB` for MHA — **4× smaller**).\n- For a `128k`-token sequence (`131,072` tokens): `16 GiB` (`17.18 GB`) instead of `64 GiB` (`68.72 GB`). Add about `16 GB` of bf16 weights for an 8B model: an 80 GB GPU then holds three GQA sequences (`3 × 17.18 + 16 = 67.5 GB`), four need `84.72 GB` and do not fit, and a single MHA sequence (`68.72 + 16 = 84.72 GB`) does not fit at all.\n\n**Zero-copy GQA in JAX (prefer broadcasting over `jnp.repeat`):**\n\n```python\ndef gqa_attention(q, k, v, causal=True, scale=None):\n    # q: (B, n_q, T_q, d_h),  k, v: (B, n_kv, T_k, d_h)\n    B, n_q, T_q, d_h = q.shape\n    n_kv, T_k = k.shape[1], k.shape[2]\n    g = n_q // n_kv\n    scale = d_h ** -0.5 if scale is None else scale    # Lecture 8's μP passes its own scale\n    # Reshape Q into groups; broadcast K, V without materializing g copies!\n    q_g = q.reshape(B, n_kv, g, T_q, d_h)\n    scores = jnp.einsum(\"bngtd,bnsd->bngts\", q_g, k).astype(jnp.float32) * scale\n    if causal:                                         # assumes T_q == T_k\n        mask = jnp.tril(jnp.ones((T_q, T_k), dtype=bool))\n        scores = jnp.where(mask, scores, jnp.finfo(scores.dtype).min)\n    probs = jax.nn.softmax(scores, axis=-1).astype(q.dtype)\n    out = jnp.einsum(\"bngts,bnsd->bngtd\", probs, v)\n    return out.reshape(B, n_q, T_q, d_h)\n```",
+        "resource_ids": [
+          "R.arxiv.2305.13245",
+          "R.web.jax-ml-github-io-scaling-book-transformers"
+        ]
+      },
+      "tutor_context": "Reading explaining MHA/GQA/MQA spectrum, KV-cache bytes formula (LLaMA-3 8B 128 KiB/token = 4x smaller than MHA; with 16 GB of weights an 80 GB GPU holds three 128k-token GQA sequences, four need 84.72 GB), attention param reduction (2+2/g)d^2, and the zero-copy einsum reference for gqa_attention with causal and scale arguments.",
+      "prediction": {
+        "prompt_md": "Before reading GQA: a model has n_q = 64 query heads and switches from MHA (n_kv = 64) to GQA with n_kv = 8 key-value heads. By what factor does the KV cache shrink, and does the total number of attention query-key FLOPs (Q·Kᵀ) also drop by 8×?",
+        "hint_md": "Each of the 8 KV heads is broadcast/shared across 8 query heads when forming the 64 attention matrices.",
+        "expected_key_idea_md": "KV-cache bytes (and decode KV bandwidth reads) drop by 64 / 8 = 8×, and W_K/W_V weights shrink 8×. However, Q·Kᵀ FLOPs stay unchanged because all 64 query heads still compute dot products against their shared K head!"
+      }
+    },
+    {
+      "segment_id": "L07.S19",
+      "order": 19,
+      "start_min": 87,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: Grouped-query attention and KV-cache compression",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O4"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa",
+        "tfm.self_attention"
+      ],
+      "content": {
+        "media_id": "L07.M1",
+        "notes_md": "Watch this narrated animation (43s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L07: Grouped-query attention and KV-cache compression.",
+      "proposition_ids": [
+        "P-tfm-gqa-kv"
+      ]
+    },
+    {
+      "segment_id": "L07.S20",
+      "order": 20,
+      "start_min": 89,
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Paper: GQA — interpolating MHA and MQA (Ainslie et al.)",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O4"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§2–§3):** Ainslie et al. show two results: (1) GQA recovers nearly all of MHA's quality at a fraction of its KV-cache footprint (decoding latency close to MQA, e.g. 8 KV groups on large models), and (2) an existing MHA checkpoint can be **uptrained** into GQA by mean-pooling the `W_K` and `W_V` projection weights within each group and continuing training for only ~5% of original compute. New models trained from scratch simply initialize GQA directly with `n_kv` heads.",
+        "attribution": "Ainslie et al., GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints, arXiv:2305.13245, §2–§3. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2305.13245",
+        "section": "§2 Method & §3 Experiments"
+      },
+      "tutor_context": "Paraphrased excerpt of Ainslie et al. (2023) on GQA quality/speed and mean-pooling uptraining.",
+      "proposition_ids": [
+        "P-tfm-gqa-kv"
+      ]
+    },
+    {
+      "segment_id": "L07.S21",
+      "order": 21,
+      "start_min": 91,
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Paper: Multi-query attention — why KV bandwidth limits decode (Shazeer)",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O4"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa",
+        "tfm.self_attention"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§3):** during incremental decoding of batch `b` at sequence length `n`, standard MHA's memory-access-to-FLOP ratio is dominated by reading the `b × n × d` key and value tensors once per generated token, not by the `W_Q, W_K, W_V, W_O` weights. Sharing a single `K` and `V` head across all `h` query heads reduces that ratio by roughly `h×`, producing large real-world decoding speedups with only modest perplexity degradation. (In Lecture 23, DeepSeek's MLA compresses the KV cache even further via a shared low-rank latent vector.)",
+        "attribution": "Noam Shazeer, Fast Transformer Decoding: One Write-Head is All You Need, arXiv:1911.02150, §3. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.1911.02150",
+        "section": "§3 Multi-Query Attention"
+      },
+      "tutor_context": "Paraphrased excerpt of Shazeer (2019) on MQA's memory-to-FLOP ratio during incremental decoding, previewing MLA in L23."
+    },
+    {
+      "segment_id": "L07.S22",
+      "order": 22,
+      "start_min": 93,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Architecture comparison and designing a clean ablation",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O1",
+        "L07.O2",
+        "L07.O3",
+        "L07.O4"
+      ],
+      "concept_ids": [
+        "tfm.rope",
+        "tfm.swiglu_gqa",
+        "tfm.normalization"
+      ],
+      "content": {
+        "body_md": "**Reading real open-weight configs side by side:**\n\n| Model family | Norm | Pos enc (base) | MLP | Attention (`n_q : n_kv`) | Extra stability / speed |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| GPT-2 (2019) | Pre-LN | Learned abs | GELU (`4d`) | MHA (`1:1`) | Residual `1/√(2L)` init |\n| LLaMA 2 7B | Pre-RMSNorm | RoPE (`10k`) | SwiGLU (`11008`) | MHA (`32:32`) | Bias-free; 70B uses GQA (`64:8`) |\n| LLaMA 3 8B | Pre-RMSNorm | RoPE (`500k`) | SwiGLU (`14336`) | GQA (`32:8`) | Bias-free; saved GQA params → MLP |\n| Gemma 2 9B | Pre + Post RMSNorm | RoPE (`10k`) | GeGLU (`14336`) | GQA (`16:8`) | Logit softcapping + sliding-window alt layers |\n| DeepSeek-V3 | Pre-RMSNorm | Decoupled RoPE | SwiGLU (MoE) | MLA (low-rank KV) | FP8 + auxiliary-loss-free load balance (L23) |\n\n**How to run an honest architecture ablation.** A sloppy ablation swaps GELU for SwiGLU at the *same* `d_ff = 4d` — secretly adding **50% more MLP parameters and FLOPs** (`12d²` vs `8d²`)! Every entry in an ablation table must obey three rules:\n\n1. **One change at a time** (or crisp cumulative ladder: baseline → +RMSNorm → +RoPE → +SwiGLU → +GQA).\n2. **Equal parameter count and equal tokens/FLOPs** (adjust `d_ff` to `(8/3)·d` for SwiGLU, and compensate GQA's saved `(2 − 2/g)·d²` params into `d_ff` when comparing quality).\n3. **Same seed, same data order, same optimizer/schedule** (and verify LR sensitivity if a swap changes gradient scale, using L05's `update_weight_ratios`!).\n\nIn `nanolm/model.py` v2, put every knob behind one frozen `ModelConfig` dataclass. This is the one config and the one parameter schema that every later lecture reads:\n\n```python\nfrom dataclasses import dataclass\n\n@dataclass(frozen=True)\nclass ModelConfig:\n    vocab_size: int = 8192\n    d_model: int = 384\n    n_layers: int = 6\n    n_q_heads: int = 8\n    n_kv_heads: int = 2          # 8 = MHA, 2 = GQA (g=4), 1 = MQA\n    d_ff: int = 1024             # (8/3) * d_model exactly: 3*d*d_ff == 8*d*d\n    max_seq_len: int = 512\n    norm: str = \"rmsnorm\"        # \"layernorm\" | \"rmsnorm\"\n    qk_norm: bool = True\n    pos_enc: str = \"rope\"        # \"learned\" | \"rope\"\n    rope_base: float = 10000.0\n    mlp: str = \"swiglu\"          # \"gelu\" | \"swiglu\"\n    use_bias: bool = False\n    tie_weights: bool = True     # readout is h @ wte.T, no lm_head leaf\n    eps: float = 1e-6\n\n    @property\n    def head_dim(self) -> int:\n        return self.d_model // self.n_q_heads\n```\n\n**The defaults obey rule 2.** `3 · 384 · 1024 = 8 · 384² = 1,179,648`, so the SwiGLU MLP has exactly the parameter count of a `4d` GELU MLP at `d_model = 384`. The GQA default (`n_kv_heads = 2`, `g = 4`) removes `1.5 · 384² = 221,184` attention parameters per block; on the +GQA rung of the ladder either reinvest them with `d_ff = 1216` (`3 · 384 · 192 = 221,184`) or report the smaller count.\n\n**The v2 parameter pytree.** Every weight is `(d_in, d_out)` and is applied as `x @ W`; `d_model` must be divisible by `n_q_heads`:\n\n| Key | Shape | Present when |\n| :--- | :--- | :--- |\n| `wte` | `(vocab_size, d_model)` | always |\n| `wpe` | `(max_seq_len, d_model)` | `pos_enc == \"learned\"` |\n| `blocks[\"norm1_g\"]`, `blocks[\"norm2_g\"]` | `(n_layers, d_model)` | always |\n| `blocks[\"wq\"]` | `(n_layers, d_model, n_q_heads · head_dim)` | always |\n| `blocks[\"wk\"]`, `blocks[\"wv\"]` | `(n_layers, d_model, n_kv_heads · head_dim)` | always |\n| `blocks[\"wo\"]` | `(n_layers, d_model, d_model)` | always |\n| `blocks[\"q_norm_g\"]`, `blocks[\"k_norm_g\"]` | `(n_layers, head_dim)` | `qk_norm` |\n| `blocks[\"w_gate\"]`, `blocks[\"w_up\"]` | `(n_layers, d_model, d_ff)` | always |\n| `blocks[\"w_down\"]` | `(n_layers, d_ff, d_model)` | always |\n| `norm_f_g` | `(d_model,)` | always |\n| `lm_head` | `(d_model, vocab_size)` | `not tie_weights` |\n\nEvery leaf under `blocks` carries a leading `n_layers` axis, built with `jax.vmap` over per-layer keys exactly as in Lecture 2, so `lax.scan` hands the block body one un-stacked slice. `forward(params, ids, cfg)` returns logits of shape `(B, T, vocab_size)`. The projection matrices are `MATRIX_KEYS = {\"wq\", \"wk\", \"wv\", \"wo\", \"w_up\", \"w_down\", \"w_gate\"}`: the key set that Lecture 6 routes to Muon and to weight decay, now including `w_gate`. The legacy flag values (`norm=\"layernorm\"`, `pos_enc=\"learned\"`, `mlp=\"gelu\"`, `use_bias=True`) exist only to rebuild the Lecture 2 block as the baseline rung of the ablation ladder.\n\n**2027 Research-Engineer Callout — Multi-Seed Ablations & Confidence Intervals:** A single-seed loss difference of `0.01` nats on a tiny proxy model is often pure initialization and batch-order noise. In real architecture ablations, always match parameter count and total FLOPs, run at least **3 independent seeds** via `jax.random.fold_in(base_key, seed)`, and report mean ± 95% confidence interval (or paired difference across matched data orders) on a strictly held-out validation split before declaring a block swap a win.",
+        "resource_ids": [
+          "R.web.magazine-sebastianraschka-com-p-the-big-llm-architecture-comparison",
+          "R.web.oreilly-com-library-view-hands-on-large-language-9781098150952"
+        ]
+      },
+      "tutor_context": "Comparison table across GPT-2, LLaMA 2/3, Gemma 2, DeepSeek-V3; the three rules of honest iso-parameter ablation; and the nanolm v2 schema: frozen ModelConfig (d_model=384, d_ff=1024 for exact MLP parity, n_q_heads/n_kv_heads, tie_weights, eps, head_dim property), the parameter-key table (wte, optional wpe, stacked blocks leaves norm1_g/norm2_g/wq/wk/wv/wo/q_norm_g/k_norm_g/w_gate/w_up/w_down, norm_f_g, optional lm_head) and MATRIX_KEYS."
+    },
+    {
+      "segment_id": "L07.S23",
+      "order": 23,
+      "start_min": 99,
+      "duration_min": 15,
+      "kind": "exercise",
+      "title": "Exercise 4: GQA, KV-cache math and `nanolm/model.py` v2",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O4",
+        "L07.O1",
+        "L07.O2",
+        "L07.O3"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa",
+        "tfm.rope",
+        "tfm.self_attention"
+      ],
+      "content": {
+        "exercise_id": "L07.EX4"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_07/exercises.py (target nanolm/model.py; run with LAB_STARTER=1), using the v2 ModelConfig and parameter keys. In class: gqa_attention (zero-copy broadcast, causal and scale arguments) and kv_cache_bytes. Homework: modern_block_params and modern_block_forward; stretch: iso_param_d_ff_for_gqa and run_ablation_ladder. Checks: parity with a repeated-KV MHA reference, 131072 bytes per token, 1549152 parameters for the default block, strict causality."
+    },
+    {
+      "segment_id": "L07.S24",
+      "order": 24,
+      "start_min": 114,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Exit check: GQA, KV cache and zero-copy broadcasting",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O4"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa",
+        "tfm.self_attention"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L07.Q08",
+          "L07.Q09",
+          "L07.Q10"
+        ]
+      },
+      "tutor_context": "Exit quiz on GQA group size & shrink factor, LLaMA-3 8B 128 KiB/token KV cache calculation, and zero-copy broadcast vs jnp.repeat (stretch)."
+    },
+    {
+      "segment_id": "L07.S25",
+      "order": 25,
+      "start_min": 117,
+      "duration_min": 3,
+      "kind": "recap",
+      "title": "Recap and the bridge to Lecture 8",
+      "tier": 3,
+      "objective_ids": [
+        "L07.O1",
+        "L07.O2",
+        "L07.O3",
+        "L07.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**What you can now do.**\n\n- Implement `fp32`-safe pre-norm **RMSNorm** (plus optional **QK-Norm**) and explain why keeping re-scaling invariance while dropping mean subtraction preserves quality and cuts memory-bound overhead.\n- Implement **RoPE** (both half-split and interleaved) and prove from `R_mᵀ R_n = R_{n−m}` that rotated `Q·Kᵀ` encodes strictly relative position while preserving vector norms.\n- Implement **SwiGLU** (separate and fused) and pick `d_ff = round_up((8/3)·d, multiple)` for approximate parameter (`≈ 8·d²`) and forward matmul FLOP (`≈ 16·d²` per token; exact before tile rounding) parity with a `4d` MLP.\n- Implement **GQA** via zero-copy grouped `einsum`, compute exact KV-cache bytes per token (`L · 2 · n_kv · d_h · b`), and run controlled one-factor-at-a-time ablations.\n\n**Before Lecture 8.** Finish the after-class cumulative ablation table (GPT-2 baseline → +RMSNorm → +RoPE → +SwiGLU → +GQA) and record validation loss, param count and tokens/sec.\n\n**Next: Lecture 8** closes Phase 2 by turning your modern `nanolm/model.py` v2 into a predictable scaling experiment: you will fit Chinchilla-style power laws `L(N, D)` over IsoFLOP sweeps, plan compute- and inference-optimal budgets, and apply **μP** so hyperparameters tuned at width `128` transfer zero-shot to much larger models."
+      },
+      "tutor_context": "Recap of L07 and handoff to L08 (scaling laws and muP)."
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L07.M1",
+      "kind": "manim",
+      "title": "Grouped-query attention and KV-cache compression",
+      "file": "lecture_07/l07_gqa_kv_cache.mp4",
+      "duration_s": 43,
+      "alt": "Narrated Manim animation: Grouped-query attention and KV-cache compression.",
+      "bytes": 1012260,
+      "transcript_md": "In Act 1, we compare Lecture 2’s classic GPT block against Lecture 7’s modern LLaMA-style block across four swaps: LayerNorm to RMSNorm + QK-Norm, learned wpe to 2D RoPE rotations, 4D GELU MLP to parameter-matched (8/3)D SwiGLU, and MHA to Grouped-Query Attention. In Act 2, wiring diagrams contrast MHA (n_kv = 8, 1.0x KV cache), GQA (n_kv = 2, 0.25x KV cache, 4x smaller via zero-copy broadcast across 8 query heads), and MQA (n_kv = 1, 0.125x KV cache). In Act 3, evaluating KV bytes per token = 2 * L * n_kv * d_h * b (b = 2 in bf16) for a 7B-class model (L = 32, n_q = 32, d_h = 128, T = 8,192) shows MHA at 512 KiB/tok (4.0 GiB), GQA-8 at 128 KiB/tok (1.0 GiB, 4x smaller), and MQA at 16 KiB/tok (0.125 GiB)—directly accelerating memory-bandwidth-bound decode."
+    },
+    {
+      "media_id": "L07.M2",
+      "kind": "diagram",
+      "title": "Modern Transformer block: RMSNorm, RoPE, SwiGLU and GQA",
+      "file": "lecture_07/l07_modern_transformer_gqa_swiglu.png",
+      "alt": "Technical architecture diagram: Modern Transformer block: RMSNorm, RoPE, SwiGLU and GQA.",
+      "bytes": 1027212
+    },
+    {
+      "media_id": "L07.V1",
+      "kind": "youtube",
+      "title": "LLaMA explained: KV-Cache, Rotary Positional Embedding, RMS Norm, Grouped Query Attention, SwiGLU",
+      "youtube_id": "Mn_9W1nCFLo",
+      "url": "https://www.youtube.com/watch?v=Mn_9W1nCFLo",
+      "resource_id": "R.yt.Mn_9W1nCFLo",
+      "start_s": 140,
+      "end_s": 419,
+      "speaker": "Umar Jamil",
+      "window_verified": true,
+      "chapters": [
+        {
+          "t_s": 0,
+          "title": "Introduction"
+        },
+        {
+          "t_s": 140,
+          "title": "Transformer vs LLaMA"
+        },
+        {
+          "t_s": 532,
+          "title": "Normalization & RMSNorm"
+        },
+        {
+          "t_s": 1471,
+          "title": "Rotary Positional Embeddings"
+        },
+        {
+          "t_s": 3240,
+          "title": "Grouped Multi-Query Attention"
+        },
+        {
+          "t_s": 3847,
+          "title": "SwiGLU Activation function"
+        }
+      ],
+      "alt": "Umar Jamil: conceptual walkthrough of the LLaMA architecture — RMSNorm, RoPE, SwiGLU, GQA, and KV-cache.",
+      "channel": "Umar Jamil"
+    },
+    {
+      "media_id": "L07.V2",
+      "kind": "youtube",
+      "title": "Linear transformations and matrices | Chapter 3, Essence of linear algebra",
+      "youtube_id": "kYB8IZa5AuE",
+      "url": "https://www.youtube.com/watch?v=kYB8IZa5AuE",
+      "resource_id": "R.yt.kYB8IZa5AuE",
+      "start_s": 0,
+      "end_s": 240,
+      "duration_s": 660,
+      "speaker": "Grant Sanderson (3Blue1Brown)",
+      "window_verified": false,
+      "chapters": [],
+      "alt": "3Blue1Brown: 2D linear transformations and rotations, geometric foundation for RoPE.",
+      "channel": "3Blue1Brown"
+    },
+    {
+      "media_id": "L07.V3",
+      "kind": "youtube",
+      "title": "Coding LLaMA 2 from scratch in PyTorch - KV Cache, Grouped Query Attention, Rotary PE, RMSNorm",
+      "youtube_id": "oM4VmoabDAI",
+      "url": "https://www.youtube.com/watch?v=oM4VmoabDAI",
+      "resource_id": "R.yt.oM4VmoabDAI",
+      "start_s": 5352,
+      "end_s": 5654,
+      "speaker": "Umar Jamil",
+      "window_verified": true,
+      "chapters": [
+        {
+          "t_s": 4610,
+          "title": "Self Attention with KV Cache"
+        },
+        {
+          "t_s": 5352,
+          "title": "Grouped Query Attention"
+        },
+        {
+          "t_s": 5654,
+          "title": "Coding the Self Attention"
+        }
+      ],
+      "alt": "Umar Jamil: coding LLaMA 2 from scratch covering RMSNorm, RoPE, SwiGLU, GQA, and KV-cache.",
+      "channel": "Umar Jamil"
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.arxiv.1910.07467",
+      "kind": "paper",
+      "title": "Root Mean Square Layer Normalization (RMSNorm)",
+      "url": "https://arxiv.org/abs/1910.07467",
+      "verified": true,
+      "authors": "Zhang & Sennrich",
+      "year": 2019,
+      "note": "§4 introduces RMSNorm and analyzes re-scaling invariance; §§6–7 benchmark its 7%–64% running-time speedup and accuracy against LayerNorm.",
+      "snippet_md": "Paraphrase: dropping mean centering keeps re-scaling invariance, matching LayerNorm accuracy while cutting normalization overhead."
+    },
+    {
+      "resource_id": "R.arxiv.2104.09864",
+      "kind": "paper",
+      "title": "RoFormer: Enhanced Transformer with Rotary Position Embedding (RoPE)",
+      "url": "https://arxiv.org/abs/2104.09864",
+      "verified": true,
+      "authors": "Su et al.",
+      "year": 2021,
+      "note": "§3.2 derives RoPE from 2D rotation matrices and proves relative-position dependence.",
+      "snippet_md": "Paraphrase: rotating query and key pairs by m*theta and n*theta makes their inner product depend solely on relative offset m - n."
+    },
+    {
+      "resource_id": "R.arxiv.2002.05202",
+      "kind": "paper",
+      "title": "GLU Variants Improve Transformer (SwiGLU)",
+      "url": "https://arxiv.org/abs/2002.05202",
+      "verified": true,
+      "authors": "Noam Shazeer",
+      "year": 2020,
+      "note": "Iso-parameter comparison of ReLU, GELU, GEGLU and SwiGLU with 2/3 width scaling.",
+      "snippet_md": "Paraphrase: scaling hidden width by 2/3 (to 8/3 * d_model) keeps parameter and FLOP parity, where SwiGLU and GEGLU outperform GELU."
+    },
+    {
+      "resource_id": "R.arxiv.2305.13245",
+      "kind": "paper",
+      "title": "GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints",
+      "url": "https://arxiv.org/abs/2305.13245",
+      "verified": true,
+      "authors": "Ainslie et al.",
+      "year": 2023,
+      "note": "Introduces GQA and mean-pooling uptraining from MHA checkpoints.",
+      "snippet_md": "Paraphrase: sharing KV heads across small query groups yields MHA-level quality with near-MQA decoding speed."
+    },
+    {
+      "resource_id": "R.arxiv.1911.02150",
+      "kind": "paper",
+      "title": "Fast Transformer Decoding: One Write-Head is All You Need (MQA)",
+      "url": "https://arxiv.org/abs/1911.02150",
+      "verified": true,
+      "authors": "Noam Shazeer",
+      "year": 2019,
+      "note": "§2 derives the memory-access-to-FLOP ratio bottleneck of MHA during incremental decoding.",
+      "snippet_md": "Paraphrase: sharing one key and one value head across all query heads slashes KV-cache bandwidth during decode by roughly the head count."
+    },
+    {
+      "resource_id": "R.yt.Mn_9W1nCFLo",
+      "kind": "video",
+      "title": "LLaMA explained: KV-Cache, Rotary Positional Embedding, RMS Norm, Grouped Query Attention, SwiGLU",
+      "url": "https://www.youtube.com/watch?v=Mn_9W1nCFLo",
+      "verified": true,
+      "authors": "Umar Jamil",
+      "year": 2023,
+      "youtube_id": "Mn_9W1nCFLo",
+      "channel": "Umar Jamil"
+    },
+    {
+      "resource_id": "R.yt.oM4VmoabDAI",
+      "kind": "video",
+      "title": "Coding LLaMA 2 from scratch in PyTorch - KV Cache, Grouped Query Attention, Rotary PE, RMSNorm",
+      "url": "https://www.youtube.com/watch?v=oM4VmoabDAI",
+      "verified": true,
+      "authors": "Umar Jamil",
+      "year": 2023,
+      "youtube_id": "oM4VmoabDAI",
+      "channel": "Umar Jamil"
+    },
+    {
+      "resource_id": "R.yt.kYB8IZa5AuE",
+      "kind": "video",
+      "title": "Linear transformations and matrices | Chapter 3, Essence of linear algebra",
+      "url": "https://www.youtube.com/watch?v=kYB8IZa5AuE",
+      "verified": true,
+      "authors": "Grant Sanderson (3Blue1Brown)",
+      "year": 2016,
+      "youtube_id": "kYB8IZa5AuE",
+      "approx_minutes": 11,
+      "note": "Visual review of 2D rotations as orthogonal matrices.",
+      "channel": "3Blue1Brown"
+    },
+    {
+      "resource_id": "R.web.magazine-sebastianraschka-com-p-the-big-llm-architecture-comparison",
+      "kind": "doc",
+      "title": "Ahead of AI: The Big LLM Architecture Comparison",
+      "url": "https://magazine.sebastianraschka.com/p/the-big-llm-architecture-comparison",
+      "verified": true,
+      "authors": "Sebastian Raschka",
+      "note": "Side-by-side comparison of LLaMA 3, Gemma 2, Qwen, Mistral and DeepSeek blocks."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-transformers",
+      "kind": "book",
+      "title": "Transformers (How to Scale Your Model)",
+      "url": "https://jax-ml.github.io/scaling-book/transformers/",
+      "verified": true,
+      "note": "Exact parameter, FLOP and KV-cache formulas for modern GQA/SwiGLU blocks."
+    },
+    {
+      "resource_id": "R.web.flax-readthedocs-io-en-latest-nnx-index-html",
+      "kind": "doc",
+      "title": "Flax NNX Official Guide",
+      "url": "https://flax.readthedocs.io/en/latest/nnx/index.html",
+      "verified": true,
+      "note": "Reference for `nnx.RMSNorm` and modular Flax NNX blocks."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-hands-on-large-language-9781098150952",
+      "kind": "book",
+      "title": "Hands-On Large Language Models",
+      "url": "https://www.oreilly.com/library/view/hands-on-large-language/9781098150952/",
+      "verified": true,
+      "authors": "Jay Alammar, Maarten Grootendorst",
+      "note": "Ch 3: Looking Inside Transformer LLMs — illustrated diagrams of RoPE, GQA, and RMSNorm."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-build-a-large-9781633437166",
+      "kind": "book",
+      "title": "Build a Large Language Model (From Scratch) — O'Reilly Online Learning",
+      "url": "https://www.oreilly.com/library/view/build-a-large/9781633437166/",
+      "verified": true,
+      "authors": "Sebastian Raschka",
+      "note": "Ch 4: GPT-2 baseline block compared against the repository's LLaMA 3 conversion."
+    },
+    {
+      "resource_id": "R.arxiv.2405.04434",
+      "kind": "paper",
+      "title": "DeepSeek-V2: A Strong, Economical, and Efficient Mixture-of-Experts Language Model (MLA)",
+      "url": "https://arxiv.org/abs/2405.04434",
+      "verified": true,
+      "authors": "DeepSeek-AI",
+      "year": 2024,
+      "note": "Preview for L23: Multi-Head Latent Attention extends KV-cache compression beyond GQA with decoupled RoPE."
+    },
+    {
+      "resource_id": "R.web.cs336-playlist",
+      "kind": "doc",
+      "title": "Stanford CS336 Spring 2025 Official YouTube Playlist (Stanford Online)",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_",
+      "verified": true,
+      "note": "Optional companion: the official Stanford CS336 lecture series, including its architectures and hyperparameters lecture. Opens on YouTube; it is not playable in the in-app player."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L07.EX1",
+      "title": "fp32-safe RMSNorm and QK-Norm",
+      "objective_ids": [
+        "L07.O1"
+      ],
+      "concept_ids": [
+        "tfm.normalization",
+        "tfm.transformer_block"
+      ],
+      "est_min": 10,
+      "homework_min": 10,
+      "difficulty": "warm-up",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/model.py",
+      "suggested_test_class": "RmsNormTest",
+      "test_class": "RmsNormTest",
+      "functions": [
+        "rms_norm",
+        "apply_qk_norm",
+        "pre_norm_residual"
+      ],
+      "stretch_functions": [
+        "sandwich_norm_residual"
+      ],
+      "brief_md": "Implement the normalization primitives of `nanolm/model.py` v2.\n\n**In class:** `rms_norm` and `pre_norm_residual`. **Homework:** `apply_qk_norm`, then the after-class `sandwich_norm_residual`.\n\n- `rms_norm(x, gamma, eps=1e-6)`: upcast `x` to `float32`, compute `inv_rms = jax.lax.rsqrt(mean(x**2, axis=-1, keepdims=True) + eps)`, multiply by `x32`, cast back to `x.dtype`, then multiply by `gamma` (a block's `norm1_g` / `norm2_g`, or the final `norm_f_g`).\n- `apply_qk_norm(q, k, q_norm_g, k_norm_g, eps=1e-6)`: apply `rms_norm` across the last axis (`d_h`) of `q` `(B, n_q, L, d_h)` with gain `q_norm_g` and of `k` `(B, n_kv, S, d_h)` with gain `k_norm_g` (both `(head_dim,)`, shared across heads); return `(q, k)`.\n- `pre_norm_residual(x, gamma, sublayer_fn, eps=1e-6)`: return `x + sublayer_fn(rms_norm(x, gamma, eps))`.\n- After class: `sandwich_norm_residual` adding Gemma-2's post-sublayer RMSNorm inside the residual branch (not on the skip path).",
+      "hints_md": "- Check positive-scaling invariance: `rms_norm(7.5 * x, gamma, eps=1e-12)` must equal `rms_norm(x, gamma, eps=1e-12)`.\n- Check `rms_norm(jnp.zeros((2, 4)), jnp.ones(4))`: the output must be all zeros and `jax.grad` must be finite (no `NaN`).\n- Verify `rms_norm` preserves `jnp.bfloat16` output dtype when `x` and `gamma` are both `bfloat16`.",
+      "done_when_md": "`RmsNormTest` passes against your code (`LAB_STARTER=1`): Checks verified by the bundled test suite:\n\n- `rms_norm(jnp.array([3.0, 4.0]), jnp.ones(2), eps=0.0)` returns `[0.8485, 1.1314]` (that is `x / √12.5`).\n- `rms_norm(7.5 * x, g, eps=1e-12)` equals `rms_norm(x, g, eps=1e-12)` to `1e-5` for a random `x`.\n- `rms_norm(jnp.zeros((2, 4)), jnp.ones(4))` is all zeros, and `jax.grad` of its summed output is finite: every entry is about `1/√eps = 1000`.\n- With `x` and `gamma` both `bfloat16`, the output dtype is `bfloat16`.\n- Homework: `apply_qk_norm` returns `q` and `k` with unchanged shapes whose last-axis RMS is `1` (to `1e-3`) when both gains are ones.",
+      "starter_file": "labs/lecture_07/exercises.py",
+      "test_file": "labs/lecture_07/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::RmsNormTest",
+      "test_command_cwd": "labs/lecture_07"
+    },
+    {
+      "exercise_id": "L07.EX2",
+      "title": "RoPE frequencies, rotation and relative-offset invariance",
+      "objective_ids": [
+        "L07.O2"
+      ],
+      "concept_ids": [
+        "tfm.rope",
+        "tfm.self_attention"
+      ],
+      "est_min": 14,
+      "homework_min": 15,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/model.py",
+      "suggested_test_class": "RopeTest",
+      "test_class": "RopeTest",
+      "functions": [
+        "rope_cos_sin",
+        "apply_rope_half_split",
+        "apply_rope_interleaved"
+      ],
+      "stretch_functions": [
+        "rope_long_range_decay_probe"
+      ],
+      "brief_md": "Implement rotary position embeddings in both standard pairing conventions.\n\n**In class:** `rope_cos_sin` and `apply_rope_half_split`. **Homework:** `apply_rope_interleaved`, then the after-class `rope_long_range_decay_probe`.\n\n- `rope_cos_sin(positions, head_dim, base=10000.0)`: given integer/float `positions` of shape `(T,)` (or `(B, T)`), compute `inv_freq = base ** (-arange(0, head_dim, 2) / head_dim)` in `float32` and return `(cos, sin)` each of shape `(*positions.shape, head_dim // 2)`. Raise `ValueError` if `head_dim` is odd.\n- `apply_rope_half_split(x, cos, sin)`: rotate pairs `(x[..., i], x[..., i + d_h//2])` in `float32` and cast back to `x.dtype`.\n- `apply_rope_interleaved(x, cos, sin)`: rotate adjacent pairs `(x[..., 2i], x[..., 2i + 1])` in `float32` and cast back to `x.dtype`.\n- After class: `rope_long_range_decay_probe` measuring `dot(R_m q, R_n k)` vs `|m − n|` for `base = 10_000` vs `500_000`.",
+      "hints_md": "- Handle both `(T, d_h/2)` and `(B, T, d_h/2)` `cos`/`sin` cleanly by broadcasting over the head axis (`cos[..., None, :, :]` or reshaping with `x` of shape `(B, H, T, d_h)`).\n- Verification identity: writing `rot(x, p)` for either `apply_rope_*` function at position `p`, `dot(rot(q, m + s), rot(k, n + s)) == dot(rot(q, m), rot(k, n))` to `1e-5` for any shift `s`.\n- Norm identity: `||rot(x, m)||_2 == ||x||_2` to `1e-5` for every position `m` and every vector `x`.",
+      "done_when_md": "`RopeTest` passes against your code (`LAB_STARTER=1`): Checks verified by the bundled test suite:\n\n- `rope_cos_sin(jnp.arange(4), 8)` returns two `float32` arrays of shape `(4, 4)`; row 0 is `cos = 1`, `sin = 0`, and row 1 holds the `cos` / `sin` of the angles `[1, 0.1, 0.01, 0.001]`. An odd `head_dim` raises `ValueError`.\n- Norm preservation: `apply_rope_half_split` leaves `‖x‖₂` unchanged to `1e-5` at every position.\n- Relative-offset invariance: rotating `q` at position `m + s` and `k` at position `n + s` gives the same dot product as positions `m` and `n` to `1e-4` (try `m, n, s = 3, 7, 100`).\n- Homework: with `perm = [0, 2, 4, …, 1, 3, 5, …]`, `apply_rope_interleaved(x, cos, sin)[..., perm]` equals `apply_rope_half_split(x[..., perm], cos, sin)` to `1e-6`.",
+      "starter_file": "labs/lecture_07/exercises.py",
+      "test_file": "labs/lecture_07/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::RopeTest",
+      "test_command_cwd": "labs/lecture_07"
+    },
+    {
+      "exercise_id": "L07.EX3",
+      "title": "SwiGLU MLP and parameter-parity sizing",
+      "objective_ids": [
+        "L07.O3"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa",
+        "tfm.transformer_block"
+      ],
+      "est_min": 12,
+      "homework_min": 10,
+      "difficulty": "warm-up",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/model.py",
+      "suggested_test_class": "SwiGluTest",
+      "test_class": "SwiGluTest",
+      "functions": [
+        "swiglu_hidden_dim",
+        "swiglu_mlp",
+        "swiglu_mlp_fused"
+      ],
+      "stretch_functions": [
+        "mlp_param_and_flop_report"
+      ],
+      "brief_md": "Build the gated feed-forward block and its fused-GEMM optimization.\n\n**In class:** `swiglu_hidden_dim` and `swiglu_mlp`. **Homework:** `swiglu_mlp_fused`, then the after-class `mlp_param_and_flop_report`.\n\n- `swiglu_hidden_dim(d_model, multiple_of=256)`: compute `ceil(((8 * d_model) / 3) / multiple_of) * multiple_of` using exact integer arithmetic: `raw = (8 * d_model + 2) // 3`, then round up to `multiple_of` (check: `768 -> 2048`, `4096 -> 11008`).\n- `swiglu_mlp(x, w_gate, w_up, w_down)`: return `(jax.nn.silu(x @ w_gate) * (x @ w_up)) @ w_down`.\n- `swiglu_mlp_fused(x, w_gate_up, w_down)`: where `w_gate_up = jnp.concatenate([w_gate, w_up], axis=-1)` has shape `(d_model, 2 * d_ff)`, do a single matmul `x @ w_gate_up`, split along `-1`, apply `silu(gate) * up`, and project by `w_down`. Must match `swiglu_mlp` to `1e-5`.\n- After class: `mlp_param_and_flop_report` comparing parameter count and GEMM FLOPs with a `4·d_model` GELU MLP (they match exactly when `d_model` is divisible by `3 * multiple_of`).",
+      "hints_md": "- Double-check `swiglu_hidden_dim(4096, 256)`: `8 * 4096 = 32768`, `32768 / 3 = 10922.67`, next multiple of 256 is `43 * 256 = 11008`.\n- Remember to scale `w_down`'s initialization std by `1 / sqrt(2 * n_layers)` (Lecture 5) when assembling the full block.\n- Compare `jax.grad` of `swiglu_mlp_fused` against `swiglu_mlp`.",
+      "done_when_md": "`SwiGluTest` passes against your code (`LAB_STARTER=1`): Checks verified by the bundled test suite:\n\n- `swiglu_hidden_dim(768) == 2048`, `swiglu_hidden_dim(4096) == 11008` and `swiglu_hidden_dim(384, 128) == 1024` (the `ModelConfig` default).\n- `swiglu_mlp` maps `(B, T, 768)` to `(B, T, 768)` with `d_ff = 2048`; its three matrices hold `3 · 768 · 2048 = 4,718,592 = 8 · 768²` parameters.\n- Homework: `swiglu_mlp_fused(x, jnp.concatenate([w_gate, w_up], axis=-1), w_down)` matches `swiglu_mlp(x, w_gate, w_up, w_down)` to `1e-5` in the output and in `jax.grad` with respect to `x`.",
+      "starter_file": "labs/lecture_07/exercises.py",
+      "test_file": "labs/lecture_07/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::SwiGluTest",
+      "test_command_cwd": "labs/lecture_07"
+    },
+    {
+      "exercise_id": "L07.EX4",
+      "title": "Grouped-query attention and `nanolm/model.py` v2 block",
+      "objective_ids": [
+        "L07.O4",
+        "L07.O1",
+        "L07.O2",
+        "L07.O3"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa",
+        "tfm.rope",
+        "tfm.self_attention"
+      ],
+      "est_min": 15,
+      "homework_min": 20,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/model.py",
+      "suggested_test_class": "GqaBlockTest",
+      "test_class": "GqaBlockTest",
+      "functions": [
+        "gqa_attention",
+        "kv_cache_bytes",
+        "modern_block_params",
+        "modern_block_forward"
+      ],
+      "stretch_functions": [
+        "iso_param_d_ff_for_gqa",
+        "run_ablation_ladder"
+      ],
+      "brief_md": "Assemble grouped-query attention and the complete modern Transformer block, using the v2 `ModelConfig` and parameter keys from the architecture-comparison reading.\n\n**In class:** `gqa_attention` and `kv_cache_bytes`. **Homework:** `modern_block_params` and `modern_block_forward`, then the after-class `iso_param_d_ff_for_gqa` and `run_ablation_ladder`.\n\n- `gqa_attention(q, k, v, causal=True, scale=None)`: `q` is `(B, n_q, L, d_h)`, `k, v` are `(B, n_kv, S, d_h)` with `n_q % n_kv == 0`. Use reshaped `Q` `(B, n_kv, g, T, d_h)` and `einsum` broadcasting (no `jnp.repeat`!). Multiply scores by `scale` (`d_h ** -0.5` when `None`), compute softmax in `float32`, apply a lower-triangular causal mask when `causal=True` (assuming `L == S`), and return `(B, n_q, L, d_h)`.\n- `kv_cache_bytes(batch_size, seq_len, n_layers, n_kv_heads, head_dim, bytes_per_elem=2)`: return exact Python `int` `batch_size * seq_len * n_layers * 2 * n_kv_heads * head_dim * bytes_per_elem`.\n- `modern_block_params(d_model, n_q_heads, n_kv_heads, head_dim, d_ff, qk_norm=True)`: return exact parameter count of one bias-free RMSNorm + GQA + SwiGLU block (`norm1_g`, `norm2_g`, `wq`, `wk`, `wv`, `wo`, optional `q_norm_g` / `k_norm_g`, `w_gate`, `w_up`, `w_down`).\n- `modern_block_forward(block_params, x, cos, sin, cfg, scale=None)`: `block_params` is one layer's slice of `params[\"blocks\"]` (no leading `n_layers` axis) and `x` is `(B, T, d_model)`. Wire `rms_norm(x, norm1_g)` → `wq` / `wk` / `wv` projections reshaped to `(B, heads, L, cfg.head_dim)` → QK-Norm when `cfg.qk_norm` → RoPE on Q/K → causal `gqa_attention` → `wo` → residual → `rms_norm` with `norm2_g` → SwiGLU (`w_gate`, `w_up`, `w_down`) → residual.\n- After class: `iso_param_d_ff_for_gqa` solves for the `d_ff` that keeps `modern_block_params` constant when shrinking `n_kv_heads` from `n_q_heads` to `n_q_heads // 4`, and `run_ablation_ladder` trains the cumulative ablation ladder.",
+      "hints_md": "- Check `gqa_attention` matches an explicit `jnp.repeat(k, g, axis=1)` MHA reference to `1e-5` on both `g = 1` (MHA), `g = 4` (GQA), and `g = n_q` (MQA).\n- Verify strict causality: perturbing token `t` must not change output positions `0 .. t-1`.\n- Do not forget the RMSNorm gains in `modern_block_params`: `2 * d_model` for `norm1_g` and `norm2_g`, plus `2 * head_dim` when `qk_norm=True` (`q_norm_g` and `k_norm_g` are `(head_dim,)` gains shared across heads).",
+      "done_when_md": "`GqaBlockTest` passes against your code (`LAB_STARTER=1`): Checks verified by the bundled test suite:\n\n- `gqa_attention` matches a reference that calls `jnp.repeat(k, g, axis=1)` and `jnp.repeat(v, g, axis=1)` before plain multi-head attention, to `1e-5`, for `g = 1`, `g = 4` and `g = n_q`.\n- `kv_cache_bytes(1, 1, 32, 8, 128) == 131072` (128 KiB per token) and `kv_cache_bytes(1, 131072, 32, 8, 128) == 2**34` (16 GiB).\n- Homework: `modern_block_params(384, 8, 2, 48, 1024) == 1549152` (`1549056` with `qk_norm=False`), and `modern_block_params(384, 8, 8, 48, 1024) == modern_block_params(384, 8, 2, 48, 1216) == 1770336`.\n- Homework: `modern_block_forward` maps `(B, T, 384)` to `(B, T, 384)`, and perturbing token `t` leaves output positions `0 … t−1` unchanged to `1e-6`.",
+      "starter_file": "labs/lecture_07/exercises.py",
+      "test_file": "labs/lecture_07/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::GqaBlockTest",
+      "test_command_cwd": "labs/lecture_07"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L07.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L07.S10",
+      "objective_ids": [
+        "L07.O1"
+      ],
+      "concept_ids": [
+        "tfm.normalization"
+      ],
+      "prompt": "Compared with standard LayerNorm, what does RMSNorm remove and what does it keep?",
+      "choices": [
+        "Removes mean subtraction and the shift `β`; keeps the RMS division and the learned gain `γ`.",
+        "Removes the division by the norm; keeps mean subtraction, the gain `γ` and the shift `β`.",
+        "Removes the learned gain `γ`; keeps mean subtraction, the variance division and the shift `β`.",
+        "Removes nothing, but normalizes across the batch dimension instead of the feature dimension."
+      ],
+      "answer_index": 0,
+      "explanation": "RMSNorm drops re-centering (`x − μ`) and `β`, leaving only one reduction `√(mean(x²) + ε)` and the gain `γ` — preserving re-scaling invariance.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L07.Q02",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L07.S10",
+      "objective_ids": [
+        "L07.O1"
+      ],
+      "concept_ids": [
+        "tfm.normalization"
+      ],
+      "prompt": "For the 2D vector `x = [3.0, 4.0]` (with `ε = 0`), what is `RMS(x) = √(mean(x²))`?",
+      "choices": [
+        "√6.25 = 2.5",
+        "(3 + 4) / 2 = 3.5",
+        "√12.5 ≈ 3.536",
+        "√25 = 5.0"
+      ],
+      "answer_index": 2,
+      "explanation": "`mean(x²) = (3² + 4²) / 2 = 12.5`, so `RMS(x) = √12.5 ≈ 3.536`. `5.0` is the un-averaged L2 norm, `3.5` is the plain mean, and `2.5` divides by `d` twice.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L07.Q01"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "tfm.normalization"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "tfm.normalization",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L07.Q03",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L07.S10",
+      "objective_ids": [
+        "L07.O2"
+      ],
+      "concept_ids": [
+        "tfm.rope"
+      ],
+      "prompt": "Why does the RoPE dot product `(R_m q)ᵀ · (R_n k)` depend only on the relative offset `n − m`?",
+      "choices": [
+        "Because `R_m` and `R_n` are added to `q` and `k`, so the absolute parts cancel in the product.",
+        "Because rotation matrices satisfy `R_mᵀ · R_n = R_{−m} · R_n = R_{n−m}`.",
+        "Because RoPE replaces `Q·Kᵀ` with a learned table indexed by the offset `n − m`.",
+        "Because the softmax normalization removes any dependence on absolute position."
+      ],
+      "answer_index": 1,
+      "explanation": "Orthogonality gives `R_mᵀ = R_{−m}` and rotational composition adds angles, collapsing `qᵀ R_mᵀ R_n k` to `qᵀ R_{n−m} k`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L07.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L07.S10",
+      "objective_ids": [
+        "L07.O2"
+      ],
+      "concept_ids": [
+        "tfm.rope"
+      ],
+      "prompt": "Where in a modern Transformer is RoPE applied?",
+      "choices": [
+        "Added once to the token embeddings before the first block, like learned absolute positions.",
+        "Applied to `Q`, `K` and `V` in every attention layer, after the softmax has been computed.",
+        "Applied only to the value vectors `V` in every layer, leaving `Q` and `K` unrotated.",
+        "Applied to the projected `Q` and `K` (not `V`) in every attention layer, before `Q·Kᵀ`."
+      ],
+      "answer_index": 3,
+      "explanation": "RoPE rotates `Q` and `K` in every attention layer right before computing dot-product scores; `V` and token embeddings are not rotated.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L07.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L07.S16",
+      "objective_ids": [
+        "L07.O3"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa"
+      ],
+      "prompt": "A bias-free standard `4d` MLP has `8·d²` parameters. For `d = 768`, what hidden width `d_ff` gives a 3-matrix SwiGLU MLP (`3·d·d_ff` params) the exact same parameter count?",
+      "choices": [
+        "1024",
+        "1536",
+        "2048",
+        "3072"
+      ],
+      "answer_index": 2,
+      "explanation": "Solving `3·d·d_ff = 8·d²` gives `d_ff = (8/3)·d = (8/3)·768 = 2048`. Keeping `d_ff = 3072` would add 50% more MLP parameters.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L07.Q06",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L07.S16",
+      "objective_ids": [
+        "L07.O3"
+      ],
+      "concept_ids": [
+        "tfm.transformer_block"
+      ],
+      "prompt": "For `d = 4096`, `(8/3)·d ≈ 10922.7`, yet LLaMA-2 7B sets `d_ff = 11008` (a multiple of 256). Why round up to a multiple of 128 or 256?",
+      "choices": [
+        "To fill GPU tensor-core / TPU MXU tiles and split evenly across tensor-parallel shards.",
+        "Because `jax.nn.silu` raises a shape error when `d_ff` is not divisible by 256 on a TPU.",
+        "Because the gated product of SwiGLU is mathematically undefined when `d_ff` is odd.",
+        "To make `d_ff` exactly `4·d`, restoring the parameter count of the original GELU MLP."
+      ],
+      "answer_index": 0,
+      "explanation": "TPU MXUs (`128 × 128`) and GPU tensor cores pad odd matmul dimensions with zeros; rounding to 128/256 avoids wasted silicon and supports clean tensor parallelism.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L07.Q05"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "tfm.transformer_block"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "tfm.transformer_block",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L07.Q07",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L07.S16",
+      "objective_ids": [
+        "L07.O2"
+      ],
+      "concept_ids": [
+        "tfm.rope"
+      ],
+      "prompt": "You apply RoPE at position `m = 100,000` to a query vector `q` (in exact arithmetic). How does `‖R_m q‖₂` compare to `‖q‖₂`?",
+      "choices": [
+        "It grows by a factor of `√m`.",
+        "It shrinks by a factor of `1/m`.",
+        "It is scaled by `|cos(m·θ₀)|`.",
+        "It is unchanged for every `m`."
+      ],
+      "answer_index": 3,
+      "explanation": "Every 2×2 block of `R_m` is orthogonal (`cos²α + sin²α = 1`), so `R_m` preserves exact Euclidean norms regardless of position `m`.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L07.Q03"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L07.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L07.S24",
+      "objective_ids": [
+        "L07.O4"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa",
+        "tfm.self_attention"
+      ],
+      "prompt": "A GQA model has `n_q = 32` query heads and `n_kv = 8` KV heads. How many query heads share each KV head, and by what factor does the KV cache shrink compared with MHA (`n_kv = 32`)?",
+      "choices": [
+        "2 query heads per KV head; 2× smaller",
+        "4 query heads per KV head; 4× smaller",
+        "8 query heads per KV head; 8× smaller",
+        "4 query heads per KV head; 16× smaller"
+      ],
+      "answer_index": 1,
+      "explanation": "Group size is `g = n_q / n_kv = 32 / 8 = 4`, so KV cache stores `8` instead of `32` heads per layer — a `4×` reduction.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L07.Q09",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L07.S24",
+      "objective_ids": [
+        "L07.O4"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa",
+        "tfm.self_attention"
+      ],
+      "prompt": "For a LLaMA-3 8B-like model (`L = 32` layers, `n_kv = 8`, `d_h = 128`, `bf16` = 2 bytes), how much KV-cache memory does **one token** consume across all layers?",
+      "choices": [
+        "128 KiB (131,072 bytes)",
+        "64 KiB (65,536 bytes)",
+        "512 KiB (524,288 bytes)",
+        "2 MiB (2,097,152 bytes)"
+      ],
+      "answer_index": 0,
+      "explanation": "`32 layers × 2 (K & V) × 8 × 128 × 2 bytes = 131,072 bytes = 128 KiB`. (`512 KiB` would be MHA with 32 KV heads.)",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L07.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L07.S24",
+      "objective_ids": [
+        "L07.O4"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa"
+      ],
+      "prompt": "When implementing GQA in JAX, why prefer reshaping `Q` to `(B, n_kv, g, T, d_h)` and broadcasting `K, V` over calling `jnp.repeat(K, g, axis=1)`?",
+      "choices": [
+        "Broadcasting cuts the attention FLOPs by a factor of `g`, since each KV head is scored once.",
+        "Broadcasting yields a more accurate attention matrix, since repeated heads would be averaged.",
+        "`jnp.repeat` has no gradient rule, so `jax.grad` fails through the repeated `K` and `V`.",
+        "Broadcasting avoids materializing `g` copies of `K` and `V` in HBM; the FLOPs are unchanged."
+      ],
+      "answer_index": 3,
+      "explanation": "Both produce identical math and FLOPs (`n_q` queries still attend to `T_k` keys), but broadcasting avoids duplicating `K` and `V` `g` times in memory.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L07.Q05"
+          },
+          {
+            "type": "correct",
+            "quiz_id": "L07.Q08"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for L07, computed with course.json gap_policy at mastery_prior = 0.3.",
+    "contrasts": [
+      {
+        "segment_id": "L07.S17",
+        "question": "What is softmax?",
+        "primary_concept_id": "math.softmax_logsumexp",
+        "probe": "definitional",
+        "t_lec": 3,
+        "t_q": 1,
+        "contrast_delta": 2,
+        "relation": "ancestor",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe (tier-1 ancestor): probe probability/floating-point prerequisites, inject the softmax/log-sum-exp bridge card and two checks here, and add a prerequisite gate before L10."
+      },
+      {
+        "segment_id": "L07.S07",
+        "question": "Why does matrix multiplication compose two rotations?",
+        "primary_concept_id": "math.vectors_matrices",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 1,
+        "contrast_delta": 2,
+        "relation": "ancestor",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate: show the 2×2 multiplication `R(α)·R(β) = R(α+β)` using the trig angle-sum identities, and inject the vectors/matrices bridge card and two checks."
+      },
+      {
+        "segment_id": "L07.S03",
+        "question": "What is layernorm?",
+        "primary_concept_id": "tfm.normalization",
+        "probe": "definitional",
+        "t_lec": 3,
+        "t_q": 3,
+        "contrast_delta": 0,
+        "relation": "reviewed",
+        "gap_score": 0.35,
+        "severity": "minor",
+        "response": "Minor: recap LayerNorm's `(x − μ) / √(σ² + ε) ⊙ γ + β` directly against RMSNorm on screen, and insert one quick check question."
+      },
+      {
+        "segment_id": "L07.S07",
+        "question": "Why does rotary position embedding still work when sequences get longer?",
+        "primary_concept_id": "tfm.rope",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 3,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: explain that RoPE has no fixed lookup table, though raw extrapolation still degrades once angles `m·θᵢ` exceed training lengths (motivating higher `base` and YaRN in L23). Inject nothing."
+      },
+      {
+        "segment_id": "L07.S17",
+        "question": "How does a kv cache speed up autoregressive decoding?",
+        "primary_concept_id": "inf.kv_cache",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 5,
+        "contrast_delta": -2,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: give a two-sentence preview (caching past `K, V` cuts per-token decode work from `O(T²)` to `O(T)` at the cost of reading the cache from HBM) and attach a stretch card pointing to L21."
+      }
+    ]
+  }
+}

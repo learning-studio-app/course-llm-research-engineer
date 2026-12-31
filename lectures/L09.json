@@ -1,0 +1,1407 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L09",
+  "number": 9,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P3",
+  "title": "Hardware roofline: GPU tensor cores, TPU MXUs, HBM and where the time goes",
+  "short_title": "Hardware rooflines, GPUs, TPUs and MFU",
+  "subtitle": "From systolic arrays and tensor cores to arithmetic intensity, XLA fusion, and profiling a real training step",
+  "expected_tier": 4,
+  "duration_min": 120,
+  "summary": "Model an accelerator as peak FLOP/s plus memory bandwidth, place every operation of the training step on the roofline, and measure achieved FLOP/s and MFU against the model.",
+  "builds_on": {
+    "lecture_ids": [
+      "L08",
+      "L01"
+    ],
+    "math": "The arithmetic-intensity and ridge-point formulas previewed in L01.EX4 and the 6·N·D budget of L08 are now applied to every operation of the real modern Transformer block (RMSNorm, RoPE, GQA, SwiGLU).",
+    "mental_model": "Performance is bounded by min(peak compute, intensity × bandwidth); `jit` fusion changes intensity by eliminating HBM round-trips, never the chip's physical peak.",
+    "codebase": "Adds `nanolm/profile.py`; extends the L01 roofline calculator with measured timings, HLO cost extraction, and MFU breakdowns for the L07/L08 configuration."
+  },
+  "feeds_into": {
+    "lecture_id": "L10",
+    "handoff_md": "L10 takes the biggest memory-bound bottleneck exposed by your L09 per-op roofline—standard scaled dot-product attention, whose T×T score and probability matrices shuttle through HBM at low arithmetic intensity—and eliminates those round-trips with online softmax and FlashAttention tiling in `nanolm/flash.py`."
+  },
+  "lab": {
+    "title": "labs/lecture_09 (nanolm/profile.py)",
+    "deliverable": "The four core test classes (`HardwareSpecTest`, `BlockRooflineTest`, `XlaProfileTest`, `MfuTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`BlockRooflineStretchTest`, `XlaProfileStretchTest`, `MfuStretchTest`) verify after-class functions.",
+    "starter_status": "bundled_runnable"
+  },
+  "objectives": [
+    {
+      "objective_id": "L09.O1",
+      "bloom": "understand",
+      "text": "Describe the compute and memory hierarchy of a GPU and a TPU (tensor cores / MXU systolic arrays, HBM, caches / VMEM) and explain how tile alignment affects utilization.",
+      "concept_ids": [
+        "sys.accelerator_architecture",
+        "math.floating_point"
+      ]
+    },
+    {
+      "objective_id": "L09.O2",
+      "bloom": "analyze",
+      "text": "Compute arithmetic intensity and critical batch size for the matmuls, attention, and elementwise ops of the model at real shapes.",
+      "concept_ids": [
+        "sys.roofline_model",
+        "train.flop_memory_arithmetic",
+        "math.flop_counting"
+      ]
+    },
+    {
+      "objective_id": "L09.O3",
+      "bloom": "apply",
+      "text": "Profile a jitted step, read fused XLA operations via `lower().compile()`, and attribute time to memory- or compute-bound regions without async-dispatch bugs.",
+      "concept_ids": [
+        "sys.xla_fusion_profiling",
+        "jax.tracing_jit"
+      ]
+    },
+    {
+      "objective_id": "L09.O4",
+      "bloom": "evaluate",
+      "text": "Report model FLOPs utilisation (MFU) versus hardware FLOPs utilisation (HFU) and decompose the gap to the roofline bound.",
+      "concept_ids": [
+        "sys.xla_fusion_profiling",
+        "sys.roofline_model",
+        "train.flop_memory_arithmetic"
+      ]
+    }
+  ],
+  "teaches": [
+    "sys.roofline_model",
+    "sys.accelerator_architecture",
+    "sys.xla_fusion_profiling"
+  ],
+  "previews": [],
+  "reviews": [
+    "train.flop_memory_arithmetic",
+    "math.flop_counting"
+  ],
+  "assumes": [
+    "train.flop_memory_arithmetic",
+    "jax.tracing_jit",
+    "math.floating_point",
+    "math.flop_counting",
+    "train.scaling_laws"
+  ],
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 51,
+    "manim": 2,
+    "paper": 3,
+    "quiz": 11,
+    "reading": 28,
+    "recap": 3,
+    "video": 17
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "segment_id": "L09.S01",
+      "order": 1,
+      "start_min": 0,
+      "duration_min": 2,
+      "kind": "reading",
+      "title": "Orientation: explaining every millisecond on one accelerator",
+      "tier": 4,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**Welcome to Phase 3.** In Phases 1 and 2 you built a modern JAX Transformer (`nanolm`), trained it stably with AdamW and Muon, and used Chinchilla scaling laws plus μP to decide *what* to train. Phase 3 is about making every millisecond and every gigabyte count on a single accelerator before we scale to clusters in Phase 4.\n\n**The four questions of Lecture 9.**\n1. *What is inside the chip?* GPUs (SMs, Tensor Cores, SMEM/L2) versus TPUs (TensorCores, MXU systolic arrays, VMEM).\n2. *Where does every op sit on the roofline?* Projections, attention, RMSNorm, and SwiGLU at real shapes—plus the critical batch size.\n3. *What did XLA actually emit?* Lowered/compiled HLO, fusion, `cost_analysis()`, `memory_analysis()`, and honest timing with `block_until_ready()`.\n4. *How much of the chip did we actually use?* MFU versus HFU, and decomposing the gap to the roofline.\n\n**Plan.** A · Silicon hierarchy (0:00–0:29) → B · Per-op roofline & critical batch (0:29–0:57) → break → C · XLA fusion & profiling (1:00–1:31) → D · MFU & gap decomposition (1:31–1:57) → recap."
+      },
+      "tutor_context": "Orientation to Phase 3 and Lecture 9 roadmap. Connects L08 scaling laws to single-accelerator performance engineering."
+    },
+    {
+      "segment_id": "L09.S02",
+      "order": 2,
+      "start_min": 2,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "GPU programming fundamentals (GPU MODE, ScaleML series)",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O1"
+      ],
+      "concept_ids": [
+        "sys.accelerator_architecture"
+      ],
+      "content": {
+        "media_id": "L09.V1",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "As you watch, build the mental model this lecture formalizes: a GPU is many streaming multiprocessors sharing one comparatively slow pool of HBM, so moving bytes often costs more time and energy than multiplying numbers. The full lecture is linked in Resources for after-class review."
+      },
+      "tutor_context": "Video: GPU MODE Lecture 75 (ScaleML series) on GPU programming fundamentals, used to introduce the GPU compute and memory hierarchy before the GPU-versus-TPU reading."
+    },
+    {
+      "segment_id": "L09.S03",
+      "order": 3,
+      "start_min": 7,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Inside a GPU vs a TPU: Tensor Cores, SMs, MXUs, and VMEM",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O1"
+      ],
+      "concept_ids": [
+        "sys.accelerator_architecture",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "body_md": "**Two philosophies for the same bottleneck.** Both GPUs and TPUs spend almost all their silicon budget on dense matrix multiplication units backed by High-Bandwidth Memory (HBM). Moving data across the package boundary from HBM into on-chip SRAM is orders of magnitude slower than multiplying numbers already on chip, so every optimization in Phase 3 exists to keep bytes on chip longer.\n\n| Feature | NVIDIA H100 SXM | Google TPU v5p |\n|---|---|---|\n| Peak bf16 (dense) | 989 TFLOP/s (FP8: 1,979 TFLOP/s) | 459 TFLOP/s (int8: 918 TOP/s) |\n| HBM capacity & bandwidth | 80 GB HBM3 · 3.35 TB/s | 95 GB HBM · 2.765 TB/s |\n| bf16 ridge point (peak ÷ BW) | ≈ 295 FLOPs/byte | ≈ 166 FLOPs/byte |\n| Matrix engines | 132 SMs, 4 Tensor Cores per SM | 2 TensorCores, 4 MXUs (128×128) each |\n| On-chip SRAM / cache | Up to 228 KB L1/SMEM per SM + 50 MB L2 | 64 MiB VMEM per TensorCore (128 MiB/chip) |\n| Execution & scheduling | Hardware warp scheduler (SIMT) | Compiler-scheduled (XLA/Mosaic VLIW + DMA) |\n\n**How to read this table.**\n- **GPU (many small, flexible cores).** 132 Streaming Multiprocessors (SMs) hide HBM latency by running dozens of 32-thread *warps* concurrently and switching between them in a single cycle when one stalls on memory. Each SM has fast programmer-managed shared memory (SMEM) alongside a hardware-managed L1/L2 cache hierarchy. When your grid launches only 136 thread blocks on 132 SMs, you pay *wave quantization*: 4 SMs run a second full wave while 128 sit idle.\n- **TPU (few giant, compiler-choreographed systolic arrays).** A TPU v5p chip packs two TensorCores, each with four 128×128 Matrix Multiply Units (MXUs), a Vector Unit (VPU) for elementwise ops and reductions, and a 64 MiB compiler-managed scratchpad (VMEM). There is no hardware L1/L2 cache: XLA explicitly schedules asynchronous DMA transfers between HBM and VMEM. A 128×128 MXU executes 2 · 128 · 128 = 32,768 FLOPs per cycle per MXU once weights are loaded, using a *weight-stationary* systolic array where partial sums flow downward without hitting a register file on every step.\n- **Tile alignment and padding waste.** On TPU, vector registers (VREGs) have shape 8 sublanes × 128 lanes and MXUs are 128×128. A matmul with inner dimension `K = 129` rounds up to `256`—nearly **2×** wasted compute and VMEM. On H100 Tensor Cores, dimensions should be multiples of 8 or 16 (and 64/128/256 for optimal cuBLAS/CUTLASS tiling). That is why real configs pad vocabulary sizes (e.g., 50,257 → 50,304, a multiple of 64/128) and hidden widths.\n\n```python\nimport jax\nimport jax.numpy as jnp\n\ndef padded_efficiency(dim: int, tile: int = 128) -> float:\n  \"\"\"Fraction of useful work after rounding a dimension up to `tile`.\"\"\"\n  padded = ((dim + tile - 1) // tile) * tile\n  return dim / padded\n\n# A single extra channel beyond 128 cuts efficiency almost in half on an MXU:\nprint(f\"dim=128 -> {padded_efficiency(128):.3f}\")   # 1.000\nprint(f\"dim=129 -> {padded_efficiency(129):.3f}\")   # 0.504\nprint(f\"vocab=50257 -> {padded_efficiency(50257, 128):.4f}\")  # 0.9991\n```\n\n**2026–2027 Accelerator Reference (B200, TPU v6e Trillium & Ironwood TPU7x):** Our labs anchor on H100 SXM and TPU v5p, but the exact same `I_ridge = Peak ÷ BW_HBM` roofline law governs current-gen fleet chips:\n\n| Accelerator | Peak bf16 (FP8) | HBM Capacity & BW | bf16 Ridge (FP8 Ridge) |\n|---|---|---|---|\n| **NVIDIA B200 SXM** | 2,250 TFLOP/s (4,500 FP8) | 180 GB usable HBM3e · 8.0 TB/s | ≈ 281 FLOPs/B (≈ 563 FP8) |\n| **Google TPU v6e (Trillium)** | 918 TFLOP/s | 32 GB HBM · 1.64 TB/s | ≈ 560 FLOPs/B |\n| **Google Ironwood (TPU7x)** | 2,307 TFLOP/s (4,614 FP8) | 192 GiB HBM3e · 7.38 TB/s | ≈ 313 FLOPs/B (≈ 625 FP8) |\n\nNotice the trend: FP8 compute pushes `B_crit` above `550–625` tokens, making kernel fusion, GQA/MLA, and speculative decoding even more decisive on 2027 silicon.",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-tpus",
+          "R.web.jax-ml-github-io-scaling-book-gpus"
+        ]
+      },
+      "tutor_context": "Detailed comparison of H100 SXM vs TPU v5p (peaks, HBM, ridge points, SMs/SMEM/L2 vs TensorCores/MXUs/VMEM), wave quantization, and 8×128 / 128×128 tile padding."
+    },
+    {
+      "segment_id": "L09.S04",
+      "order": 4,
+      "start_min": 12,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: XLA kernel fusion and accelerator roofline map",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O1"
+      ],
+      "concept_ids": [
+        "sys.accelerator_architecture",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "media_id": "L09.M2",
+        "notes_md": "Study the diagram end-to-end (XLA kernel fusion and accelerator roofline map), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L09: XLA kernel fusion and accelerator roofline map.",
+      "prediction": {
+        "prompt_md": "Before inspecting the diagram: an accelerator delivers 990 TFLOP/s of bf16 compute and 3.35 TB/s of HBM bandwidth. Roughly what is its ridge point I* (FLOPs/byte)—and is a standalone element-wise ReLU or RMSNorm (I ≈ 1–5 FLOPs/byte) compute-bound or memory-bound?",
+        "hint_md": "Divide 990×10¹² FLOP/s by 3.35×10¹² bytes/s.",
+        "expected_key_idea_md": "I* ≈ 990 / 3.35 ≈ 296 FLOPs/byte. Any standalone element-wise op (I ≈ 1–5) sits ~100× below the ridge point and is severely HBM-bandwidth-bound—which is why XLA fuses chains of element-wise ops into a single HBM round-trip (or right after a matmul)."
+      },
+      "proposition_ids": [
+        "P-sys-roofline-ridge",
+        "P-sys-accelerator-tiles",
+        "P-sys-xla-fusion"
+      ]
+    },
+    {
+      "segment_id": "L09.S05",
+      "order": 5,
+      "start_min": 14,
+      "duration_min": 4,
+      "kind": "video",
+      "title": "Systolic arrays explained: how a TPU MXU works",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O1"
+      ],
+      "concept_ids": [
+        "sys.accelerator_architecture"
+      ],
+      "content": {
+        "media_id": "L09.V2",
+        "start_s": 0,
+        "end_s": 241,
+        "notes_md": "Watch 0:00–4:01 (Introduction through Summary, stopping at Outro). Trace how weights stay stationary inside the 2D grid of multiply-accumulators while activations stream in and partial sums cascade through the array."
+      },
+      "tutor_context": "Visual explainer of weight-stationary systolic array dataflow inside a TPU MXU."
+    },
+    {
+      "segment_id": "L09.S06",
+      "order": 6,
+      "start_min": 18,
+      "duration_min": 11,
+      "kind": "exercise",
+      "title": "Exercise 1: Accelerator specs, padding waste & wave quantization",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O1"
+      ],
+      "concept_ids": [
+        "sys.accelerator_architecture",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "exercise_id": "L09.EX1"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_09/exercises.py (target nanolm/profile.py; run with LAB_STARTER=1). All in class: ridge_point_flops_per_byte and padded_gemm_efficiency first, then tpu_padded_shape and gpu_wave_efficiency, on a HardwareSpec with peak_flops_per_s and hbm_bw_bytes_per_s."
+    },
+    {
+      "segment_id": "L09.S07",
+      "order": 7,
+      "start_min": 29,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Arithmetic intensity across a Transformer block & the critical batch size",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O2"
+      ],
+      "concept_ids": [
+        "sys.roofline_model",
+        "train.flop_memory_arithmetic",
+        "math.flop_counting"
+      ],
+      "content": {
+        "body_md": "**From one matmul to a full block.** Recall the roofline law from Lecture 1: for an op performing `F` FLOPs and moving `Q` bytes to and from HBM, arithmetic intensity is `I = F ÷ Q`, and its minimum wall-clock time is:\n\n`T_op ≥ max(T_math, T_comms) = max(F ÷ C_peak, Q ÷ BW_hbm)`.\n\n**Deriving the critical token batch size.** Consider a linear projection `Y[M, N] = X[M, K] @ W[K, N]` stored in `b` bytes per element (`b = 2` for bf16), where `M = B · T` is the total number of tokens in the microbatch. Assuming `X`, `W`, and `Y` each traverse HBM once:\n\n`I = (2 · M · K · N) ÷ (b · (M·K + K·N + M·N))`.\n\nWhen the matrix is wide relative to the batch (`K, N ≫ M`), the weight matrix `K·N` dominates HBM traffic, so `I ≈ (2 ÷ b) · M`. Setting `I ≥ R_ridge = C_peak ÷ BW_hbm` gives the **critical token batch size**:\n\n`M* = (b ÷ 2) · R_ridge`.\n\nFor **bf16 (`b = 2`)**, the factor cancels cleanly: `M* = R_ridge`! You need roughly **295 tokens** per microbatch on an H100 SXM (and **166 tokens** on a TPU v5p) for a huge projection to hit the compute roof. Notice what happens if you switch to **FP8 (`b = 1`)** on H100: peak doubles to 1,979 TFLOP/s so `R_ridge` doubles to ≈ 591, yet `b ÷ 2 = 0.5` halves the factor—`M* ≈ 296` stays almost identical! (For **fp32** weights read into bf16 compute, `b = 4` doubles `M*` to ≈ 590.)\n\n**Now check every op of a Llama-style block** (`B = 1, T = 4096, d = 4096, d_ff = 11008, H = 32, d_h = 128`, bf16, `b = 2`, *unfused*):\n\n| Operation | FLOPs | HBM bytes (read + write) | Intensity (FLOPs/byte) | H100 regime (R ≈ 295) |\n|---|---|---|---|---|\n| QKV proj (`4096 × 4096 → 12288`) | 4.12e11 | 2.35e8 | ≈ 1,755 | Compute-bound |\n| SwiGLU up/gate (`4096 × 4096 → 11008`) | 3.69e11 | 2.14e8 | ≈ 1,727 | Compute-bound |\n| Attention scores `Q·Kᵀ` (per head, `4096²·128`) | 4.29e9 | 3.57e7 | ≈ 120 | **Memory-bound** |\n| Attention softmax (`4096 × 4096`, ~5 ops/elem) | 8.39e7 | 6.71e7 | ≈ 1.25 | **Memory-bound** |\n| RMSNorm (`4096 × 4096`, ~4 ops/elem) | 6.71e7 | 6.71e7 | ≈ 1.0 | **Memory-bound** |\n| Elementwise `silu(a) * b` (~4 ops/elem, fused) | 1.80e8 | 2.71e8 | ≈ 0.67 | **Memory-bound** |\n\nLook at the two rows for attention: `Q·Kᵀ` has `I = (2·T²·d_h) ÷ (2·(2·T·d_h + T²))`, which approaches `d_h = 128` as `T → ∞`—*never* reaching H100's ridge of 295, no matter how large the batch size `B` is! And softmax writes and re-reads the entire `T×T` matrix at `I ≈ 1.25`. Even though attention's FLOPs are tiny at `T = 4096`, its HBM traffic dominates wall-clock time unless we tile it (Lecture 10).\n\n**Watch out for tiny batches during decode.** For `M = 1` (single-token decode), even the giant QKV projection drops to `I ≈ 1.0` FLOP/byte. That single insight governs all of inference serving in Phase 6 (Lecture 21).",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-roofline",
+          "R.web.jax-ml-github-io-scaling-book-transformers"
+        ]
+      },
+      "tutor_context": "Derives critical batch size M* = (b/2)*R_ridge and computes arithmetic intensity for every op of a Llama-style Transformer block at T=4096, showing why attention and elementwise ops are memory-bound.",
+      "prediction": {
+        "prompt_md": "Before reading: for a single bf16 linear layer Y = X·W with X of shape (B_tok, D) and W of shape (D, F), assuming D, F ≫ B_tok (so reading W dominates bytes), derive the arithmetic intensity I in terms of B_tok. How large must B_tok be to hit the compute roof on an accelerator with I* = 240 FLOPs/byte?",
+        "hint_md": "FLOPs = 2·B_tok·D·F. Bytes read for bf16 weight W = 2·D·F (ignoring small X and Y).",
+        "expected_key_idea_md": "I ≈ (2·B_tok·D·F) / (2·D·F) = B_tok FLOPs/byte! Thus a bf16 dense matmul hits the compute roof only when batch tokens B_tok ≥ I* = 240 (the critical batch size B_crit). Below 240 tokens, the MXU/Tensor Cores sit idle waiting for HBM."
+      },
+      "proposition_ids": [
+        "P-sys-roofline-ridge"
+      ]
+    },
+    {
+      "segment_id": "L09.S08",
+      "order": 8,
+      "start_min": 35,
+      "duration_min": 4,
+      "kind": "video",
+      "title": "Rooflines in practice: training and serving frontier models",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O2"
+      ],
+      "concept_ids": [
+        "sys.roofline_model",
+        "sys.accelerator_architecture"
+      ],
+      "content": {
+        "media_id": "L09.V3",
+        "start_s": 0,
+        "end_s": 240,
+        "notes_md": "Revisit 0:00–4:00 ('How batch size affects token cost and speed') with your roofline lens from S03: notice how multi-thousand-chip systems reduce to FLOPs, bytes, and bandwidth ratios."
+      },
+      "tutor_context": "Opening slice of Reiner Pope interview connecting roofline ratios to real frontier training and serving systems."
+    },
+    {
+      "segment_id": "L09.S09",
+      "order": 9,
+      "start_min": 39,
+      "duration_min": 4,
+      "kind": "quiz",
+      "title": "Check 1: Hardware hierarchy & arithmetic intensity",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O1",
+        "L09.O2"
+      ],
+      "concept_ids": [
+        "sys.accelerator_architecture",
+        "sys.roofline_model",
+        "math.flop_counting"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L09.Q01",
+          "L09.Q02",
+          "L09.Q03"
+        ]
+      },
+      "tutor_context": "Two baseline questions on GPU vs TPU hierarchy and matmul arithmetic intensity at M=64, plus a remedial FLOP-counting question."
+    },
+    {
+      "segment_id": "L09.S10",
+      "order": 10,
+      "start_min": 43,
+      "duration_min": 14,
+      "kind": "exercise",
+      "title": "Exercise 2: Per-op roofline analyzer for a full Transformer block",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O2"
+      ],
+      "concept_ids": [
+        "sys.roofline_model",
+        "train.flop_memory_arithmetic",
+        "math.flop_counting"
+      ],
+      "content": {
+        "exercise_id": "L09.EX2"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_09/exercises.py (target nanolm/profile.py; run with LAB_STARTER=1). In class: critical_batch_tokens and attention_score_intensity. Homework: elementwise_intensity and block_roofline_report for a modern SwiGLU/GQA/RMSNorm block described by the L07 ModelConfig; stretch: gqa_kv_proj_intensity."
+    },
+    {
+      "segment_id": "L09.S11",
+      "order": 11,
+      "start_min": 57,
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: stand up and spot the bottleneck",
+      "tier": 4,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. Before sitting back down, ask yourself: if someone doubled HBM bandwidth on an H100 while holding peak TFLOP/s fixed, which rows of the Transformer table would get 2× faster, and which would barely move?"
+      },
+      "tutor_context": "Mid-lecture 3-minute break."
+    },
+    {
+      "segment_id": "L09.S12",
+      "order": 12,
+      "start_min": 60,
+      "duration_min": 7,
+      "kind": "reading",
+      "title": "How XLA fuses ops: inspecting HLO, cost_analysis, and memory_analysis",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O3"
+      ],
+      "concept_ids": [
+        "sys.xla_fusion_profiling",
+        "jax.tracing_jit"
+      ],
+      "content": {
+        "body_md": "**Why eager elementwise chains crawl.** Consider the RMSNorm formula written in four steps: `sq = x ** 2`, `ms = mean(sq, axis=-1, keepdims=True)`, `inv = rsqrt(ms + eps)`, `y = x * inv * weight`. Run eagerly, each step writes its full `[B, T, d]` tensor out to HBM and the next step reads it back—roughly 6–8 full tensor passes over HBM instead of 2 (read `x`, write `y`).\n\n**Kernel fusion shifts ops rightward on the roofline.** Under `@jax.jit`, XLA lowers the jaxpr to StableHLO / HLO and runs *fusion passes* that merge adjacent elementwise ops, broadcasts, and reductions into a single fused kernel (e.g. a `kLoop` or `kInput` fusion). Intermediates stay in registers or SRAM, cutting HBM traffic by 3–4× while keeping FLOPs identical—and XLA can even fuse epilogues like casting or scaling directly onto the output of a matmul.\n\n**Inspecting what XLA compiled—directly from Python.** You never have to guess whether XLA fused an op. Lower and compile once, then query the compiled executable:\n\n```python\nimport jax\nimport jax.numpy as jnp\n\ndef rmsnorm(x, weight, eps=1e-6):\n  x_f32 = x.astype(jnp.float32)\n  rms = jnp.sqrt(jnp.mean(x_f32 * x_f32, axis=-1, keepdims=True) + eps)\n  return (x_f32 / rms).astype(x.dtype) * weight\n\nx = jnp.ones((8, 1024, 4096), dtype=jnp.bfloat16)\nw = jnp.ones((4096,), dtype=jnp.bfloat16)\n\ncompiled = jax.jit(rmsnorm).lower(x, w).compile()\n\n# 1. Static FLOPs and bytes accessed estimated by XLA:\ncost = compiled.cost_analysis()\nprint(\"cost_analysis:\", cost)\n\n# 2. Static buffer sizes (temp_size_in_bytes is peak intermediate workspace!):\nmem = compiled.memory_analysis()\nprint(\"temp_MB:\", mem.temp_size_in_bytes / 1e6)\nprint(\"arg_MB:\", mem.argument_size_in_bytes / 1e6)\nprint(\"out_MB:\", mem.output_size_in_bytes / 1e6)\n\n# 3. Optimized HLO text (look for `%fused_computation` and `kind=kLoop`/`kInput`):\nhlo = compiled.as_text()\nfusions = [line for line in hlo.splitlines() if \"fusion(\" in line]\nprint(\"fusion count:\", len(fusions))\n```\n\n**How to read `cost_analysis()` and `memory_analysis()`.**\n- `cost_analysis()` may return a single dict (or a list of dicts in older JAX) with keys like `'flops'`, `'transcendentals'`, and `'bytes accessed'`. On CPU backend, `'bytes accessed'` can be missing or `0`, while GPU/TPU report exact HBM estimates; always inspect what keys your backend emits and use `compiled.as_text()` when in doubt.\n- `memory_analysis().temp_size_in_bytes` is the static peak workspace allocated for intermediates. For a well-fused RMSNorm, `temp_size_in_bytes` shrinks from the full `[B, T, d]` fp32 intermediate (134 MB) to just the tiny per-token variance buffer or zero! If you see a surprise 134 MB in `temp_size_in_bytes`, an unfused cast or layout transpose is leaking to HBM.\n- **What XLA still will not fuse automatically.** Complex cross-tile recurrences with a reduction inside (like naive softmax attention inside a matmul chain) or custom memory-layout tricks require either a library-fused implementation (on NVIDIA GPUs, `jax.nn.dot_product_attention(..., implementation=\"cudnn\")` dispatches to cuDNN's fused attention) or a hand-written Pallas kernel (Lecture 11).",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-profiling",
+          "R.web.docs-jax-dev-en-latest-201-jit-html"
+        ]
+      },
+      "tutor_context": "Explains XLA HLO fusion and how to use compiled.cost_analysis(), compiled.memory_analysis(), and compiled.as_text() in JAX.",
+      "proposition_ids": [
+        "P-sys-xla-fusion"
+      ]
+    },
+    {
+      "segment_id": "L09.S13",
+      "order": 13,
+      "start_min": 67,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "Reading a profiler trace & avoiding asynchronous-dispatch bugs",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O3"
+      ],
+      "concept_ids": [
+        "sys.xla_fusion_profiling",
+        "jax.tracing_jit"
+      ],
+      "content": {
+        "body_md": "**The #1 JAX benchmarking bug: asynchronous dispatch.** When Python calls `y = step(params, batch)`, JAX does *not* wait for the GPU or TPU to finish. It enqueues the compiled executable onto the device stream and immediately returns a future-backed `Array`. Measuring `time.perf_counter()` around `step()` without `block_until_ready()` measures Python enqueue overhead (~20–100 μs), not compute time!\n\n```python\nimport statistics\nimport time\nimport jax\n\ndef benchmark_fn(fn, *args, warmup=3, iters=9):\n  # Warmup excludes tracing, XLA compilation, and cold cache / autotuning.\n  for _ in range(warmup):\n    out = fn(*args)\n    jax.block_until_ready(out)\n\n  times = []\n  for _ in range(iters):\n    t0 = time.perf_counter()\n    out = fn(*args)\n    jax.block_until_ready(out)\n    times.append(time.perf_counter() - t0)\n  return statistics.median(times)  # true median (even or odd `iters`) resists OS/GC jitter\n```\n\n**Capturing a trace with `jax.profiler`.** Once you have an honest step time, wrap a few post-warmup steps in `jax.profiler.trace` (viewable in TensorBoard / Perfetto) and label regions with `TraceAnnotation` and `StepTraceAnnotation`:\n\n```python\nwith jax.profiler.trace(\"/tmp/nanolm-trace\"):\n  for step_idx in range(3):\n    with jax.profiler.StepTraceAnnotation(\"train\", step_num=step_idx):\n      state, loss = train_step(state, batch)\n      jax.block_until_ready(loss)\n```\n\n**The three questions to ask of every trace.**\n1. *Are there white gaps between kernels?* Gaps mean the **host (CPU)** is falling behind enqueueing work—often caused by `float(loss)` blocking inside the loop, Python data loading on the main thread, or accidental recompilation.\n2. *Which op category owns the wall-clock?* Open the HLO op profile / roofline viewer: if matmuls (`dot` / `gemm` / `tcgen05` / `convolution`) dominate and hit > 70% of peak, you are in great shape. If `fusion` (elementwise) or `copy`/`transpose` dominates, inspect your layouts and precision casts.\n3. *Are `copy` or `all-reduce` ops serialized?* On one chip, unexpected `copy` ops come from transpose/padding mismatches; on multiple chips (Lecture 13), un-overlapped collectives show up as dark bars stalling the MXU.",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-profiling"
+        ]
+      },
+      "tutor_context": "Covers async dispatch, jax.block_until_ready warmup/median benchmarking, jax.profiler.trace annotations, and the three questions for reading a trace."
+    },
+    {
+      "segment_id": "L09.S14",
+      "order": 14,
+      "start_min": 71,
+      "duration_min": 4,
+      "kind": "video",
+      "title": "Chip design from the bottom up: dataflow and silicon area",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O1",
+        "L09.O3"
+      ],
+      "concept_ids": [
+        "sys.accelerator_architecture",
+        "sys.xla_fusion_profiling"
+      ],
+      "content": {
+        "media_id": "L09.V4",
+        "start_s": 980,
+        "end_s": 1220,
+        "notes_md": "Watch 16:20–20:20 ('Muxes and the cost of data movement'). Connect the physical cost of wires and SRAM to why XLA fusion and systolic arrays are worth so much."
+      },
+      "tutor_context": "Opening slice of Reiner Pope's blackboard lecture on chip design and hardware-software co-design."
+    },
+    {
+      "segment_id": "L09.S15",
+      "order": 15,
+      "start_min": 75,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check 2: XLA fusion & asynchronous profiling",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O3"
+      ],
+      "concept_ids": [
+        "sys.xla_fusion_profiling",
+        "jax.tracing_jit"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L09.Q04",
+          "L09.Q05",
+          "L09.Q06"
+        ]
+      },
+      "tutor_context": "Checks XLA fusion mechanism, async dispatch benchmarking bug, and remedial recompilation on shape change."
+    },
+    {
+      "segment_id": "L09.S16",
+      "order": 16,
+      "start_min": 78,
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 3: HLO cost extraction & honest benchmarking",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O3"
+      ],
+      "concept_ids": [
+        "sys.xla_fusion_profiling",
+        "jax.tracing_jit"
+      ],
+      "content": {
+        "exercise_id": "L09.EX3"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_09/exercises.py (target nanolm/profile.py; run with LAB_STARTER=1). In class: benchmark_median_s (warmup plus jax.block_until_ready) and compile_stats (wrapping lower().compile() cost and memory analysis). Homework: count_hlo_fusions and compare_eager_vs_fused; stretch: check_no_recompile."
+    },
+    {
+      "segment_id": "L09.S17",
+      "order": 17,
+      "start_min": 91,
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: roofline analysis & MFU at scale (Pope et al.)",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O4",
+        "L09.O2"
+      ],
+      "concept_ids": [
+        "sys.roofline_model",
+        "sys.xla_fusion_profiling"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§2–§3):** Pope et al. ground every performance claim for PaLM-540B in a two-term roofline—comparing compute throughput against HBM and inter-chip bandwidth—and emphasize **Model FLOPs Utilization (MFU)** as the ratio of observed throughput (in model tokens per second times required FLOPs per token) to the hardware's advertised peak FLOP/s. Building on PaLM’s definition of MFU versus hardware FLOPs utilization (HFU, which also counts recomputed FLOPs), MFU cannot be inflated by doing redundant work, padding, or rematerialization.\n\n**Why it matters here:** We use the same MFU definition for training right now (and will return to Pope et al.'s full partitioning matrix for inference in Lecture 21). Whenever you claim a speedup in `nanolm`, report MFU—never just tokens/sec without the model FLOPs and chip peak.\n\n**Hands-on replication prompt (PaLM §4.1 / Pope et al. §2):** Plot achieved TFLOP/s vs batch size `B ∈ {1, 4, 16, 64, 256, 512, 2048}` for a 70B bf16 projection on H100 (`989 TFLOP/s`, `3.35 TB/s`) and TPU v5p (`459 TFLOP/s`, `2.765 TB/s`), verifying the exact roofline knee at `B_crit ≈ 295` and `166` tokens.",
+        "attribution": "Pope et al., Efficiently Scaling Transformer Inference, arXiv:2211.05102, §2–§3; MFU vs HFU definition from Chowdhery et al., PaLM: Scaling Language Modeling with Pathways, arXiv:2204.02311, §4.1 & Appendix B. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2211.05102",
+        "section": "§2 Inference Cost Tradeoffs & §3 Partitioning for inference efficiency"
+      },
+      "tutor_context": "Paraphrased takeaway from Pope et al. (§2–§3) and PaLM (arXiv:2204.02311 §4.1 & App. B) explaining why MFU (unlike HFU or raw token counts) is the honest denominator-normalized efficiency metric."
+    },
+    {
+      "segment_id": "L09.S18",
+      "order": 18,
+      "start_min": 94,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "MFU vs HFU: honest utilization and decomposing the gap",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O4"
+      ],
+      "concept_ids": [
+        "sys.xla_fusion_profiling",
+        "sys.roofline_model",
+        "train.flop_memory_arithmetic"
+      ],
+      "content": {
+        "body_md": "**Two numbers that look similar and mean very different things.**\n\n- **MFU (Model FLOPs Utilization):** the *minimum* FLOPs mathematically required to run the forward + backward pass of the model, divided by `(step_time_s × num_chips × peak_flops_per_chip)`:\n\n`MFU = (F_model_step) ÷ (t_step · N_chips · C_peak)`\n\nwhere the standard dense-Transformer formula for a step processing `B_tok = B · T` tokens is:\n\n`F_model_step ≈ 6 · N · B_tok + 12 · n_layers · B · T² · d_model`\n\n(the `6·N` term covers all non-embedding matmuls; the `12·n_layers·B·T²·d_model` term covers `Q·Kᵀ` and `P·V` in forward (4) and backward (8), and is often multiplied by `0.5` for causal attention if your report states so explicitly—always disclose whether you include embeddings, attention, and the causal factor 0.5!).\n\n- **HFU (Hardware FLOPs Utilization):** the FLOPs the silicon *actually executed*, including recomputed activations under `jax.checkpoint` (which raises `6·N` toward `8·N`), divided by the same peak.\n\n**Why the distinction protects you from self-deception.** Suppose you turn on full activation checkpointing (Lecture 12). Step time grows from `1.0 s` to `1.33 s` because the chip runs an extra forward pass. Your **HFU stays flat** (the MXU is still busy!), while your **MFU drops by 25%** because it now takes 33% longer to train the same tokens. A bug that runs a layer twice could hit 90% HFU and 45% MFU.\n\n**Typical production MFU (and where the missing 45–65% goes).** Well-tuned single-chip or small-pod LLM runs reach roughly **35%–55% MFU** on H100/TPU v5p (occasionally 55%–60%+ on very wide dense models in bf16). You can decompose `t_step − t_ideal_compute` into additive buckets:\n1. **Memory-bound ops:** unfused elementwise layers, norms, softmax, optimizer updates, and non-Flash attention. *Fix: XLA fusion, FlashAttention (L10), Pallas (L11), bf16 (L12).*\n2. **Padding & shape inefficiency:** non-multiple-of-128 dims on TPU MXU, wave quantization on GPU SMs, small `M` below the critical batch size. *Fix: pad vocab/widths, increase microbatch or use gradient accumulation carefully.*\n3. **Rematerialization:** extra forward FLOPs traded for HBM capacity. *Fix: selective checkpointing (L12).*\n4. **Host / launch / data stalls:** CPU input pipeline, Python sync (`float(loss)`), dynamic-shape recompiles. *Fix: prefetching, `lax.scan` over multiple steps, fixed shapes.*\n5. **Communication & pipeline bubbles:** only on multi-chip runs. *Fix: Phase 4 (L13–L15).*\n\n```python\ndef compute_mfu(\n    n_params: int,\n    batch_size: int,\n    seq_len: int,\n    step_time_s: float,\n    peak_flops_per_chip: float,\n    num_chips: int = 1,\n    n_layers: int = 0,\n    d_model: int = 0,\n    causal: bool = True,\n) -> float:\n  tokens = batch_size * seq_len\n  linear_flops = 6.0 * n_params * tokens\n  attn_factor = 0.5 if causal else 1.0\n  attn_flops = attn_factor * 12.0 * n_layers * batch_size * (seq_len ** 2) * d_model\n  achieved = (linear_flops + attn_flops) / step_time_s\n  return achieved / (num_chips * peak_flops_per_chip)\n```",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-roofline",
+          "R.web.jax-ml-github-io-scaling-book-profiling"
+        ]
+      },
+      "tutor_context": "Defines MFU vs HFU, exact 6*N*B_tok + 12*n_layers*B*T^2*d_model formula with causal disclosure, and the 5-bucket gap decomposition.",
+      "prediction": {
+        "prompt_md": "Before reading: you turn on full activation checkpointing (remat) so each layer recomputes its forward pass during backward (≈8·N vs ≈6·N FLOPs/token), slowing step time from 100 ms to 133 ms (a 4/3× slowdown). Predict whether MFU goes up, stays flat, or goes down, and whether HFU goes up, stays flat, or goes down!",
+        "hint_md": "MFU counts 6·N·D / time (useful model FLOPs); HFU counts 8·N·D / time (all executed hardware FLOPs).",
+        "expected_key_idea_md": "MFU DROPS by ~25% (6·N / 133 is 3/4 of 6·N / 100—you finish training slower!), while HFU stays roughly FLAT (8·N / 133 ≈ 6·N / 100—the hardware stays busy, just recomputing activations). If step time had only slowed to 120 ms, HFU would have risen while MFU still dropped; if slowed past 133 ms, both drop. Always report MFU, not HFU, when comparing real training efficiency."
+      },
+      "proposition_ids": [
+        "P-sys-mfu-vs-hfu"
+      ]
+    },
+    {
+      "segment_id": "L09.S19",
+      "order": 19,
+      "start_min": 98,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: Roofline model, critical batch size, and XLA kernel fusion",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O4"
+      ],
+      "concept_ids": [
+        "sys.xla_fusion_profiling",
+        "sys.roofline_model",
+        "train.flop_memory_arithmetic"
+      ],
+      "content": {
+        "media_id": "L09.M1",
+        "notes_md": "Watch this narrated animation (39s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L09: Roofline model, critical batch size, and XLA kernel fusion."
+    },
+    {
+      "segment_id": "L09.S20",
+      "order": 20,
+      "start_min": 100,
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 4: MFU estimator & roofline gap decomposition",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O4"
+      ],
+      "concept_ids": [
+        "sys.xla_fusion_profiling",
+        "sys.roofline_model",
+        "train.flop_memory_arithmetic"
+      ],
+      "content": {
+        "exercise_id": "L09.EX4"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_09/exercises.py (target nanolm/profile.py; run with LAB_STARTER=1). In class: model_step_flops and compute_mfu. Homework: compute_hfu and decompose_step_gap, then a run on a mini nanolm step; stretch: format_roofline_markdown."
+    },
+    {
+      "segment_id": "L09.S21",
+      "order": 21,
+      "start_min": 113,
+      "duration_min": 4,
+      "kind": "quiz",
+      "title": "Exit check: critical batch size, MFU & stretch",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O2",
+        "L09.O4"
+      ],
+      "concept_ids": [
+        "sys.roofline_model",
+        "sys.xla_fusion_profiling"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L09.Q07",
+          "L09.Q08",
+          "L09.Q09",
+          "L09.Q10"
+        ]
+      },
+      "tutor_context": "Exit check: critical batch size on H100, MFU calculation, FP8 critical batch size stretch, and MFU vs HFU under remat stretch."
+    },
+    {
+      "segment_id": "L09.S22",
+      "order": 22,
+      "start_min": 117,
+      "duration_min": 3,
+      "kind": "recap",
+      "title": "Recap and the bridge to Lecture 10",
+      "tier": 4,
+      "objective_ids": [
+        "L09.O1",
+        "L09.O2",
+        "L09.O3",
+        "L09.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**What you can now do.**\n- Compare an H100 SXM (132 SMs, SMEM/L2, warp scheduling, ridge ≈ 295) and a TPU v5p (2 TensorCores, 128×128 MXUs, 64 MiB VMEM/TC, compiler DMA, ridge ≈ 166), and catch tile-padding and wave-quantization waste.\n- Compute arithmetic intensity for any Transformer op and the critical token batch size `M* = (b ÷ 2) · R_ridge`.\n- Inspect compiled XLA executables with `.cost_analysis()`, `.memory_analysis()`, and `.as_text()`, and time them honestly with warmup + `jax.block_until_ready()`.\n- Report MFU alongside HFU and decompose the gap to the roofline into actionable buckets.\n\n**Before Lecture 10.** Run `nanolm/profile.py` across sequence lengths `T ∈ {512, 2048, 8192}` and watch the memory-bound fraction grow. Skim the JAX Scaling Book's *All About TPUs* or *How to Think About GPUs* chapter.\n\n**Next: Lecture 10** attacks the biggest memory-bound row in your table—scaled dot-product attention—deriving online softmax and FlashAttention so the `T×T` score matrix never leaves on-chip SRAM."
+      },
+      "tutor_context": "Recap of L09 objectives and bridge to L10 FlashAttention."
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L09.M1",
+      "kind": "manim",
+      "title": "Roofline model, critical batch size, and XLA kernel fusion",
+      "file": "lecture_09/l09_roofline_critical_batch.mp4",
+      "duration_s": 39,
+      "alt": "Narrated Manim animation: Roofline model, critical batch size, and XLA kernel fusion.",
+      "bytes": 853712,
+      "transcript_md": "In Act 1, a log-log Roofline plot maps arithmetic intensity I (FLOPs/byte) against achieved TFLOP/s for NVIDIA H100 (989 TFLOP/s bf16, 3.35 TB/s HBM, ridge I_ridge ≈ 295 FLOPs/byte) alongside TPU v5p (459 TFLOP/s). Operations left of the ridge hit the slanted memory-bandwidth ceiling; operations to the right hit the flat compute roof. In Act 2, sweeping batch size B for a bf16 linear layer (I_bf16 = B) moves from B = 16 (54 TFLOP/s, memory-bound) to the critical batch size B_crit ≈ 295 tokens (ridge) and B = 1024 (989 TFLOP/s, compute-bound). In Act 3, eager execution shuttles RMSNorm, SiLU, and Add back and forth to HBM (6x read/write), whereas XLA kernel fusion merges them in SRAM (1x read/write), shifting arithmetic intensity rightward and raising MFU."
+    },
+    {
+      "media_id": "L09.M2",
+      "kind": "diagram",
+      "title": "XLA kernel fusion and accelerator roofline map",
+      "file": "lecture_09/l09_xla_fusion_roofline_map.png",
+      "alt": "Technical architecture diagram: XLA kernel fusion and accelerator roofline map.",
+      "bytes": 1000702
+    },
+    {
+      "media_id": "L09.V1",
+      "kind": "youtube",
+      "start_s": 0,
+      "end_s": 300,
+      "chapters": [],
+      "window_verified": false,
+      "alt": "GPU MODE Lecture 75 (ScaleML series): GPU programming fundamentals and the ThunderKittens kernel library.",
+      "title": "Lecture 75 [ScaleML Series] GPU Programming Fundamentals + ThunderKittens",
+      "youtube_id": "Cl2B_hmg4gA",
+      "url": "https://www.youtube.com/watch?v=Cl2B_hmg4gA",
+      "resource_id": "R.yt.Cl2B_hmg4gA",
+      "speaker": "GPU MODE",
+      "channel": "GPU MODE"
+    },
+    {
+      "media_id": "L09.V2",
+      "kind": "youtube",
+      "start_s": 0,
+      "end_s": 241,
+      "chapters": [
+        {
+          "t_s": 0,
+          "title": "Introduction to Systolic Arrays"
+        },
+        {
+          "t_s": 120,
+          "title": "Step-by-Step Data Flow"
+        },
+        {
+          "t_s": 148,
+          "title": "Matrix Multiplication"
+        },
+        {
+          "t_s": 195,
+          "title": "Real World Example TPU"
+        },
+        {
+          "t_s": 241,
+          "title": "Outro"
+        }
+      ],
+      "window_verified": true,
+      "alt": "Visual explainer of TPU MXU systolic arrays and weight-stationary dataflow.",
+      "title": "Systolic Arrays Explained: How AI Chips Work",
+      "youtube_id": "DzeTDFwGcIs",
+      "url": "https://www.youtube.com/watch?v=DzeTDFwGcIs",
+      "resource_id": "R.yt.DzeTDFwGcIs",
+      "speaker": "CodeLucky",
+      "channel": "CodeLucky"
+    },
+    {
+      "media_id": "L09.V3",
+      "kind": "youtube",
+      "start_s": 0,
+      "end_s": 240,
+      "chapters": [
+        {
+          "t_s": 0,
+          "title": "How batch size affects token cost and speed"
+        },
+        {
+          "t_s": 5572,
+          "title": "Deducing long context memory costs from API pricing"
+        }
+      ],
+      "window_verified": true,
+      "alt": "Reiner Pope interviewed by Dwarkesh Patel on training and serving frontier LLMs, rooflines, and hardware bandwidth.",
+      "title": "How GPT, Claude, and Gemini are actually trained and served – Reiner Pope",
+      "youtube_id": "xmkSf5IS-zw",
+      "url": "https://www.youtube.com/watch?v=xmkSf5IS-zw",
+      "resource_id": "R.yt.xmkSf5IS-zw",
+      "speaker": "Reiner Pope (with Dwarkesh Patel)",
+      "channel": "Dwarkesh Patel"
+    },
+    {
+      "media_id": "L09.V4",
+      "kind": "youtube",
+      "start_s": 980,
+      "end_s": 1220,
+      "chapters": [
+        {
+          "t_s": 0,
+          "title": "Building a multiply-accumulate from logic gates"
+        },
+        {
+          "t_s": 980,
+          "title": "Muxes and the cost of data movement"
+        },
+        {
+          "t_s": 1559,
+          "title": "How systolic arrays work"
+        }
+      ],
+      "window_verified": true,
+      "alt": "Reiner Pope blackboard lecture on chip design from the bottom up, systolic arrays, and hardware-software co-design.",
+      "title": "Chip design from the bottom up – Reiner Pope",
+      "youtube_id": "oIk3R-sMX5o",
+      "url": "https://www.youtube.com/watch?v=oIk3R-sMX5o",
+      "resource_id": "R.yt.oIk3R-sMX5o",
+      "speaker": "Reiner Pope (Blackboard Lecture)",
+      "channel": "Dwarkesh Patel"
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-roofline",
+      "kind": "book",
+      "title": "Intro to Rooflines (All About Rooflines)",
+      "url": "https://jax-ml.github.io/scaling-book/roofline/",
+      "verified": true,
+      "note": "Primary reference for arithmetic intensity, critical batch size, and ridge points."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-tpus",
+      "kind": "book",
+      "title": "All About TPUs",
+      "url": "https://jax-ml.github.io/scaling-book/tpus/",
+      "verified": true,
+      "note": "TPU MXU, VPU, VMEM, HBM, and 8×128 tile layout details."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-gpus",
+      "kind": "book",
+      "title": "How to Think About GPUs",
+      "url": "https://jax-ml.github.io/scaling-book/gpus/",
+      "verified": true,
+      "note": "GPU SMs, Tensor Cores, SMEM/L2 hierarchy, and comparison with TPUs."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-profiling",
+      "kind": "book",
+      "title": "How to Profile TPU Programs",
+      "url": "https://jax-ml.github.io/scaling-book/profiling/",
+      "verified": true,
+      "note": "Reading traces, HLO op profiles, and roofline gaps in JAX."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-transformers",
+      "kind": "book",
+      "title": "Transformers (How to Scale Your Model)",
+      "url": "https://jax-ml.github.io/scaling-book/transformers/",
+      "verified": true,
+      "note": "Exact per-layer Transformer FLOP and memory expressions."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-201-jit-html",
+      "kind": "doc",
+      "title": "JAX JIT Compilation",
+      "url": "https://docs.jax.dev/en/latest/201/jit.html",
+      "verified": true,
+      "note": "Lowering, compiling, and caching JAX executables."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-notebooks-common-gotchas-in-jax-html",
+      "kind": "doc",
+      "title": "JAX Sharp Bits (Common Gotchas)",
+      "url": "https://docs.jax.dev/en/latest/notebooks/Common_Gotchas_in_JAX.html",
+      "verified": true,
+      "note": "Section on asynchronous dispatch and `block_until_ready()`."
+    },
+    {
+      "resource_id": "R.arxiv.2211.05102",
+      "kind": "paper",
+      "title": "Efficiently Scaling Transformer Inference",
+      "url": "https://arxiv.org/abs/2211.05102",
+      "verified": true,
+      "authors": "Pope et al.",
+      "year": 2022,
+      "note": "Roofline accounting and MFU methodology (revisited in full in L21).",
+      "snippet_md": "Paraphrase: MFU divides observed model FLOP/s (from required FLOPs per token, excluding redundant work or remat) by peak hardware FLOP/s, paired with compute-vs-bandwidth roofline bounds."
+    },
+    {
+      "resource_id": "R.yt.Cl2B_hmg4gA",
+      "kind": "video",
+      "title": "Lecture 75 [ScaleML Series] GPU Programming Fundamentals + ThunderKittens",
+      "url": "https://www.youtube.com/watch?v=Cl2B_hmg4gA",
+      "verified": true,
+      "authors": "GPU MODE",
+      "youtube_id": "Cl2B_hmg4gA",
+      "note": "Full lecture on GPU programming fundamentals, continuing into the ThunderKittens kernel library; for after-class review.",
+      "channel": "GPU MODE"
+    },
+    {
+      "resource_id": "R.yt.DzeTDFwGcIs",
+      "kind": "video",
+      "title": "Systolic Arrays Explained: How AI Chips Work",
+      "url": "https://www.youtube.com/watch?v=DzeTDFwGcIs",
+      "verified": true,
+      "authors": "CodeLucky",
+      "year": 2026,
+      "youtube_id": "DzeTDFwGcIs",
+      "note": "Short visual walkthrough of weight-stationary systolic arrays.",
+      "channel": "CodeLucky"
+    },
+    {
+      "resource_id": "R.yt.xmkSf5IS-zw",
+      "kind": "video",
+      "title": "How GPT, Claude, and Gemini are actually trained and served – Reiner Pope",
+      "url": "https://www.youtube.com/watch?v=xmkSf5IS-zw",
+      "verified": true,
+      "authors": "Reiner Pope (with Dwarkesh Patel)",
+      "year": 2026,
+      "youtube_id": "xmkSf5IS-zw",
+      "note": "Systems-level discussion of rooflines, scale-up vs scale-out, and prefill vs decode.",
+      "channel": "Dwarkesh Patel"
+    },
+    {
+      "resource_id": "R.yt.oIk3R-sMX5o",
+      "kind": "video",
+      "title": "Chip design from the bottom up – Reiner Pope",
+      "url": "https://www.youtube.com/watch?v=oIk3R-sMX5o",
+      "verified": true,
+      "authors": "Reiner Pope (Blackboard Lecture)",
+      "year": 2026,
+      "youtube_id": "oIk3R-sMX5o",
+      "note": "Blackboard derivation from logic gates to MXUs and AI chip co-design.",
+      "channel": "Dwarkesh Patel"
+    },
+    {
+      "resource_id": "R.yt.7Ph9i1KYHxY",
+      "kind": "video",
+      "title": "Reiner Pope (MatX): Designing AI Chips From First Principles for LLMs",
+      "url": "https://www.youtube.com/watch?v=7Ph9i1KYHxY",
+      "verified": true,
+      "authors": "Reiner Pope (MatX)",
+      "year": 2026,
+      "youtube_id": "7Ph9i1KYHxY",
+      "note": "Optional: deep dive on HBM bandwidth vs FLOPs in LLM-optimized silicon.",
+      "channel": "Semi Doped"
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-deep-learning-with-9781633438880",
+      "kind": "book",
+      "title": "Deep Learning with JAX",
+      "url": "https://www.oreilly.com/library/view/deep-learning-with/9781633438880/",
+      "verified": true,
+      "authors": "Grigory Sapunov",
+      "note": "Optional: Ch 5 on compiling and profiling JAX code."
+    },
+    {
+      "resource_id": "R.web.cs336-playlist",
+      "kind": "doc",
+      "title": "Stanford CS336 Spring 2025 Official YouTube Playlist (Stanford Online)",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_",
+      "verified": true,
+      "note": "Optional companion: the official Stanford CS336 lecture series, including its GPUs lecture. Opens on YouTube; it is not playable in the in-app player."
+    },
+    {
+      "resource_id": "R.arxiv.2204.02311",
+      "kind": "paper",
+      "title": "PaLM: Scaling Language Modeling with Pathways",
+      "url": "https://arxiv.org/abs/2204.02311",
+      "verified": true,
+      "authors": "Chowdhery et al.",
+      "note": "§4.1 Training Efficiency & Appendix B define MFU and contrast it against HFU."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L09.EX1",
+      "title": "Accelerator specs, tile-padding waste & GPU wave quantization",
+      "objective_ids": [
+        "L09.O1"
+      ],
+      "concept_ids": [
+        "sys.accelerator_architecture",
+        "sys.roofline_model"
+      ],
+      "est_min": 11,
+      "homework_min": 0,
+      "difficulty": "warm-up",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/profile.py",
+      "suggested_test_class": "HardwareSpecTest",
+      "test_class": "HardwareSpecTest",
+      "functions": [
+        "ridge_point_flops_per_byte",
+        "padded_gemm_efficiency",
+        "tpu_padded_shape",
+        "gpu_wave_efficiency"
+      ],
+      "stretch_functions": [],
+      "brief_md": "Encode the hardware constants in `nanolm/profile.py` (extending L01.EX4) and quantify alignment waste before running a single benchmark.\n\n**In class (all four are short pure-Python helpers):** start with `ridge_point_flops_per_byte` and `padded_gemm_efficiency`, then `tpu_padded_shape` and `gpu_wave_efficiency`.\n\nFirst give L01's `(peak_flops, bandwidth)` pair named fields: a `HardwareSpec` named tuple with `peak_flops_per_s` and `hbm_bw_bytes_per_s`, and the constants `H100_SXM = HardwareSpec(989e12, 3.35e12)` and `TPU_V5P = HardwareSpec(459e12, 2.765e12)`. Every later `spec` argument in this lecture is one of these.\n\n- `ridge_point_flops_per_byte(spec)`: return `spec.peak_flops_per_s / spec.hbm_bw_bytes_per_s` for `H100_SXM` (`989e12`, `3.35e12`) and `TPU_V5P` (`459e12`, `2.765e12`).\n- `padded_gemm_efficiency(m, n, k, tile_m=128, tile_n=128, tile_k=128)`: fraction `(m·n·k) ÷ (pad(m)·pad(n)·pad(k))` of useful MXU FLOPs when each dimension is rounded up to its tile multiple.\n- `tpu_padded_shape(shape, sublanes=8, lanes=128)`: return a new tuple with the second-to-last axis padded to a multiple of `sublanes` and the last axis padded to a multiple of `lanes` (leaving leading axes unchanged; handle 1D tensors by padding to `lanes`).\n- `gpu_wave_efficiency(num_blocks, num_sms=132, blocks_per_sm=1)`: let `wave_cap = num_sms * blocks_per_sm` and `waves = ceil(num_blocks / wave_cap)`; return `num_blocks / (waves * wave_cap)`.",
+      "hints_md": "- Ceiling division with integers: `((x + t - 1) // t) * t` avoids float rounding errors.\n- Check `padded_gemm_efficiency(129, 129, 129)` → `(129/256)³ ≈ 0.128`—nearly 8× wasted FLOPs!\n- Check `gpu_wave_efficiency(136, 132)` → `136 / 264 ≈ 0.515` (a 4-block tail wastes almost an entire second wave).",
+      "done_when_md": "`HardwareSpecTest` passes against your code (`LAB_STARTER=1`): Checks verified by the bundled test suite:\n\n- `ridge_point_flops_per_byte(H100_SXM)` is `295.2` and `ridge_point_flops_per_byte(TPU_V5P)` is `166.0` (to one decimal).\n- `padded_gemm_efficiency(129, 129, 129)` is `0.128` (to three decimals) and `padded_gemm_efficiency(128, 256, 384) == 1.0`.\n- `tpu_padded_shape((3, 50257)) == (8, 50304)` and `tpu_padded_shape((50257,)) == (50304,)`, which is why GPT-2's 50,257-token vocabulary is commonly padded to 50,304.\n- `gpu_wave_efficiency(136, 132)` is `0.515` (to three decimals) and `gpu_wave_efficiency(132, 132) == 1.0`.",
+      "starter_file": "labs/lecture_09/exercises.py",
+      "test_file": "labs/lecture_09/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::HardwareSpecTest",
+      "test_command_cwd": "labs/lecture_09"
+    },
+    {
+      "exercise_id": "L09.EX2",
+      "title": "Per-op roofline analyzer for a full Transformer block",
+      "objective_ids": [
+        "L09.O2"
+      ],
+      "concept_ids": [
+        "sys.roofline_model",
+        "train.flop_memory_arithmetic",
+        "math.flop_counting"
+      ],
+      "est_min": 14,
+      "homework_min": 15,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/profile.py",
+      "suggested_test_class": "BlockRooflineTest",
+      "test_class": "BlockRooflineTest",
+      "functions": [
+        "critical_batch_tokens",
+        "attention_score_intensity",
+        "elementwise_intensity",
+        "block_roofline_report"
+      ],
+      "stretch_functions": [
+        "gqa_kv_proj_intensity"
+      ],
+      "brief_md": "Extend the L01 roofline helper so it classifies every major forward operation of an L07-style Transformer block (RMSNorm, GQA attention, SwiGLU MLP).\n\n**In class:** `critical_batch_tokens` and `attention_score_intensity`. **Homework:** `elementwise_intensity` and `block_roofline_report`, then the after-class `gqa_kv_proj_intensity`.\n\n- `critical_batch_tokens(spec, bytes_per_elem=2)`: return `(bytes_per_elem / 2.0) * ridge_point_flops_per_byte(spec)` (the large-`K,N` asymptote for `C[M,N] = A[M,K] @ B[K,N]`).\n- `attention_score_intensity(seq_len, head_dim, bytes_per_elem=2)`: for `S = Q @ Kᵀ` with `Q, K ∈ ℝ^(T×d_h)`, return `FLOPs ÷ bytes = (2·T²·d_h) ÷ (bytes_per_elem · (2·T·d_h + T²))`.\n- `elementwise_intensity(num_reads, num_writes, flops_per_elem, bytes_per_elem=2)`: return `flops_per_elem ÷ ((num_reads + num_writes) · bytes_per_elem)`.\n- `block_roofline_report(cfg, batch_size, seq_len, spec, bytes_per_elem=2)`: `cfg` is the L07 `ModelConfig`. Return a list of dicts (one each for `qkv_proj`, `attn_scores`, `attn_softmax`, `attn_value`, `out_proj`, `mlp_gate_up`, `mlp_act`, `mlp_down`, `rmsnorm_pair`), each containing `name`, `flops`, `bytes`, `intensity`, `t_math_s`, `t_mem_s`, `t_bound_s = max(t_math_s, t_mem_s)`, and `regime` (`'MEMORY_BOUND'` or `'COMPUTE_BOUND'`).\n- After class: `gqa_kv_proj_intensity`, the arithmetic intensity of the `wk` / `wv` projection alone, whose output width is `n_kv_heads · head_dim` rather than `d_model`.",
+      "hints_md": "- With GQA (`cfg.n_q_heads`, `cfg.n_kv_heads`, `cfg.head_dim`), `qkv_proj` maps `d_model → (n_q_heads + 2·n_kv_heads) · head_dim`.\n- Use standard conventions: `attn_softmax` reads `S` once and writes `P` once (2 tensor passes, ~5 FLOPs/elem); `rmsnorm` reads `x` once and writes `y` once (ignoring tiny 1D `weight`, ~4 FLOPs/elem, ×2 norms per block).\n- Sanity check: at `T = 4096, d_h = 128, b = 2`, `attention_score_intensity` ≈ `120.47` FLOPs/byte.",
+      "done_when_md": "`BlockRooflineTest` passes against your code (`LAB_STARTER=1`): Checks verified by the bundled test suite:\n\n- `critical_batch_tokens(H100_SXM)` is `295.2`, and `critical_batch_tokens(H100_SXM, bytes_per_elem=1)` is `147.6` (to one decimal).\n- `attention_score_intensity(4096, 128)` is `120.47` FLOPs/byte (to two decimals).\n- Homework: `elementwise_intensity(1, 1, 4.0)` is `1.0` FLOP/byte (one read, one write, 4 FLOPs per bf16 element).\n- Homework: `block_roofline_report` returns nine rows, each with `t_bound_s == max(t_math_s, t_mem_s)`. For a LLaMA-3-8B-like config (`d_model=4096, n_q_heads=32, n_kv_heads=8, d_ff=14336`) at `batch_size=1, seq_len=4096` on `H100_SXM`, `attn_scores` and `attn_softmax` are `MEMORY_BOUND` and `mlp_gate_up` is `COMPUTE_BOUND`.",
+      "starter_file": "labs/lecture_09/exercises.py",
+      "test_file": "labs/lecture_09/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::BlockRooflineTest",
+      "test_command_cwd": "labs/lecture_09"
+    },
+    {
+      "exercise_id": "L09.EX3",
+      "title": "HLO cost extraction & honest benchmarking",
+      "objective_ids": [
+        "L09.O3"
+      ],
+      "concept_ids": [
+        "sys.xla_fusion_profiling",
+        "jax.tracing_jit"
+      ],
+      "est_min": 13,
+      "homework_min": 15,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/profile.py",
+      "suggested_test_class": "XlaProfileTest",
+      "test_class": "XlaProfileTest",
+      "functions": [
+        "compile_stats",
+        "count_hlo_fusions",
+        "benchmark_median_s",
+        "compare_eager_vs_fused"
+      ],
+      "stretch_functions": [
+        "check_no_recompile"
+      ],
+      "brief_md": "Build the portable inspection helpers in `nanolm/profile.py` so every future lecture can query XLA directly and benchmark without async-dispatch traps.\n\n**In class:** `benchmark_median_s` and `compile_stats`. **Homework:** `count_hlo_fusions` and `compare_eager_vs_fused`, then the after-class `check_no_recompile`.\n\n- `compile_stats(fn, *example_args, static_argnums=())`: lower and compile `jax.jit(fn, static_argnums=static_argnums)` on `*example_args`, returning a dict with `flops` (float, 0.0 if absent), `bytes_accessed` (float, 0.0 if absent), `temp_bytes` (`memory_analysis().temp_size_in_bytes` if available else 0), `arg_bytes`, `output_bytes`, and `hlo_fusion_count`.\n- `count_hlo_fusions(hlo_text)`: count lines containing `= fusion(` or `fusion(` inside the `ENTRY` or full optimized HLO text (ignore comment lines starting with `//`).\n- `benchmark_median_s(fn, *args, warmup=3, iters=9)`: run `warmup` iterations calling `jax.block_until_ready`, then time `iters` iterations (each calling `jax.block_until_ready`), and return the median duration in seconds.\n- `compare_eager_vs_fused(fn, *args, warmup=2, iters=7)`: compare `fn` (eager) against `jax.jit(fn)` and return `{'eager_s': ..., 'jit_s': ..., 'speedup': eager_s / jit_s}`.\n- After class: `check_no_recompile` asserts that repeated calls with the same shapes and dtypes do not retrace (count traces with a Python side effect inside the function, which runs only while tracing).",
+      "hints_md": "- `compiled.cost_analysis()` can return `dict`, `list[dict]`, or `None` depending on JAX version/backend; normalize `list` by taking element `[0]` if non-empty.\n- `compiled.memory_analysis()` can return `None` on some backends—guard with `getattr(mem, 'temp_size_in_bytes', 0)` when `mem is not None`.\n- Remember to run `compare_eager_vs_fused` on a multi-op elementwise function like `rmsnorm` or `silu(a) * b` where fusion shines even on CPU.",
+      "done_when_md": "`XlaProfileTest` passes against your code (`LAB_STARTER=1`): Checks verified by the bundled test suite:\n\n- `benchmark_median_s` returns a positive float; with a call counter you can confirm it makes exactly `warmup` untimed and `iters` timed calls and reports the median of the timed ones (the 5th smallest of 9).\n- `compile_stats(lambda a, b: jax.nn.silu(a) * b, x, x)` returns a dict with the six keys `flops`, `bytes_accessed`, `temp_bytes`, `arg_bytes`, `output_bytes` and `hlo_fusion_count`, all non-negative, on CPU as well as on an accelerator.\n- Homework: `count_hlo_fusions` returns `2` for a text with two lines containing `= fusion(` plus one comment line starting with `//` that also mentions `fusion(`.\n- Homework: `compare_eager_vs_fused` returns positive `eager_s` and `jit_s`, and `speedup == eager_s / jit_s`.",
+      "starter_file": "labs/lecture_09/exercises.py",
+      "test_file": "labs/lecture_09/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::XlaProfileTest",
+      "test_command_cwd": "labs/lecture_09"
+    },
+    {
+      "exercise_id": "L09.EX4",
+      "title": "MFU estimator & roofline gap decomposition",
+      "objective_ids": [
+        "L09.O4"
+      ],
+      "concept_ids": [
+        "sys.xla_fusion_profiling",
+        "sys.roofline_model",
+        "train.flop_memory_arithmetic"
+      ],
+      "est_min": 13,
+      "homework_min": 15,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/profile.py",
+      "suggested_test_class": "MfuTest",
+      "test_class": "MfuTest",
+      "functions": [
+        "model_step_flops",
+        "compute_mfu",
+        "compute_hfu",
+        "decompose_step_gap"
+      ],
+      "stretch_functions": [
+        "format_roofline_markdown"
+      ],
+      "brief_md": "Finish `nanolm/profile.py` with honest MFU/HFU accounting and a waterfall breakdown of where step time goes.\n\n**In class:** `model_step_flops` and `compute_mfu`. **Homework:** `compute_hfu` and `decompose_step_gap`, then the after-class `format_roofline_markdown`.\n\n- `model_step_flops(n_params, batch_size, seq_len, n_layers=0, d_model=0, include_attn=True, causal=True)`: return `6·n_params·(batch_size·seq_len)` plus (when `include_attn=True`) `(0.5 if causal else 1.0) · 12 · n_layers · batch_size · seq_len² · d_model`.\n- `compute_mfu(model_flops, step_time_s, spec, num_chips=1)`: return `model_flops / (step_time_s * num_chips * spec.peak_flops_per_s)`.\n- `compute_hfu(model_flops, step_time_s, spec, remat_extra_flops=0.0, num_chips=1)`: same denominator, numerator `model_flops + remat_extra_flops`.\n- `decompose_step_gap(step_time_s, t_ideal_compute_s, t_mem_overhead_s, t_remat_s=0.0, t_comm_s=0.0)`: compute `t_residual_s = max(0.0, step_time_s - (t_ideal_compute_s + t_mem_overhead_s + t_remat_s + t_comm_s))` (host/padding/other) and return both raw seconds and fractions of `step_time_s` summing to 1.0.\n- After class: `format_roofline_markdown` renders the per-operation roofline rows and the gap decomposition as a Markdown table.",
+      "hints_md": "- Double-check units: `peak_flops_per_s` is in FLOP/s (not TFLOP/s), so `H100_SXM` is `989e12`.\n- Under full remat, `remat_extra_flops` equals one extra forward pass (`model_flops / 3.0`, i.e., `2·N` on top of `6·N`).\n- Verify `compute_hfu >= compute_mfu` always holds for `remat_extra_flops >= 0`.",
+      "done_when_md": "`MfuTest` passes against your code (`LAB_STARTER=1`): Checks verified by the bundled test suite:\n\n- `model_step_flops(1e9, 100, 500, include_attn=False)` is `3e14`, and `compute_mfu(3e14, 1.5, TPU_V5P)` is `0.4357` (to four decimals; the exit-quiz number).\n- With attention: `model_step_flops(1e9, 1, 1000, n_layers=10, d_model=1000, causal=True)` is `6e12 + 6e10` (the attention term is `0.5 · 12 · 10 · 1 · 1000² · 1000`).\n- Homework: `compute_hfu(m, t, spec, remat_extra_flops=m / 3.0)` equals `(4/3) · compute_mfu(m, t, spec)`, and `compute_hfu >= compute_mfu` for any non-negative extra.\n- Homework: `decompose_step_gap(1.0, 0.4, 0.3, 0.1, 0.1)` reports `t_residual_s ≈ 0.1` and fractions that sum to `1.0 ± 1e-9`.",
+      "starter_file": "labs/lecture_09/exercises.py",
+      "test_file": "labs/lecture_09/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::MfuTest",
+      "test_command_cwd": "labs/lecture_09"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L09.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L09.S09",
+      "objective_ids": [
+        "L09.O1"
+      ],
+      "concept_ids": [
+        "sys.accelerator_architecture"
+      ],
+      "prompt": "Which statement best contrasts an NVIDIA H100 SXM with a Google TPU v5p?",
+      "choices": [
+        "The TPU v5p has 132 warp-scheduled SMs with SMEM/L2 caches; the H100 has 2 compiler-scheduled TensorCores with MXUs and VMEM.",
+        "The H100 has 132 warp-scheduled SMs with SMEM/L2 caches; the TPU v5p has 2 compiler-scheduled TensorCores with MXUs and VMEM.",
+        "Both chips rely on identical hardware-managed L2 caches, and neither one exposes a software-managed scratchpad to the compiler.",
+        "The TPU v5p has a higher bf16 peak FLOP/s than the H100 SXM, but it has no HBM and streams its weights from host memory."
+      ],
+      "answer_index": 1,
+      "explanation": "H100 hides latency via hardware-scheduled warps across 132 SMs with caches plus SMEM; TPU v5p uses compiler-choreographed DMA into 64 MiB VMEM per TensorCore feeding 128×128 MXUs.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L09.Q02",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L09.S09",
+      "objective_ids": [
+        "L09.O2"
+      ],
+      "concept_ids": [
+        "sys.roofline_model"
+      ],
+      "prompt": "Compute the arithmetic intensity of the bf16 matmul `A[64, 4096] @ B[4096, 4096]` (reading A, B once and writing C once). Roughly where does it sit?",
+      "choices": [
+        "≈ 1 FLOP/byte (memory-bound on both chips)",
+        "≈ 16 FLOPs/byte (memory-bound on both chips)",
+        "≈ 62 FLOPs/byte (memory-bound on both chips)",
+        "≈ 320 FLOPs/byte (compute-bound on both chips)"
+      ],
+      "answer_index": 2,
+      "explanation": "I = (64·4096) ÷ (4096 + 128) ≈ 62.1 FLOPs/byte—well below both TPU v5p's ridge (166) and H100's ridge (295), so it is memory-bound on both.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L09.Q03",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L09.S09",
+      "objective_ids": [
+        "L09.O2"
+      ],
+      "concept_ids": [
+        "math.flop_counting"
+      ],
+      "prompt": "How many floating-point operations (counting multiply and add separately) does `A[512, 1024] @ B[1024, 2048]` perform?",
+      "choices": [
+        "≈ 2.15 × 10⁹ (2.15 GFLOPs)",
+        "≈ 1.07 × 10⁹ (1.07 GFLOPs)",
+        "≈ 4.29 × 10⁹ (4.29 GFLOPs)",
+        "≈ 1.05 × 10⁶ (1.05 MFLOPs)"
+      ],
+      "answer_index": 0,
+      "explanation": "2 · M · K · N = 2 · 512 · 1024 · 2048 = 2³¹ ≈ 2.15 × 10⁹ FLOPs.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L09.Q02"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.flop_counting"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.flop_counting",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L09.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L09.S15",
+      "objective_ids": [
+        "L09.O3"
+      ],
+      "concept_ids": [
+        "sys.xla_fusion_profiling"
+      ],
+      "prompt": "How does XLA kernel fusion speed up an elementwise chain like `silu(a) * b`?",
+      "choices": [
+        "It raises the accelerator's peak FLOP/s for the duration of the fused elementwise chain.",
+        "It skips the sigmoid for half of the elements, halving the FLOPs of the fused chain.",
+        "It caches the weights in SRAM permanently, so later steps never read them from HBM.",
+        "It keeps intermediates in registers/SRAM instead of round-tripping HBM, raising intensity."
+      ],
+      "answer_index": 3,
+      "explanation": "Fusion performs the same FLOPs while eliminating intermediate HBM round-trips, shrinking bytes moved and shifting the kernel rightward on the roofline.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L09.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L09.S15",
+      "objective_ids": [
+        "L09.O3"
+      ],
+      "concept_ids": [
+        "sys.xla_fusion_profiling",
+        "jax.tracing_jit"
+      ],
+      "prompt": "You wrap a huge jitted `train_step` in `t0 = time.perf_counter(); out = step(x); dt = time.perf_counter() - t0` and get 45 μs. What went wrong?",
+      "choices": [
+        "JAX dispatched the work asynchronously and returned early; you never called `jax.block_until_ready(out)`.",
+        "XLA proved the matmuls unused during fusion and deleted them, so the step really does take 45 μs.",
+        "`time.perf_counter()` returns milliseconds rather than seconds, so the true step time is 45 ms.",
+        "JAX skipped execution because `out` is bf16 and served a cached result for that dtype instead."
+      ],
+      "answer_index": 0,
+      "explanation": "JAX returns an asynchronous future-backed `Array` as soon as work is enqueued. Without `block_until_ready()`, you measure Python dispatch overhead, not device runtime.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L09.Q06",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L09.S15",
+      "objective_ids": [
+        "L09.O3"
+      ],
+      "concept_ids": [
+        "jax.tracing_jit"
+      ],
+      "prompt": "You call a `@jax.jit` function five times with input shape `(8, 512)` (each takes 0.4 ms) and once with `(8, 513)` (takes 180 ms). Why is call 6 slow?",
+      "choices": [
+        "513 columns overflow the L2 cache, so every later call would also take about 180 ms.",
+        "JAX flushes its compilation cache after every five calls and rebuilds the executable.",
+        "The new static shape `(8, 513)` missed the JIT cache, triggering a retrace and XLA recompile.",
+        "Odd-length tensors cannot be compiled, so the call fell back to the Python interpreter."
+      ],
+      "answer_index": 2,
+      "explanation": "JAX caches compiled executables by static shape and dtype. Changing 512 to 513 triggers a fresh trace and XLA compile on that call.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L09.Q05"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "jax.tracing_jit"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "jax.tracing_jit",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L09.Q07",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L09.S21",
+      "objective_ids": [
+        "L09.O2"
+      ],
+      "concept_ids": [
+        "sys.roofline_model"
+      ],
+      "prompt": "For a large bf16 projection `X[M, K] @ W[K, N]` with `K, N ≫ M`, roughly how many tokens `M` are needed to reach the compute-bound regime on an H100 SXM (ridge ≈ 295 FLOPs/byte)?",
+      "choices": [
+        "≈ 1 token",
+        "≈ 295 tokens",
+        "≈ 590 tokens",
+        "≈ 4,096 tokens"
+      ],
+      "answer_index": 1,
+      "explanation": "For bf16 (`b = 2`), `I ≈ (2/b)·M = M`, so the critical batch size `M* = R_ridge ≈ 295` tokens.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L09.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L09.S21",
+      "objective_ids": [
+        "L09.O4"
+      ],
+      "concept_ids": [
+        "sys.xla_fusion_profiling",
+        "train.flop_memory_arithmetic"
+      ],
+      "prompt": "A 1B-parameter model trains on 50,000 tokens per step in 1.5 s on one TPU v5p (459 TFLOP/s bf16 peak). Using the `6·N·B_tok` formula, what is its MFU?",
+      "choices": [
+        "≈ 14.5%",
+        "≈ 21.8%",
+        "≈ 43.6%",
+        "≈ 65.4%"
+      ],
+      "answer_index": 2,
+      "explanation": "Model FLOPs = 6·1e9·5e4 = 300 TFLOPs. Over 1.5 s that is 200 TFLOP/s; 200 ÷ 459 ≈ 43.6% MFU.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L09.Q09",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L09.S21",
+      "objective_ids": [
+        "L09.O2"
+      ],
+      "concept_ids": [
+        "sys.roofline_model",
+        "sys.accelerator_architecture"
+      ],
+      "prompt": "On H100 SXM, switching a huge projection (`K, N ≫ M`) from bf16 (989 TFLOP/s, 2 B/elem) to FP8 (1,979 TFLOP/s, 1 B/elem) doubles the ridge point (≈ 295 → ≈ 591) at fixed HBM bandwidth. How does the critical token batch size `M*` change?",
+      "choices": [
+        "It drops by 4× to ≈ 74 tokens.",
+        "It doubles to ≈ 591 tokens.",
+        "It halves to ≈ 148 tokens.",
+        "It stays at ≈ 296 tokens."
+      ],
+      "answer_index": 3,
+      "explanation": "With `b = 1`, each token triggers half the weight bytes so `I ≈ 2M`. Setting `2M* = 591` yields `M* ≈ 296`—unchanged!",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L09.Q07"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L09.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L09.S21",
+      "objective_ids": [
+        "L09.O4"
+      ],
+      "concept_ids": [
+        "sys.xla_fusion_profiling",
+        "train.flop_memory_arithmetic"
+      ],
+      "prompt": "Enabling full activation checkpointing (hardware FLOPs `8·N·D` instead of `6·N·D`) slows a compute-bound training step from 1.0 s to 1.33 s. What happens to MFU and HFU?",
+      "choices": [
+        "Both MFU and HFU rise by about 33% with the extra FLOPs.",
+        "MFU drops by about 25% while HFU stays roughly unchanged.",
+        "MFU stays roughly unchanged while HFU drops by about 25%.",
+        "Both MFU and HFU drop by about 25% with the slower step."
+      ],
+      "answer_index": 1,
+      "explanation": "MFU fixes the numerator at `6·N·D`, so a 4/3 longer step cuts MFU by 25%. HFU counts `8·N·D` recomputed FLOPs, so `8 / 1.33 ≈ 6` stays flat.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L09.Q07"
+          },
+          {
+            "type": "correct",
+            "quiz_id": "L09.Q08"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for L09, computed with course.json gap_policy at the mastery prior (0.3).",
+    "contrasts": [
+      {
+        "segment_id": "L09.S06",
+        "question": "Wait, what are FLOPs and what does 2mnk mean?",
+        "primary_concept_id": "math.flop_counting",
+        "probe": "definitional",
+        "t_lec": 4,
+        "t_q": 1,
+        "contrast_delta": 3,
+        "relation": "reviewed",
+        "gap_score": 2.1,
+        "severity": "severe",
+        "response": "Severe: explain multiply-add counting on a tiny 2×3 by 3×2 matmul, inject the `math.flop_counting` bridge card, check `math.vectors_matrices` via frontier diagnostic, and schedule a gate in the next dependent lecture."
+      },
+      {
+        "segment_id": "L09.S06",
+        "question": "What does 6ND mean here?",
+        "primary_concept_id": "train.flop_memory_arithmetic",
+        "probe": "definitional",
+        "t_lec": 4,
+        "t_q": 3,
+        "contrast_delta": 1,
+        "relation": "reviewed",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate: briefly recap 2·N forward + 4·N backward per token, inject the bridge card and two check questions, and add a warm-up in L12."
+      },
+      {
+        "segment_id": "L09.S11",
+        "question": "Why does jax.jit need a static shape?",
+        "primary_concept_id": "jax.tracing_jit",
+        "probe": "conceptual",
+        "t_lec": 4,
+        "t_q": 2,
+        "contrast_delta": 2,
+        "relation": "assumed",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate: remind the learner that XLA compiles fixed buffer layouts from traced shape/dtype metadata; inject a brief bridge card and check questions."
+      },
+      {
+        "segment_id": "L09.S06",
+        "question": "Why is the critical batch size equal to the ridge point in bf16?",
+        "primary_concept_id": "sys.roofline_model",
+        "probe": "conceptual",
+        "t_lec": 4,
+        "t_q": 4,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: walk through the cancellation of `2` in `(2·M·K·N) ÷ (2·K·N)` when `b = 2` and `K, N ≫ M`; record engagement, inject nothing."
+      },
+      {
+        "segment_id": "L09.S17",
+        "question": "How does fully sharded data parallelism work once we move to 8 chips?",
+        "primary_concept_id": "dist.data_parallel_fsdp",
+        "probe": "conceptual",
+        "t_lec": 4,
+        "t_q": 4,
+        "contrast_delta": 0,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: give a two-sentence preview that FSDP adds an ICI/NVLink all-gather + reduce-scatter term (`2·N·b ÷ BW_link`) compared against compute time; add a stretch card pointing to L13."
+      }
+    ]
+  }
+}

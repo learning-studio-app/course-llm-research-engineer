@@ -1,0 +1,1295 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L14",
+  "number": 14,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P4",
+  "title": "Tensor parallelism; automatic partitioning (GSPMD / Shardy) versus explicit `shard_map`",
+  "short_title": "Tensor parallelism, GSPMD and shard_map",
+  "subtitle": "Sharded-matmul algebra, Megatron-LM, compiler partitioning, and manual per-shard control",
+  "expected_tier": 4,
+  "duration_min": 120,
+  "summary": "Split the matmuls themselves across devices, first by annotating shardings and letting the compiler partition, then by writing the per-device program and its collectives explicitly.",
+  "builds_on": {
+    "lecture_ids": [
+      "L13"
+    ],
+    "math": "Sharded-matmul algebra: which axis is split determines whether you need an all-gather before or an all-reduce after.",
+    "mental_model": "`shard_map` is to devices what `vmap` is to batches: you write the per-shard function, JAX maps it over the mesh.",
+    "codebase": "Adds `nanolm/dist/tp.py` with both an annotated and an explicit tensor-parallel block, tested for equality with the single-device block."
+  },
+  "feeds_into": {
+    "lecture_id": "L15",
+    "handoff_md": "L15 keeps `nanolm/dist/tp.py` as the fast intra-layer axis and feeds `max_tp_degree` and `tp_layer_comm_time` (EX2) into `nanolm/dist/plan.py`. The `jax.shard_map` pattern (EX4) is reused directly in L15 to write Ring Attention (`lax.ppermute`); the EP exercise prices AllToAll dispatch."
+  },
+  "objectives": [
+    {
+      "objective_id": "L14.O1",
+      "bloom": "analyze",
+      "text": "Derive the communication needed to shard any matmul, an MLP (including SwiGLU), and a GQA attention layer along the model dimension, and compute the maximum profitable TP degree.",
+      "concept_ids": [
+        "dist.tensor_parallel",
+        "dist.sharding_collectives",
+        "tfm.transformer_block"
+      ]
+    },
+    {
+      "objective_id": "L14.O2",
+      "bloom": "apply",
+      "text": "Annotate shardings with `NamedSharding` and `with_sharding_constraint` so GSPMD / Shardy auto-partitions a Transformer block, and inspect compiled HLO to verify every inserted collective.",
+      "concept_ids": [
+        "dist.gspmd_shard_map",
+        "dist.tensor_parallel",
+        "jax.tracing_jit"
+      ]
+    },
+    {
+      "objective_id": "L14.O3",
+      "bloom": "apply",
+      "text": "Implement the same tensor-parallel MLP and attention layer with `jax.shard_map`, placing each collective explicitly and matching the auto-partitioned and single-device outputs.",
+      "concept_ids": [
+        "dist.gspmd_shard_map",
+        "dist.tensor_parallel",
+        "jax.vmap"
+      ]
+    },
+    {
+      "objective_id": "L14.O4",
+      "bloom": "evaluate",
+      "text": "Compare automatic partitioning (GSPMD / Shardy), JAX explicit sharding mode, and manual `shard_map`, and decide when to trust the compiler versus taking explicit collective control.",
+      "concept_ids": [
+        "dist.gspmd_shard_map",
+        "dist.tensor_parallel"
+      ]
+    }
+  ],
+  "teaches": [
+    "dist.tensor_parallel",
+    "dist.gspmd_shard_map"
+  ],
+  "previews": [],
+  "reviews": [
+    "dist.sharding_collectives",
+    "jax.vmap"
+  ],
+  "assumes": [
+    "dist.sharding_collectives",
+    "dist.data_parallel_fsdp",
+    "tfm.transformer_block",
+    "jax.vmap",
+    "jax.tracing_jit",
+    "sys.roofline_model"
+  ],
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 48,
+    "manim": 2,
+    "paper": 8,
+    "quiz": 10,
+    "reading": 29,
+    "recap": 3,
+    "video": 15
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "segment_id": "L14.S01",
+      "order": 1,
+      "start_min": 0,
+      "duration_min": 2,
+      "kind": "reading",
+      "title": "Orientation: splitting inside the matmul",
+      "tier": 4,
+      "objective_ids": [],
+      "concept_ids": [
+        "dist.tensor_parallel",
+        "dist.gspmd_shard_map"
+      ],
+      "content": {
+        "body_md": "**Why FSDP alone eventually hits a wall.** Suppose your global batch is capped at 2M tokens for optimization efficiency, and you want to train across 2,048 TPU v5p chips. Pure FSDP gives each chip only `b_local = 2,000,000 ÷ 2,048 ≈ 976` tokens — well below our Lecture 13 1-axis working anchor `C/W ≈ 4,590` (and even well below the Scaling Book’s peak 1-axis `C/W ≈ 2,550`)! Every chip would spend most of its time waiting on weight AllGathers. Even worse, one huge layer's activations can still overflow a single chip's HBM.\n\n**Tensor parallelism (TP)** fixes both by splitting the *hidden dimensions* of every layer across `tp` chips instead of shrinking `b_local`.\n\n**Plan.** A · Sharded-matmul algebra & Megatron-LM (0:00–0:55) → break → B · Automatic partitioning with GSPMD / Shardy (0:58–1:25) → C · Explicit `jax.shard_map` and the decision matrix (1:25–1:57) → recap."
+      },
+      "tutor_context": "Learner is reading the Lecture 14 motivation (why FSDP fails at small per-chip batch or huge activations) and session map."
+    },
+    {
+      "segment_id": "L14.S02",
+      "order": 2,
+      "start_min": 2,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Tensor parallelism and 5D concepts from first principles",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O1"
+      ],
+      "concept_ids": [
+        "dist.tensor_parallel"
+      ],
+      "content": {
+        "media_id": "L14.V1",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Draw a weight matrix and mark the split for column parallelism. What changes if you partition the input features instead?"
+      },
+      "tutor_context": "Video excerpt framing tensor parallelism alongside data parallelism."
+    },
+    {
+      "segment_id": "L14.S03",
+      "order": 3,
+      "start_min": 7,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Sharded-matmul algebra: the four cases of X @ W",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O1"
+      ],
+      "concept_ids": [
+        "dist.tensor_parallel",
+        "dist.sharding_collectives"
+      ],
+      "content": {
+        "body_md": "**Every parallelism strategy is a case of one equation.** Write a matmul in the JAX Scaling Book subscript notation, where a subscript names the mesh axis splitting that tensor dimension (e.g. `M_x` means axis `M` is sharded over mesh axis `x`):\n\n`In[B, D] · W[D, F] → Out[B, F]`\n\nGiven a single mesh axis `x` of size `N`, check four representative shardings of the operands:\n\n| Case | Sharded inputs | Required collective | Resulting output | Pattern |\n|---|---|---|---|---|\n| **1. Batch-sharded** | `In[B_x, D] · W[D, F]` | **None** | `Out[B_x, F]` | Pure DP |\n| **2. Output-sharded** (column-parallel) | `In[B, D] · W[D, F_x]` | **None** | `Out[B, F_x]` | Megatron 1st linear |\n| **3. Contracting-sharded** (row-parallel) | `In[B, D_x] · W[D_x, F]` | **AllReduce** (or **ReduceScatter**) after local matmul | `Out[B, F]` (or `Out[B_x, F]`) | Megatron 2nd linear |\n| **4. Mismatched / double-sharded** | `In[B_x, D] · W[D_x, F]` | **AllGather** `W` first → `In[B_x, D] · W[D, F]` | `Out[B_x, F]` | FSDP |\n\n**Why Case 3 produces a partial sum.** A dot product `∑ₖ X[b, k] · W[k, f]` splits cleanly into `N` partial sums `∑_{k ∈ shard r} X[b, k] · W[k, f]`. Each chip multiplies its `(B, D/N)` slice by its `(D/N, F)` slice to get a `(B, F)` matrix containing `1/N` of the terms. Summing across `x` with `AllReduce` gives the exact replicated `Out[B, F]`; replacing `AllReduce` with `ReduceScatter` along `B` (or `F`) gives a *sharded* exact output for **half** the bytes (`V/W` instead of `2·V/W`)!\n\n**And what about Case 4 if `W` is already sharded on `F` (`In[B_x, D] · W[D, F_x]`)?** The two operands cannot reuse the same mesh axis `x` for two independent output dimensions on one chip (that would leave only the diagonal blocks). One heuristic picks whichever tensor is smaller to **AllGather** first — `W` when weights are smaller than activations (FSDP), or `In` when activations are smaller than weights (weight-stationary TP).\n\n**2D composition is automatic.** Put FSDP on `x` and TP on `y`: `In[B_x, D] · W[D_x, F_y]` AllGathers `W` along `x` (FSDP) and executes Case 2 along `y` (TP) to produce `Out[B_x, F_y]`. One algebra, zero special cases.",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-sharding"
+        ]
+      },
+      "tutor_context": "Reading teaching the 4 sharded-matmul cases using subscript notation (DP, column-parallel, row-parallel, FSDP) and 2D composition.",
+      "prediction": {
+        "prompt_md": "Before reading: suppose X is sharded along its *contracting* dimension K (`X[B, K_x]`) and W is also sharded along K (`W[K_x, F]`). After each chip multiplies its local slices, what collective is required—and how many collectives are needed if instead X is replicated and W is sharded along output F (`W[K, F_x]`)?",
+        "hint_md": "In matmul, summing over K couples chunks across devices; multiplying by separate columns of W is embarrassingly parallel.",
+        "expected_key_idea_md": "Contracting-axis match `X[B, K_x] @ W[K_x, F]` produces partial sums of every output entry, requiring an **AllReduce** (or ReduceScatter) to combine them. Column-parallel `X[B, K] @ W[K, F_x]` produces distinct output columns `Y[B, F_x]` with **zero** communication!"
+      },
+      "proposition_ids": [
+        "P-dist-megatron-tp",
+        "P-dist-collective-cost"
+      ]
+    },
+    {
+      "segment_id": "L14.S04",
+      "order": 4,
+      "start_min": 12,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: Megatron tensor and sequence parallelism communication",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O1"
+      ],
+      "concept_ids": [
+        "dist.tensor_parallel",
+        "dist.sharding_collectives"
+      ],
+      "content": {
+        "media_id": "L14.M2",
+        "notes_md": "Study the diagram end-to-end (Megatron tensor and sequence parallelism communication), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L14: Megatron tensor and sequence parallelism communication.",
+      "prediction": {
+        "prompt_md": "Before inspecting the Megatron-LM TP diagram: why does Megatron-LM split the first MLP matrix column-wise and the second row-wise—instead of splitting BOTH column-wise or placing an AllGather right after the first matrix?",
+        "hint_md": "Ask where the element-wise activation (GeLU/SwiGLU) sits, and whether it commutes with a column split vs a partial sum.",
+        "expected_key_idea_md": "GeLU/SwiGLU is element-wise, so it runs directly on each device's column-sharded slice with zero communication; feeding that sharded activation straight into the row-parallel W_down matches its contracting axis, requiring only **one** AllReduce at the end of the entire MLP block (and one for attention)."
+      }
+    },
+    {
+      "segment_id": "L14.S05",
+      "order": 5,
+      "start_min": 14,
+      "duration_min": 10,
+      "kind": "exercise",
+      "title": "Exercise 1: Sharded-matmul algebra verifier",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O1"
+      ],
+      "concept_ids": [
+        "dist.tensor_parallel",
+        "dist.sharding_collectives"
+      ],
+      "content": {
+        "exercise_id": "L14.EX1"
+      },
+      "tutor_context": "Guide the in-class sketch of classify_sharded_matmul. Full implementation: classify_sharded_matmul, verify_matmul_case."
+    },
+    {
+      "segment_id": "L14.S06",
+      "order": 6,
+      "start_min": 24,
+      "duration_min": 4,
+      "kind": "paper",
+      "title": "Paper: Megatron-LM intra-layer model parallelism (Shoeybi et al.)",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O1"
+      ],
+      "concept_ids": [
+        "dist.tensor_parallel",
+        "tfm.transformer_block"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§3, *Model Parallel Transformers*):** splitting a two-layer MLP `Y = GeLU(X·A)·B` along `A`'s columns (Case 2) lets every GPU compute its own slice of `GeLU(X·A)` with **zero** communication because `GeLU` is elementwise. Next, splitting `B` along its rows (Case 3) immediately consumes that column-sharded hidden state, producing partial sums that merge via **one** AllReduce. Pairing column-parallel then row-parallel eliminates the synchronization that would otherwise be required between the two linears.\n\n**Multi-head attention follows the same rule.** Heads are independent, so `W_q, W_k, W_v` are column-parallel (each GPU owns `n_q_heads / tp` complete heads, including their local softmax), and the output projection `W_o` is row-parallel followed by one AllReduce.\n\n**Forward/backward conjugate operators `f` and `g`:** define `f` as the identity in forward and AllReduce in backward, and `g` as AllReduce in forward and the identity in backward. Each Transformer block wraps attention and MLP as `g(row(act(col(f(X)))))`, paying **2 AllReduces in forward and 2 AllReduces in backward** (4 per layer total).\n\n**Hands-on replication prompt (Shoeybi et al. §3, Fig. 3):** Manually split a `(4, 8)` input and `(8, 16) → (16, 8)` MLP across 2 column/row shards in NumPy/JAX, verify `max|Y_tp − Y_ref| < 1e-6` with exactly one AllReduce on `[B, T, D]`, and contrast its byte volume against placing an AllGather after `W_1`.",
+        "attribution": "Shoeybi, Patwary, Puri, LeGresley, Casper & Catanzaro, Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism, arXiv:1909.08053, §3. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.1909.08053",
+        "section": "§3 Model Parallel Transformers"
+      },
+      "tutor_context": "Paraphrased excerpt of Megatron-LM §3: column-parallel then row-parallel MLP, head-sharded attention, and conjugate operators f/g.",
+      "proposition_ids": [
+        "P-dist-megatron-tp"
+      ]
+    },
+    {
+      "segment_id": "L14.S07",
+      "order": 7,
+      "start_min": 28,
+      "duration_min": 7,
+      "kind": "reading",
+      "title": "Modern Megatron TP: SwiGLU, GQA, Sequence Parallelism, and the TP roof",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O1"
+      ],
+      "concept_ids": [
+        "dist.tensor_parallel",
+        "dist.sharding_collectives",
+        "tfm.transformer_block"
+      ],
+      "content": {
+        "body_md": "**Adapting Megatron-LM to the L07 modern block.**\n- **SwiGLU MLP:** `silu(X @ W_gate) * (X @ W_up)` uses two column-parallel projections `W_gate[D, F_y]` and `W_up[D, F_y]`. Both `silu` and `*` are elementwise, so still zero communication! `W_down[F_y, D]` is row-parallel, followed by 1 AllReduce.\n- **GQA (Grouped-Query Attention):** `W_q` is sharded across query heads (`n_q % tp == 0`), and `W_k, W_v` are sharded across KV heads (`n_kv % tp == 0`). If `tp > n_kv` (e.g. `n_kv = 8` on `tp = 16`), KV heads are *replicated* across subgroups of size `tp / n_kv`, wasting KV bandwidth and memory — a hard practical ceiling on `tp`.\n- **Embeddings and LM head (vocab-parallel):** the `(V_vocab, D)` table is sharded along `V_vocab` (`P('tp', None)`). In forward, each chip zeroes out-of-range token IDs and AllReduces the looked-up embedding; at the LM head, cross-entropy uses a tiny 2-scalar AllReduce (global max and global log-sum-exp) instead of gathering the full `(B, T, V_vocab)` logits!\n\n**Sequence Parallelism (SP) for the residual stream.** Plain Megatron-LM leaves `X[B, T, D]` *replicated* on every TP chip across RMSNorm and residual adds, wasting `tp×` activation memory. Replace `AllReduce` with `ReduceScatter` (along `S`) after `W_down`/`W_o`, run RMSNorm locally on `X[B, S_y, D]`, and `AllGather` (along `S`) right before `W_qkv`/`W_gate,W_up`. Remember `AllReduce = ReduceScatter + AllGather`: **exact same total bytes (`4·T·D` per MLP in bf16), `tp×` smaller residual activations!**\n\n**The TP roofline: batch size cancels, width `F` decides!** For `N_tok = B·T` tokens, hidden size `D`, and SwiGLU width `F` (3 matrices: gate, up, down):\n- Forward MLP compute per chip: `T_math = 3 · (2·T·D·F) / (tp · C) = 6·T·D·F / (tp · C)`.\n- Forward AllReduce (or RS + AG) of `V = 2·T·D` bf16 bytes: `T_comm ≈ 2 · (2·T·D) / W = 4·T·D / W`.\n\nNotice **`T` cancels completely**! Setting `T_math ≥ T_comm` gives the maximum overlapped TP degree:\n\n`tp ≤ 1.5 · F / (C / W)` (or `tp ≤ F / (C / W)` for a 2-matrix GELU MLP).\n\nPlug in Llama-3-70B (`F = 28,672`): using our L13 1-axis working anchor (`W = 100e9` B/s, `C/W ≈ 4,590`), `tp ≤ 1.5 × 28,672 / 4,590 ≈ 9.4` → `tp = 8` fits cleanly (at the Scaling Book’s raw `1.8e11` B/s peak per axis, `C/W ≈ 2,550`, giving `tp ≤ 16.9`)! On H100 NVLink (`C/W ≈ 2,198`), `tp = 8` (one full node) easily fits. Over 50 GB/s InfiniBand (`C/W = 19,780`), `tp ≤ 2.1` → **never run TP across nodes over slow Ethernet/IB** unless forced by memory or decoding latency.",
+        "resource_ids": [
+          "R.arxiv.1909.08053",
+          "R.web.jax-ml-github-io-scaling-book-training"
+        ]
+      },
+      "tutor_context": "Reading covering SwiGLU, GQA divisibility, vocab-parallel LM head, Megatron Sequence Parallelism (RS+AG), and the TP overlap bound tp <= 1.5*F/(C/W)."
+    },
+    {
+      "segment_id": "L14.S08",
+      "order": 8,
+      "start_min": 35,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: sharded matmuls and Megatron-LM TP",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O1"
+      ],
+      "concept_ids": [
+        "dist.tensor_parallel",
+        "dist.sharding_collectives"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L14.Q01",
+          "L14.Q02",
+          "L14.Q03"
+        ]
+      },
+      "tutor_context": "Check Megatron reductions, the memory effect of sequence parallelism and partial sums in a split contraction."
+    },
+    {
+      "segment_id": "L14.S09",
+      "order": 9,
+      "start_min": 38,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 2: TP communication cost and max profitable TP degree",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O1"
+      ],
+      "concept_ids": [
+        "dist.tensor_parallel",
+        "dist.sharding_collectives"
+      ],
+      "content": {
+        "exercise_id": "L14.EX2"
+      },
+      "tutor_context": "Guide the in-class sketch of max_tp_degree. Full implementation: tp_mlp_roofline, max_tp_degree, tp_layer_comm_time, residual_activation_bytes. Optional: tp_fsdp_joint_roofline."
+    },
+    {
+      "segment_id": "L14.S10",
+      "order": 10,
+      "start_min": 50,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Efficient large-scale LLM training with Megatron-LM",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O1"
+      ],
+      "concept_ids": [
+        "dist.tensor_parallel"
+      ],
+      "content": {
+        "media_id": "L14.V2",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Trace a Megatron-style MLP on two devices. Predict which projection produces partial sums and which produces distinct features."
+      },
+      "tutor_context": "Short video excerpt on Megatron-LM deployment on multi-GPU clusters."
+    },
+    {
+      "segment_id": "L14.S11",
+      "order": 11,
+      "start_min": 55,
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: global view → compiler → per-device view",
+      "tier": 4,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes off-screen. So far we derived *what* TP must do. In the second hour we compare the two ways to write it in JAX: letting GSPMD / Shardy insert collectives automatically, versus writing the per-device program explicitly with `jax.shard_map`."
+      },
+      "tutor_context": "Mid-lecture break before GSPMD/Shardy vs shard_map."
+    },
+    {
+      "segment_id": "L14.S12",
+      "order": 12,
+      "start_min": 58,
+      "duration_min": 4,
+      "kind": "paper",
+      "title": "Paper: GSPMD automatic partitioning (Xu et al.)",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O2"
+      ],
+      "concept_ids": [
+        "dist.gspmd_shard_map"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§3 *Tensor Sharding and Auto Completion* & §4 *The SPMD Partitioner*):** instead of requiring authors to rewrite every layer for each parallelism strategy, GSPMD compiles a single global HLO graph using a two-phase pass:\n\n1. **Sharding propagation:** starting from a sparse set of user annotations (inputs, outputs, and optional intermediate `Sharding` hints), the compiler pushes sharding specs forward and backward through operators until every tensor gets a placement.\n2. **SPMD partitioning:** the compiler lowers each annotated global op into the equivalent local op executed identically on every device (Single Program, Multiple Data), inserting `AllGather`, `ReduceScatter`, `AllReduce`, `AllToAll`, or `CollectivePermute` wherever an operand's actual sharding differs from what the op needs, plus halo/masking logic for reductions.\n\n**Modern successor — Shardy:** OpenXLA replaced legacy GSPMD's heuristic propagation with **Shardy**, an MLIR-based partitioner that decomposes propagation into fine-grained sub-axes, preserves user-priority tiers, and offers deterministic, inspectable conflict resolution when two annotations disagree.\n\n**Modern JAX Explicit Mode (`AxisType.Explicit`):** Alongside Shardy (`AxisType.Auto`), JAX’s Explicit sharding mode tracks shardings in array types at trace time so unintended resharding fails loudly before compilation—bridging automatic GSPMD and manual `jax.shard_map`.",
+        "attribution": "Xu, Lee, Chen, Hechtman, Huang, Joshi, Krikun, Lepikhin, Ly, Maggioni, Pang, Shazeer, Wang, Wang, Wu & Chen, GSPMD: General and Scalable Parallelization for ML Computation Graphs, arXiv:2105.04663, §3–§4 (with modern Shardy context). Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2105.04663",
+        "section": "§3 Tensor Sharding and Auto Completion & §4 The SPMD Partitioner"
+      },
+      "tutor_context": "Paraphrased excerpt of GSPMD §2–§3 explaining sharding propagation and SPMD partitioning, plus OpenXLA Shardy context.",
+      "prediction": {
+        "prompt_md": "Before reading GSPMD: you annotate only the input batch and weight matrices of a Transformer and leave 200 intermediate tensors unannotated. How does GSPMD avoid requiring manual annotations on all 200 ops—and why might an engineer still inspect HLO or switch to `shard_map`?",
+        "hint_md": "Think about compiler sharding propagation heuristics vs silent suboptimal resharding.",
+        "expected_key_idea_md": "GSPMD runs a sharding-completion pass that propagates annotations forward and backward through HLO ops, choosing matching shardings and inserting collectives automatically. However, if a constraint is missing or ambiguous, it can silently insert expensive AllGathers/reshards—so engineers audit HLO and reach for explicit `shard_map` when exact collective placement matters."
+      },
+      "proposition_ids": [
+        "P-dist-gspmd-vs-shardmap"
+      ]
+    },
+    {
+      "segment_id": "L14.S13",
+      "order": 13,
+      "start_min": 62,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Automatic partitioning in JAX: constraints and reading HLO",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O2"
+      ],
+      "concept_ids": [
+        "dist.gspmd_shard_map",
+        "dist.tensor_parallel",
+        "jax.tracing_jit"
+      ],
+      "content": {
+        "body_md": "**Writing Megatron-LM TP with zero manual collectives.** With 2D mesh `('fsdp', 'tp')` of shape `(2, 4)`, you keep the exact single-device SwiGLU forward pass and sprinkle `jax.lax.with_sharding_constraint` (a no-op at runtime mathematically, a hard hint to the partitioner) at key activation boundaries:\n\n```python\nimport jax\nimport jax.numpy as jnp\nfrom jax.sharding import NamedSharding, PartitionSpec as P\n\nshape = (2, 4)\nmesh = jax.make_mesh(shape, ('fsdp', 'tp'),\n                     axis_types=(jax.sharding.AxisType.Auto,) * len(shape))\nS = lambda *spec: NamedSharding(mesh, P(*spec))\n\ndef swiglu_auto_tp(x, w_gate, w_up, w_down):\n    # x: (B, T, D) sharded on ('fsdp', None, None)  [or 'tp' on T for SP!]\n    x = jax.lax.with_sharding_constraint(x, S('fsdp', None, None))\n    gate = jax.nn.silu(x @ w_gate)          # w_gate: ('fsdp', 'tp') → gate: ('fsdp', None, 'tp')\n    up   = x @ w_up                         # w_up:   ('fsdp', 'tp') → up:   ('fsdp', None, 'tp')\n    h = jax.lax.with_sharding_constraint(gate * up, S('fsdp', None, 'tp'))\n    out = h @ w_down                        # target: reduce the TP partial sums\n    return jax.lax.with_sharding_constraint(out, S('fsdp', None, None))\n```\n\n**Notice `w_down`'s spec `('tp', 'fsdp')`!** Because `w_down` has shape `(F, D)`, its contracting axis `F` is sharded on `'tp'` (matching `h`'s last axis) while its output axis `D` is sharded on `'fsdp'`. You never put two dimensions of the same matrix on the same mesh axis.\n\n**Trust, but verify the HLO.** Automatic partitioning occasionally surprises you — for example, inserting a silent `all-gather` on a huge intermediate activation instead of a tiny weight if you omit one constraint. Always audit the compiled executable:\n\n```python\ncompiled = jax.jit(\n    swiglu_auto_tp,\n    in_shardings=(S('fsdp', None, None), S('fsdp', 'tp'), S('fsdp', 'tp'), S('tp', 'fsdp')),\n    out_shardings=S('fsdp', None, None),\n).lower(x, w_gate, w_up, w_down).compile()\n\nhlo = compiled.as_text()\nfor line in hlo.splitlines():\n    if any(op in line for op in ('all-reduce(', 'all-gather(', 'reduce-scatter(')):\n        print(line.strip())\n```\n\n**Inspecting JAX's three sharding modes:**\n1. **Auto (`AxisType.Auto`):** `jax.sharding.Mesh` defaults to Auto; `jax.make_mesh` defaults to Explicit since JAX 0.9. Request Auto explicitly for these examples. GSPMD/Shardy chooses intermediate shardings subject to constraints; check actual gathers in HLO and overlap in a trace.\n2. **Explicit (`AxisType.Explicit`):** every array's sharding becomes part of its **static JAX type** during tracing (`print(jax.typeof(x))` writes the axis per split dimension, e.g. `bfloat16[32,4096@tp]`, and `repr` wraps it as `ShapedArray(bfloat16[32,4096@tp])`), so ambiguous ops raise a trace-time error instead of silently inserting an unexpected reshard.\n3. **Manual (`jax.shard_map` / `AxisType.Manual`):** you see only the local shard and write every collective yourself.",
+        "resource_ids": [
+          "R.web.docs-jax-dev-en-latest-sharding-html",
+          "R.web.jax-ml-github-io-scaling-book-jax-stuff"
+        ]
+      },
+      "tutor_context": "Reading showing auto-partitioned SwiGLU TP with with_sharding_constraint, HLO collective verification, and JAX's Auto vs Explicit vs Manual sharding modes."
+    },
+    {
+      "segment_id": "L14.S14",
+      "order": 14,
+      "start_min": 67,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: Megatron tensor parallelism and sequence parallelism",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O2"
+      ],
+      "concept_ids": [
+        "dist.gspmd_shard_map",
+        "dist.tensor_parallel",
+        "jax.tracing_jit"
+      ],
+      "content": {
+        "media_id": "L14.M1",
+        "notes_md": "Watch this narrated animation (38s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L14: Megatron tensor parallelism and sequence parallelism."
+    },
+    {
+      "segment_id": "L14.S15",
+      "order": 15,
+      "start_min": 69,
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 3: Auto-partitioned TP Transformer block + HLO audit",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O2"
+      ],
+      "concept_ids": [
+        "dist.gspmd_shard_map",
+        "dist.tensor_parallel",
+        "jax.tracing_jit"
+      ],
+      "content": {
+        "exercise_id": "L14.EX3"
+      },
+      "tutor_context": "Guide the in-class sketch of auto_tp_block_shardings. Full implementation: auto_tp_swiglu, auto_tp_gqa, auto_tp_block_shardings."
+    },
+    {
+      "segment_id": "L14.S16",
+      "order": 16,
+      "start_min": 82,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: GSPMD, Shardy, and sharding constraints",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O2"
+      ],
+      "concept_ids": [
+        "dist.gspmd_shard_map",
+        "jax.vmap"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L14.Q04",
+          "L14.Q05",
+          "L14.Q06"
+        ]
+      },
+      "tutor_context": "Two baseline questions on with_sharding_constraint and duplicate mesh axes, plus a remedial jax.vmap question before introducing shard_map."
+    },
+    {
+      "segment_id": "L14.S17",
+      "order": 17,
+      "start_min": 85,
+      "duration_min": 7,
+      "kind": "reading",
+      "title": "Explicit partitioning with jax.shard_map: vmap over devices",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O3",
+        "L14.O4"
+      ],
+      "concept_ids": [
+        "dist.gspmd_shard_map",
+        "dist.tensor_parallel",
+        "jax.vmap"
+      ],
+      "content": {
+        "body_md": "**`shard_map` is `vmap` across hardware axes.** Just as `jax.vmap` lets you write a function over a *single* example and maps it across the batch dimension, `jax.shard_map` lets you write a function over a *single device's local shard* and maps it across the named axes of a `Mesh`. Outside `shard_map`, arrays are global `jax.Array`s. Inside `shard_map`, **their rank stays the same, and every sharded dimension is divided by the mesh axis size** — and **zero** hidden collectives are ever inserted.\n\n```python\nfrom functools import partial\nimport jax\nimport jax.numpy as jnp\nfrom jax.sharding import PartitionSpec as P\n\n# Note: in older JAX releases import from jax.experimental.shard_map\ndef make_shard_map_swiglu(mesh):\n    @partial(\n        jax.shard_map,\n        mesh=mesh,\n        in_specs=(P(None, None, None), P(None, 'tp'), P(None, 'tp'), P('tp', None)),\n        out_specs=P(None, None, None),\n    )\n    def fn(x_local, w_gate_local, w_up_local, w_down_local):\n        # x_local: (B, T, D); w_gate_local, w_up_local: (D, F/tp); w_down_local: (F/tp, D)\n        h = jax.nn.silu(x_local @ w_gate_local) * (x_local @ w_up_local)\n        partial_out = h @ w_down_local\n        return jax.lax.psum(partial_out, axis_name='tp')   # explicit AllReduce!\n    return fn\n```\n\n**Sequence-parallel variant (replace 1 AllReduce with AG + RS):**\n- Change input/output specs to `P(None, 'tp', None)` (each chip holds `T/tp` tokens).\n- First line: `x_full = jax.lax.all_gather(x_local, 'tp', axis=1, tiled=True)`.\n- Last line: `return jax.lax.psum_scatter(partial_out, 'tp', scatter_dimension=1, tiled=True)`.\n\n**How `jax.grad` automatically differentiates `shard_map` collectives.** Every collective has a linear-algebra transpose! When JAX computes the VJP of `fn`:\n- Under `jax.shard_map`'s default `check_vma=True`, `lax.psum` dispatches to `psum_invariant` (variant → invariant AllReduce), whose transpose is `pvary` — a **zero-communication** no-op invariant → variant cast, not a second AllReduce (and not a network broadcast). The backward AllReduce comes from transposing the invariant → variant `pvary` fan-out of the replicated input `x_local` (whose transpose is `psum_invariant`), giving the 4 AllReduces per block (2 fwd + 2 bwd). Only with `check_vma=False` (legacy `pmap`-style `psum`) is `psum` self-adjoint (`psum` ↔ `psum`).\n- `lax.all_gather` ↔ `lax.psum_scatter` (the transpose of gathering shards is reduce-scattering their gradients, and vice versa!).\n- `lax.ppermute` (ring shift by `+1`) ↔ `lax.ppermute` (ring shift by `−1`).\n- `lax.all_to_all` ↔ `lax.all_to_all` (with inverse source/target axes).\n\n**Nesting `shard_map` and `jit`:** always put `@jax.jit` *outside* `jax.shard_map`, and compose `shard_map` with `Pallas` kernels (L11) inside — which is how production stacks call per-device FlashAttention inside Ring Attention (L15) and hand-scheduled **collective matmuls** (chunking `all_gather` and overlapping each chunk with the next matmul tile in a loop).",
+        "resource_ids": [
+          "R.web.docs-jax-dev-en-latest-notebooks-shard-map-html",
+          "R.web.jax-ml-github-io-scaling-book-jax-stuff"
+        ]
+      },
+      "tutor_context": "Reading teaching jax.shard_map with exact TP and SP SwiGLU code, VJP transposes of collectives (all_gather <-> psum_scatter, ppermute), and composing with jit and Pallas."
+    },
+    {
+      "segment_id": "L14.S18",
+      "order": 18,
+      "start_min": 92,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Revisit: choosing parallelism for slow links",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O1",
+        "L14.O4"
+      ],
+      "concept_ids": [
+        "dist.tensor_parallel",
+        "dist.gspmd_shard_map"
+      ],
+      "content": {
+        "media_id": "L14.V3",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Revisit the CMU lecture from L13 with a specific topology in mind. For a cluster with slower links between nodes, compare the traffic from splitting a layer with the traffic from splitting a stack of layers."
+      },
+      "tutor_context": "Revisit: choosing parallelism for slow links. Revisit the CMU lecture from L13 with a specific topology in mind. For a cluster with slower links between nodes, compare the traffic from splitting a layer with the traffic from splitting a stack of layers."
+    },
+    {
+      "segment_id": "L14.S19",
+      "order": 19,
+      "start_min": 97,
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 4: Explicit shard_map TP MLP & attention matching auto-TP",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O3"
+      ],
+      "concept_ids": [
+        "dist.gspmd_shard_map",
+        "dist.tensor_parallel",
+        "jax.vmap"
+      ],
+      "content": {
+        "exercise_id": "L14.EX4"
+      },
+      "tutor_context": "Guide the in-class sketch of make_shard_map_swiglu. Full implementation: make_shard_map_swiglu, make_shard_map_sp_swiglu, make_shard_map_gqa. Optional: make_shard_map_2d_swiglu."
+    },
+    {
+      "segment_id": "L14.S20",
+      "order": 20,
+      "start_min": 110,
+      "duration_min": 3,
+      "kind": "reading",
+      "title": "When to trust GSPMD / Shardy versus writing shard_map",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O4"
+      ],
+      "concept_ids": [
+        "dist.gspmd_shard_map",
+        "dist.tensor_parallel"
+      ],
+      "content": {
+        "body_md": "**A practical decision matrix used by production JAX teams:**\n\n| Criterion | Auto (GSPMD / Shardy) | Explicit Sharding (`AxisType.Explicit`) | Manual (`jax.shard_map`) |\n|---|---|---|---|\n| **Code change to switch DP ↔ FSDP ↔ TP** | Config / `PartitionSpec` only | Config + explicit `reshard` calls | Rewrite collectives inside body |\n| **Risk of silent unexpected reshard** | Medium (must inspect HLO/XProf) | Low (trace-time type error) | Zero (only calls you wrote) |\n| **Custom overlap (Ring Attention, collective matmul, EP)** | Hard / fragile | Hard | First-class |\n| **Calling Pallas kernels on local shards** | Limited | Limited | Required standard pattern |\n\n**Rule of thumb.** Start with **Auto (GSPMD/Shardy)** (plus `with_sharding_constraint` and HLO checks) for standard dense DP, FSDP, and Megatron TP — that covers 90% of a MaxText model. Drop into **`shard_map`** for the exact kernels where automatic partitioning cannot express the algorithm or leaves MFU on the table: Ring Attention, async collective matmuls, ragged MoE AllToAll dispatch, and custom Pallas attention.",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-jax-stuff",
+          "R.web.docs-jax-dev-en-latest-notebooks-shard-map-html"
+        ]
+      },
+      "tutor_context": "Short synthesis comparing Auto (GSPMD/Shardy), Explicit Sharding, and shard_map with a rule of thumb."
+    },
+    {
+      "segment_id": "L14.S21",
+      "order": 21,
+      "start_min": 113,
+      "duration_min": 4,
+      "kind": "quiz",
+      "title": "Exit check: shard_map, autodiff of collectives, and 2D FSDP+TP",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O1",
+        "L14.O3",
+        "L14.O4"
+      ],
+      "concept_ids": [
+        "dist.gspmd_shard_map",
+        "dist.tensor_parallel"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L14.Q07",
+          "L14.Q08",
+          "L14.Q09",
+          "L14.Q10"
+        ]
+      },
+      "tutor_context": "Check local shard shapes, manual control, the transpose of AllGather and scaling TP communication with batch size."
+    },
+    {
+      "segment_id": "L14.S22",
+      "order": 22,
+      "start_min": 117,
+      "duration_min": 3,
+      "kind": "recap",
+      "title": "Recap and the bridge to Lecture 15",
+      "tier": 4,
+      "objective_ids": [
+        "L14.O1",
+        "L14.O2",
+        "L14.O3",
+        "L14.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**What you can now do.**\n\n- Classify any sharded matmul `In · W` into its required collective (none, AllReduce/ReduceScatter, or AllGather).\n- Shard SwiGLU, GQA, and the vocab-parallel LM head with Megatron-LM TP and Sequence Parallelism (4 AllReduces or equivalent RS+AG per layer), and compute `tp ≤ 1.5·F/(C/W)`.\n- Partition a Transformer block automatically with GSPMD/Shardy and audit the compiled HLO for unexpected collectives.\n- Write the identical block manually with `jax.shard_map`, verify both forward and backward equality, and choose the right partitioning mode for each sub-component.\n\n**Before Lecture 15.** Complete the 2D `('fsdp', 'tp')` `shard_map` stretch in EX4 and read the `shard_map` tutorial's autodiff section.\n\n**Next: Lecture 15.** Even with FSDP + TP, we cannot stretch TP across slow cross-node links, fit 1M-token sequences into one device's attention workspace, or shard 256 sparse MoE experts cleanly. Lecture 15 adds **pipeline, context (Ring Attention), and expert parallelism** — and models a dense `(dp, fsdp, tp, pp, cp)` plan in `nanolm/dist/plan.py`, with an optional MoE extension."
+      },
+      "tutor_context": "Recap of Lecture 14 and handoff to Lecture 15 (PP, CP, EP, and 5D planning)."
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L14.M1",
+      "kind": "manim",
+      "title": "Megatron tensor parallelism and sequence parallelism",
+      "file": "lecture_14/l14_tensor_parallel_sp.mp4",
+      "duration_s": 38,
+      "alt": "Narrated Manim animation: Megatron tensor parallelism and sequence parallelism.",
+      "bytes": 758572,
+      "transcript_md": "In Act 1, Megatron-LM tensor parallelism splits the first MLP weight W1 column-wise across ranks [W_1a, W_1b] from replicated input [T, d]; because SiLU is elementwise, H = [SiLU(X W_1a), SiLU(X W_1b)] executes locally with zero communication. In Act 2, splitting the second matrix W2 row-wise pairs each rank’s hidden slice with its matching rows, producing partial sums Y = H_a W_2a + H_b W_2b merged by a single NVLink/ICI AllReduce. In Act 3, Sequence Parallelism replaces that AllReduce with ReduceScatter into T/TP slices across norms/residuals and AllGather back to full T—keeping the same communication bytes while cutting norm activation memory by 1/TP, expressed via GSPMD (auto) or shard_map (explicit)."
+    },
+    {
+      "media_id": "L14.M2",
+      "kind": "diagram",
+      "title": "Megatron tensor and sequence parallelism communication",
+      "file": "lecture_14/l14_megatron_tp_sp_communication.png",
+      "alt": "Technical architecture diagram: Megatron tensor and sequence parallelism communication.",
+      "bytes": 812964
+    },
+    {
+      "media_id": "L14.V1",
+      "kind": "youtube",
+      "title": "Building a distributed training framework from first principles",
+      "youtube_id": "XoGvCBRnwLs",
+      "url": "https://www.youtube.com/watch?v=XoGvCBRnwLs",
+      "resource_id": "R.yt.XoGvCBRnwLs",
+      "start_s": 0,
+      "end_s": 300,
+      "speaker": "Umar Jamil",
+      "window_verified": false,
+      "chapters": [],
+      "alt": "Umar Jamil building a distributed training framework from first principles covering DP, TP, PP, CP, EP, FSDP, and HSDP."
+    },
+    {
+      "media_id": "L14.V2",
+      "kind": "youtube",
+      "title": "Efficient Large-Scale Language Model Training on GPU Clusters",
+      "youtube_id": "MO_CESBOXgo",
+      "url": "https://www.youtube.com/watch?v=MO_CESBOXgo",
+      "resource_id": "R.yt.MO_CESBOXgo",
+      "start_s": 0,
+      "end_s": 300,
+      "speaker": "Data+AI Summit",
+      "window_verified": false,
+      "chapters": [],
+      "alt": "Data+AI Summit talk on Megatron-LM tensor parallelism and scaling language models across GPU clusters."
+    },
+    {
+      "media_id": "L14.V3",
+      "kind": "youtube",
+      "title": "CMU Advanced NLP Spring 2025 (16): Parallelism and Scaling",
+      "youtube_id": "Mpg1YJfAEH0",
+      "url": "https://www.youtube.com/watch?v=Mpg1YJfAEH0",
+      "resource_id": "R.yt.Mpg1YJfAEH0",
+      "start_s": 0,
+      "end_s": 300,
+      "speaker": "CMU LTI",
+      "window_verified": false,
+      "chapters": [],
+      "alt": "CMU 11-711 lecture on distributed LLM training, parallelism dimensions, and scaling systems."
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.arxiv.1909.08053",
+      "kind": "paper",
+      "title": "Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism",
+      "url": "https://arxiv.org/abs/1909.08053",
+      "verified": true,
+      "authors": "Shoeybi et al.",
+      "year": 2019,
+      "note": "§3 defines column-parallel and row-parallel MLP/attention blocks and the f/g conjugate operators.",
+      "snippet_md": "Paraphrase: pairing column-parallel and row-parallel linear layers avoids intermediate synchronization and reduces tensor-parallel communication to two AllReduces in forward and two in backward per Transformer layer."
+    },
+    {
+      "resource_id": "R.arxiv.2105.04663",
+      "kind": "paper",
+      "title": "GSPMD: General and Scalable Parallelization for ML Computation Graphs",
+      "url": "https://arxiv.org/abs/2105.04663",
+      "verified": true,
+      "authors": "Xu et al.",
+      "year": 2021,
+      "note": "§2–§3 cover sharding propagation and SPMD partitioning from sparse annotations.",
+      "snippet_md": "Paraphrase: GSPMD propagates sparse user sharding annotations across the full HLO graph and lowers each global op to a single per-device SPMD program with compiler-inserted collectives."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-notebooks-shard-map-html",
+      "kind": "doc",
+      "title": "JAX shard_map Manual Parallelism",
+      "url": "https://docs.jax.dev/en/latest/notebooks/shard_map.html",
+      "verified": true,
+      "note": "Canonical tutorial on jax.shard_map, in_specs/out_specs, collectives, and autodiff."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-jax-stuff",
+      "kind": "book",
+      "title": "All About JAX (Programming TPUs in JAX)",
+      "url": "https://jax-ml.github.io/scaling-book/jax-stuff/",
+      "verified": true,
+      "note": "Compares GSPMD/Shardy auto-partitioning and shard_map with runnable TPU/GPU patterns."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-sharding",
+      "kind": "book",
+      "title": "Sharded Matmuls (Sharded Matrices and How to Multiply Them)",
+      "url": "https://jax-ml.github.io/scaling-book/sharding/",
+      "verified": true,
+      "note": "The four sharded-matmul cases and subscript notation used in Block A."
+    },
+    {
+      "resource_id": "R.yt.XoGvCBRnwLs",
+      "kind": "video",
+      "title": "Building a distributed training framework from first principles",
+      "url": "https://www.youtube.com/watch?v=XoGvCBRnwLs",
+      "verified": true,
+      "authors": "Umar Jamil",
+      "year": 2026,
+      "youtube_id": "XoGvCBRnwLs",
+      "note": "Full video implementing every parallelism dimension from scratch."
+    },
+    {
+      "resource_id": "R.yt.MO_CESBOXgo",
+      "kind": "video",
+      "title": "Efficient Large-Scale Language Model Training on GPU Clusters",
+      "url": "https://www.youtube.com/watch?v=MO_CESBOXgo",
+      "verified": true,
+      "authors": "Data+AI Summit",
+      "year": 2021,
+      "youtube_id": "MO_CESBOXgo",
+      "note": "Overview of Megatron-LM tensor and pipeline parallelism."
+    },
+    {
+      "resource_id": "R.yt.Mpg1YJfAEH0",
+      "kind": "video",
+      "title": "CMU Advanced NLP Spring 2025 (16): Parallelism and Scaling",
+      "url": "https://www.youtube.com/watch?v=Mpg1YJfAEH0",
+      "verified": true,
+      "authors": "CMU LTI",
+      "year": 2025,
+      "youtube_id": "Mpg1YJfAEH0",
+      "note": "Lecture on scaling dimensions and trade-offs."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-training",
+      "kind": "book",
+      "title": "Training (How to Parallelize a Transformer for Training)",
+      "url": "https://jax-ml.github.io/scaling-book/training/",
+      "verified": true,
+      "note": "Tensor parallelism roofline and collective-matmul overlap sections."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-sharding-html",
+      "kind": "doc",
+      "title": "JAX Distributed Arrays & Automatic Sharding",
+      "url": "https://docs.jax.dev/en/latest/sharding.html",
+      "verified": true,
+      "note": "Reference for with_sharding_constraint and Auto vs Explicit sharding modes."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-deep-learning-with-9781633438880",
+      "kind": "book",
+      "title": "Deep Learning with JAX",
+      "url": "https://www.oreilly.com/library/view/deep-learning-with/9781633438880/",
+      "verified": true,
+      "authors": "Grigory Sapunov",
+      "note": "Ch 8 (Using tensor sharding)."
+    },
+    {
+      "resource_id": "R.yt.1t7kIy3ls7I",
+      "kind": "video",
+      "title": "Distributed Training Explained: DDP, Tensor Parallelism, Pipeline Parallelism & FSDP #genai #AI #LLM",
+      "url": "https://www.youtube.com/watch?v=1t7kIy3ls7I",
+      "verified": true,
+      "year": 2026,
+      "youtube_id": "1t7kIy3ls7I",
+      "note": "Optional side-by-side explainer of DDP, TP, PP, and FSDP."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L14.EX1",
+      "title": "Sharded-matmul algebra verifier",
+      "objective_ids": [
+        "L14.O1"
+      ],
+      "concept_ids": [
+        "dist.tensor_parallel",
+        "dist.sharding_collectives"
+      ],
+      "est_min": 10,
+      "homework_min": 0,
+      "difficulty": "warm-up",
+      "test_class": "ShardedMatmulTest",
+      "functions": [
+        "classify_sharded_matmul",
+        "verify_matmul_case"
+      ],
+      "stretch_functions": [],
+      "brief_md": "**In class (10 min):** sketch `classify_sharded_matmul` and trace one example. **Independent implementation:** allow another 30–45 min for the full specification and checks below; this is outside the lecture. No homework block is reserved.\n\nStart `nanolm/dist/tp.py` by turning the 4-case sharded-matmul table into code and verifying each case numerically on 8 simulated devices. Use the Auto mesh helper from L13.\n\n- `classify_sharded_matmul(x_spec, w_spec, x_bytes=0, w_bytes=0)`: for 2D `PartitionSpec`s over a single optional mesh axis `'x'` (each entry is `'x'` or `None`, never both `'x'` in the same matrix), return a tuple `(collective, out_spec)` where `collective` is one of `'none'`, `'all-reduce'`, `'all-gather-x'`, or `'all-gather-w'`. For fully replicated inputs return `('none', P(None, None))`. For `(P(None, 'x'), P(None, 'x'))` gather the input and preserve the column split. For `(P('x', None), P(None, 'x'))`, pick `'all-gather-w'` if `w_bytes <= x_bytes` else `'all-gather-x'`.\n- `verify_matmul_case(x, w, x_spec, w_spec, mesh)`: place `x` and `w`, execute `jax.jit(lambda a, b: a @ b)(x, w)`, and return `(output_sharding_spec, max_abs_err)` against the unsharded reference.",
+      "hints_md": "- Check all 4 core pairs: `(P('x', None), P(None, None)) -> ('none', P('x', None))`, `(P(None, None), P(None, 'x')) -> ('none', P(None, 'x'))`, `(P(None, 'x'), P('x', None)) -> ('all-reduce', P(None, None))`, `(P('x', None), P('x', None)) -> ('all-gather-w', P('x', None))`.\n- Also handle `(P(None, 'x'), P(None, None))` → `'all-gather-x'` and `(P(None, None), P('x', None))` → `'all-gather-w'`.\n- Compare `max_abs_err` in float32 (expect `< 1e-4`).",
+      "done_when_md": "`ShardedMatmulTest` passes against your code (`LAB_STARTER=1`): Self-check: For a split contraction predict a replicated output via AllReduce; for column-parallel weights and a replicated input predict a column-sharded output without a reduction. Compare fp32 values within `1e-4` and note any alternative compiler layout.",
+      "starter_file": "labs/lecture_14/exercises.py",
+      "test_file": "labs/lecture_14/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::ShardedMatmulTest",
+      "test_command_cwd": "labs/lecture_14",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "ShardedMatmulTest",
+      "target_module": "nanolm/dist/tp.py"
+    },
+    {
+      "exercise_id": "L14.EX2",
+      "title": "TP communication cost and maximum profitable TP degree",
+      "objective_ids": [
+        "L14.O1"
+      ],
+      "concept_ids": [
+        "dist.tensor_parallel",
+        "dist.sharding_collectives"
+      ],
+      "est_min": 12,
+      "homework_min": 10,
+      "difficulty": "core",
+      "test_class": "TpCostTest",
+      "functions": [
+        "tp_mlp_roofline",
+        "max_tp_degree",
+        "tp_layer_comm_time",
+        "residual_activation_bytes"
+      ],
+      "stretch_functions": [
+        "tp_fsdp_joint_roofline"
+      ],
+      "brief_md": "**In class (12 min):** sketch `max_tp_degree` and trace one example. **Independent implementation:** allow another 30–45 min for the full specification and checks below; this is outside the lecture. The 10 min homework block starts the optional extension.\n\nReusing the collective cost helpers from L13, price Megatron-LM TP across real model widths and interconnects.\n\n- `tp_mlp_roofline(tokens, d_model, d_ff, tp, peak_flops, bw_bps, swiglu=True, act_bytes=2)`: return `(t_math_s, t_comm_s)` for one forward MLP pass (3 matmuls if `swiglu` else 2; exact `((tp−1)/tp)` factor in AllReduce of `act_bytes * tokens * d_model`).\n- `max_tp_degree(d_ff, peak_flops, bw_bps, n_kv_heads=None, swiglu=True)`: compute the large-`tp` overlap ceiling `factor * d_ff / (peak_flops / bw_bps)` (`factor = 1.5` for SwiGLU, `1.0` for standard 2-matrix MLP), capped by `n_kv_heads` when supplied to avoid KV-head replication; return the largest power of 2 `≥ 1` at or below the cap.\n- `tp_layer_comm_time(tokens, d_model, tp, bw_bps, act_bytes=2)`: total step (fwd + bwd) TP communication time for one Transformer layer (4 AllReduces of `act_bytes * tokens * d_model` bytes each).\n- `residual_activation_bytes(tokens, d_model, tp, sequence_parallel=False, act_bytes=2)`: per-chip bytes for one residual-stream tensor (divided by `tp` when `sequence_parallel=True`).\n- After class: `tp_fsdp_joint_roofline` combines the TP activation estimate with the L13 FSDP weight and gradient estimates. Report which link limits each plan.",
+      "hints_md": "- Sanity check: Llama-3-70B (`d_ff=28672`, `n_kv_heads=8`) on TPU v5p 1-axis (`459e12`, `100e9`) → raw bound `≈ 9.37`, largest power of 2 `= 8`.\n- Same model on H100 over 50 GB/s InfiniBand (`989e12`, `50e9`) → raw bound `≈ 2.17`, largest power of 2 `= 2`.\n- When `tp == 1`, `t_comm_s` and `tp_layer_comm_time` must both be `0.0`.",
+      "done_when_md": "`TpCostTest` passes against your code (`LAB_STARTER=1`): Self-check: At `d_ff=28672` and eight KV heads, get 8 on the one-axis TPU example and 2 over H100 InfiniBand. At `tp=1` both TP communication estimates must vanish.",
+      "starter_file": "labs/lecture_14/exercises.py",
+      "test_file": "labs/lecture_14/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::TpCostTest",
+      "test_command_cwd": "labs/lecture_14",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "TpCostTest",
+      "target_module": "nanolm/dist/tp.py"
+    },
+    {
+      "exercise_id": "L14.EX3",
+      "title": "Auto-partitioned TP Transformer block and HLO audit",
+      "objective_ids": [
+        "L14.O2"
+      ],
+      "concept_ids": [
+        "dist.gspmd_shard_map",
+        "dist.tensor_parallel",
+        "jax.tracing_jit"
+      ],
+      "est_min": 13,
+      "homework_min": 0,
+      "difficulty": "core",
+      "test_class": "AutoTpTest",
+      "functions": [
+        "auto_tp_swiglu",
+        "auto_tp_gqa",
+        "auto_tp_block_shardings"
+      ],
+      "stretch_functions": [],
+      "brief_md": "**In class (13 min):** sketch `auto_tp_block_shardings` and trace one example. **Independent implementation:** allow another 60–90 min for the full specification and checks below; this is outside the lecture. No homework block is reserved.\n\nWrite the auto-partitioned Megatron-LM SwiGLU and GQA attention block in `nanolm/dist/tp.py` on `mesh = jax.make_mesh((2, 4), ('fsdp', 'tp'), axis_types=(jax.sharding.AxisType.Auto,) * 2)`. For the L07 `ModelConfig` use `n_q_heads=8, n_kv_heads=4` so all KV groups fit this TP degree; require `n_q_heads % n_kv_heads == 0` and `n_kv_heads % tp == 0`. Slice one layer from the stacked parameters. For this exercise only, view each flat Q/K/V output as `(heads, head_dim)` and the output projection input the same way. Retain the original parameter keys. This exercise uses plain causal GQA (no RoPE or QK-norm) to isolate the sharding constraints; compare forward and `jax.grad` against an unsharded fp32 reference of the same plain GQA and SwiGLU block.\n\n- `auto_tp_block_shardings(mesh)`: return a dict of `NamedSharding`s for `wq: ('fsdp', 'tp', None)`, `wk: ('fsdp', 'tp', None)`, `wv: ('fsdp', 'tp', None)`, `wo: ('tp', None, 'fsdp')` (head axis sharded on `'tp'`), `w_gate: ('fsdp', 'tp')`, `w_up: ('fsdp', 'tp')`, `w_down: ('tp', 'fsdp')`, and `P()` for each norm scale.\n- `auto_tp_swiglu(x, params, mesh, sequence_parallel=False)`: apply `silu(x @ w_gate) * (x @ w_up) @ w_down` with `jax.lax.with_sharding_constraint` matching `('fsdp', 'tp' if sequence_parallel else None, None)` at entry/exit and `('fsdp', None, 'tp')` on the hidden state.\n- `auto_tp_gqa(x, params, mesh, sequence_parallel=False)`: implement causal GQA with `jnp.einsum`, `with_sharding_constraint` on `q, k, v` (head axis on `'tp'`), and replicated/SP output.\n- Look for `all-reduce` with ordinary TP and `reduce-scatter` + `all-gather` with SP. Record the actual lowering: XLA's `ReduceScatterCreator` pass runs on GPU/TPU backends rather than CPU, so the 8-CPU HLO may emit `all-reduce` plus slicing instead of `reduce-scatter`. Verify forward and `jax.grad` against the unsharded fp32 plain GQA / SwiGLU reference on a small input within `1e-5`.",
+      "hints_md": "- Reshape `q` to `(B, T, n_kv, group_size, d_h)` so the `n_kv` axis carries the `'tp'` sharding and each chip owns whole KV groups with zero cross-chip head communication.\n- When `sequence_parallel=True`, make sure `T` is divisible by `mesh.shape['tp']`.\n- Use `count_hlo_collectives` from `L13.EX3` to verify the inserted ops.",
+      "done_when_md": "`AutoTpTest` passes against your code (`LAB_STARTER=1`): Self-check: On the `(2, 4)` mesh compare tiny fp32 outputs and gradients against the unsharded baseline within `1e-5` with and without SP. Record actual HLO operations and explain any differences from your prediction.",
+      "starter_file": "labs/lecture_14/exercises.py",
+      "test_file": "labs/lecture_14/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::AutoTpTest",
+      "test_command_cwd": "labs/lecture_14",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "AutoTpTest",
+      "target_module": "nanolm/dist/tp.py"
+    },
+    {
+      "exercise_id": "L14.EX4",
+      "title": "Explicit shard_map TP MLP and GQA attention",
+      "objective_ids": [
+        "L14.O3"
+      ],
+      "concept_ids": [
+        "dist.gspmd_shard_map",
+        "dist.tensor_parallel",
+        "jax.vmap"
+      ],
+      "est_min": 13,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "ShardMapTpTest",
+      "functions": [
+        "make_shard_map_swiglu",
+        "make_shard_map_sp_swiglu",
+        "make_shard_map_gqa"
+      ],
+      "stretch_functions": [
+        "make_shard_map_2d_swiglu"
+      ],
+      "brief_md": "**In class (13 min):** sketch `make_shard_map_swiglu` and trace one example. **Independent implementation:** allow another 60–90 min for the full specification and checks below; this is outside the lecture. The 15 min homework block starts the optional extension.\n\nRewrite the exact same TP layers using `jax.shard_map` on a 1D `'tp'` mesh (size 4 or 8) with explicit collectives. As in EX3, choose a KV-head count divisible by the TP degree, using 4 KV heads on 4 devices or 8 on 8.\n\n- `make_shard_map_swiglu(mesh)`: decorate with `jax.shard_map`, compute local `silu(x @ w_gate) * (x @ w_up) @ w_down`, and reduce with `jax.lax.psum(..., 'tp')`.\n- `make_shard_map_sp_swiglu(mesh)`: accept and return `P(None, 'tp', None)` activations; call `jax.lax.all_gather(x, 'tp', axis=1, tiled=True)` before the first matmuls and `jax.lax.psum_scatter(partial_out, 'tp', scatter_dimension=1, tiled=True)` after `w_down`.\n- `make_shard_map_gqa(mesh)`: shard `wq, wk, wv` along the KV/head axis, run local causal attention on each shard's heads, project with row-sharded `wo`, and sum with `jax.lax.psum(..., 'tp')`.\n- Verify forward values AND gradients with respect to `(x, w_gate, w_up, w_down)` match `auto_tp_*` and the single-device reference to `1e-5`.\n- After class: `make_shard_map_2d_swiglu` combining explicit `'fsdp'` weight `all_gather` / `psum_scatter` with `'tp'` on a `(2, 4)` mesh.",
+      "hints_md": "- Always check local tensor shapes inside `shard_map`: `x` is still rank 3 `(B, T, D)` (or `(B, T//tp, D)` for SP), never rank 2.\n- Remember `tiled=True` on `all_gather` and `psum_scatter` concatenates/splits along the chosen existing axis instead of inserting a new leading axis of size `tp`.\n- Do not call `lax.psum` manually on gradients — wrap the returned `shard_map` function in `jax.jit(jax.value_and_grad(...))` and let JAX transpose the collectives for you.",
+      "done_when_md": "`ShardMapTpTest` passes against your code (`LAB_STARTER=1`): Self-check: At `tp=4`, check SP takes `(2, 128, 512)` to local `(2, 32, 512)`. Compare the three manual implementations and gradients with the unsharded fp32 reference within `1e-5`.",
+      "starter_file": "labs/lecture_14/exercises.py",
+      "test_file": "labs/lecture_14/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::ShardMapTpTest",
+      "test_command_cwd": "labs/lecture_14",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "ShardMapTpTest",
+      "target_module": "nanolm/dist/tp.py"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L14.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L14.S08",
+      "objective_ids": [
+        "L14.O1"
+      ],
+      "concept_ids": [
+        "dist.tensor_parallel"
+      ],
+      "prompt": "In standard Megatron-LM tensor parallelism (without Sequence Parallelism), how many AllReduces execute per Transformer layer across one full forward + backward pass?",
+      "choices": [
+        "1 (0 fwd, 1 bwd)",
+        "2 (1 fwd, 1 bwd)",
+        "4 (2 fwd, 2 bwd)",
+        "8 (4 fwd, 4 bwd)"
+      ],
+      "answer_index": 2,
+      "explanation": "Attention and MLP each need 1 AllReduce in forward (after the row-parallel projection) and 1 AllReduce in backward (on the input gradient): 2 + 2 = 4 per layer.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L14.Q02",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L14.S08",
+      "objective_ids": [
+        "L14.O1"
+      ],
+      "concept_ids": [
+        "dist.tensor_parallel"
+      ],
+      "prompt": "How does adding Megatron Sequence Parallelism (replacing each AllReduce with ReduceScatter + AllGather along the sequence axis) change total communication bytes and residual-stream activation memory?",
+      "choices": [
+        "Same communication bytes; residual activations shrink by `tp×`",
+        "Halves communication bytes; residual activations unchanged",
+        "Doubles communication bytes; residual activations shrink by `tp×`",
+        "Halves communication bytes; residual activations shrink by `tp×`"
+      ],
+      "answer_index": 0,
+      "explanation": "AllReduce decomposes into ReduceScatter + AllGather with the exact same total bytes; inserting RMSNorm between them shards residual activations `tp`-way.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L14.Q03",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L14.S08",
+      "objective_ids": [
+        "L14.O1"
+      ],
+      "concept_ids": [
+        "dist.sharding_collectives"
+      ],
+      "prompt": "When computing `In[B, D_x] @ W[D_x, F]` (both operands split along the shared contracting axis `D`), what does each device hold immediately after its local matmul?",
+      "choices": [
+        "A `1/N` slice of the rows of `Out`",
+        "A `1/N` slice of the columns of `Out`",
+        "The complete, exact `Out[B, F]`",
+        "A full `(B, F)` partial sum over local `D`"
+      ],
+      "answer_index": 3,
+      "explanation": "Splitting the summation index `D` produces a full-shaped `(B, F)` partial sum on every chip; summing them with AllReduce yields the exact dot products.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L14.Q01"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "dist.sharding_collectives"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "dist.sharding_collectives",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L14.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L14.S16",
+      "objective_ids": [
+        "L14.O2"
+      ],
+      "concept_ids": [
+        "dist.gspmd_shard_map"
+      ],
+      "prompt": "What does `jax.lax.with_sharding_constraint(x, sharding)` do to the mathematical values and compiled placement of `x`?",
+      "choices": [
+        "Preserves values; constrains layout",
+        "Reshapes values to match the device grid",
+        "Returns a host copy instead of a device array",
+        "Prevents kernel fusion but leaves layout free"
+      ],
+      "answer_index": 0,
+      "explanation": "`with_sharding_constraint` is a mathematical identity that guides sharding propagation (inserting collectives only if the producer's layout differs).",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L14.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L14.S16",
+      "objective_ids": [
+        "L14.O2"
+      ],
+      "concept_ids": [
+        "dist.gspmd_shard_map",
+        "dist.sharding_collectives"
+      ],
+      "prompt": "Why is `PartitionSpec('tp', 'tp')` rejected for a 2D weight matrix `W`?",
+      "choices": [
+        "Because `'tp'` can only shard activations, not weights",
+        "One mesh axis cannot split two dimensions at once",
+        "Because 2D matrices require 3-element `PartitionSpec`s",
+        "Because it would force an fp32 cast"
+      ],
+      "answer_index": 1,
+      "explanation": "Using `'tp'` on both rows and columns would leave only diagonal blocks stored on devices, dropping off-diagonal elements.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L14.Q06",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L14.S16",
+      "objective_ids": [
+        "L14.O3"
+      ],
+      "concept_ids": [
+        "jax.vmap"
+      ],
+      "prompt": "In `jax.vmap(f, in_axes=0)(x)` where `x` has shape `(8, 16)`, what shape does `f` see?",
+      "choices": [
+        "`(8, 16)`",
+        "`(1, 16)`",
+        "`(16,)`",
+        "`(8,)`"
+      ],
+      "answer_index": 2,
+      "explanation": "`vmap` strips the mapped axis of length 8, so `f` receives a 1D `(16,)` slice. (Contrast `shard_map`, which keeps the axis and divides its length by 8.)",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L14.Q04"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "jax.vmap"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "jax.vmap",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L14.Q07",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L14.S21",
+      "objective_ids": [
+        "L14.O3"
+      ],
+      "concept_ids": [
+        "dist.gspmd_shard_map"
+      ],
+      "prompt": "Inside `jax.shard_map(fn, mesh=mesh, in_specs=P(None, 'tp', None), out_specs=P(None, 'tp', None))` on a mesh with `'tp' = 4`, you pass `x` of global shape `(2, 128, 512)`. What is `x.shape` inside `fn`?",
+      "choices": [
+        "`(2, 128, 512)`",
+        "`(2, 512)`",
+        "`(2, 32, 128)`",
+        "`(2, 32, 512)`"
+      ],
+      "answer_index": 3,
+      "explanation": "`shard_map` preserves tensor rank and divides only the sharded dimension (`128 ÷ 4 = 32`), yielding local shape `(2, 32, 512)`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L14.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L14.S21",
+      "objective_ids": [
+        "L14.O4"
+      ],
+      "concept_ids": [
+        "dist.gspmd_shard_map"
+      ],
+      "prompt": "Which task most strongly calls for `jax.shard_map` instead of pure GSPMD/Shardy auto-partitioning?",
+      "choices": [
+        "Switching a dense model's FSDP axis size from 8 to 16",
+        "Sharding a batch across 8 devices for plain data parallelism",
+        "Orchestrating a ring of explicit local KV shifts",
+        "Casting model weights from fp32 to bf16 before a matmul"
+      ],
+      "answer_index": 2,
+      "explanation": "Custom per-device Pallas kernels and explicit ring-shift overlap (`ppermute`) require `shard_map`'s local-shard view and guarantee of zero hidden reshards.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L14.Q09",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L14.S21",
+      "objective_ids": [
+        "L14.O3"
+      ],
+      "concept_ids": [
+        "dist.gspmd_shard_map",
+        "dist.sharding_collectives"
+      ],
+      "prompt": "Inside a `shard_map` forward pass, you call `y = jax.lax.all_gather(x, 'tp', axis=1, tiled=True)`. What collective does JAX automatically emit in the backward VJP to compute `dx`?",
+      "choices": [
+        "A tiled ReduceScatter along axis 1",
+        "A tiled AllGather along axis 1",
+        "An AllToAll swapping axes 0 and 1",
+        "A local slice with no cross-device summation"
+      ],
+      "answer_index": 0,
+      "explanation": "Each chip's slice of `x` was copied to all `N` chips, so reverse mode must sum the `N` gradient contributions and return each chip's slice: `psum_scatter`.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L14.Q07"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L14.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L14.S21",
+      "objective_ids": [
+        "L14.O1"
+      ],
+      "concept_ids": [
+        "dist.tensor_parallel",
+        "sys.roofline_model"
+      ],
+      "prompt": "Why does increasing the global batch size `B` hide FSDP communication but **fail** to hide Megatron-LM tensor-parallel communication?",
+      "choices": [
+        "TP disables asynchronous collectives in XLA",
+        "TP compute and activation traffic both scale with `B`",
+        "TP communicates weights, whose size grows quadratically with `B`",
+        "FSDP runs on HBM while TP runs on CPU RAM"
+      ],
+      "answer_index": 1,
+      "explanation": "TP AllReduces *activations* of size `O(B·T·D)` while compute is `O(B·T·D·F/tp)`. `B·T` cancels, leaving only `F` and `tp` to balance `C/W`.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L14.Q08"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for Lecture 14, verified against course.json gap_policy at the mastery prior (0.3).",
+    "contrasts": [
+      {
+        "segment_id": "L14.S03",
+        "question": "What is an all-reduce?",
+        "primary_concept_id": "dist.sharding_collectives",
+        "probe": "definitional",
+        "t_lec": 4,
+        "t_q": 4,
+        "contrast_delta": 0,
+        "relation": "reviewed",
+        "gap_score": 0.35,
+        "severity": "minor",
+        "response": "Minor same-tier gap: remind the learner that AllReduce sums partial tensors across devices and places the full sum everywhere (= ReduceScatter + AllGather, ≈ 2·V/W), then add one pop check."
+      },
+      {
+        "segment_id": "L14.S15",
+        "question": "What is vmap in JAX?",
+        "primary_concept_id": "jax.vmap",
+        "probe": "definitional",
+        "t_lec": 4,
+        "t_q": 2,
+        "contrast_delta": 2,
+        "relation": "reviewed",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe gap (2 tiers below): use a `vmap` bridge card. Ask which shape a per-example function sees, then contrast it with the rank-preserving local view in `shard_map`."
+      },
+      {
+        "segment_id": "L14.S06",
+        "question": "Remind me what a transformer block is?",
+        "primary_concept_id": "tfm.transformer_block",
+        "probe": "definitional",
+        "t_lec": 4,
+        "t_q": 3,
+        "contrast_delta": 1,
+        "relation": "assumed",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate gap: insert a bridge on the pre-norm residual block (RMSNorm → attention → residual → RMSNorm → MLP → residual) before showing where TP places its AllReduces."
+      },
+      {
+        "segment_id": "L14.S15",
+        "question": "What is the difference between GSPMD and shard_map?",
+        "primary_concept_id": "dist.gspmd_shard_map",
+        "probe": "conceptual",
+        "t_lec": 4,
+        "t_q": 4,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: contrast global-view compiler-inserted collectives (GSPMD/Shardy) against per-shard explicit collectives (`shard_map`); inject nothing."
+      },
+      {
+        "segment_id": "L14.S18",
+        "question": "How does ring attention use shard_map for long sequences?",
+        "primary_concept_id": "dist.pipeline_context_expert",
+        "probe": "conceptual",
+        "t_lec": 4,
+        "t_q": 4,
+        "contrast_delta": 0,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: explain in two sentences that Ring Attention passes K/V chunks around a `cp` ring via `lax.ppermute` inside `shard_map` while running online softmax, add a stretch card pointing to L15, and continue."
+      }
+    ]
+  },
+  "lab": {
+    "title": "labs/lecture_14 (nanolm/dist/tp.py)",
+    "starter_status": "bundled_runnable",
+    "deliverable": "The four core test classes (`ShardedMatmulTest`, `TpCostTest`, `AutoTpTest`, `ShardMapTpTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`TpCostStretchTest`, `ShardMapTpStretchTest`) verify after-class functions."
+  }
+}

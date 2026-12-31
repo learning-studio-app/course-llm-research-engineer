@@ -1,0 +1,1422 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L05",
+  "number": 5,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P2",
+  "title": "Training stability: initialization, signal propagation, clipping and warmup",
+  "short_title": "Stability, signal propagation and warmup",
+  "subtitle": "Instrumenting activations, gradients and updates to diagnose divergence before it happens",
+  "expected_tier": 3,
+  "duration_min": 120,
+  "summary": "Instrument the model to see activations, gradients and update sizes per layer; reproduce a divergence and fix it with principled initialization, residual scaling, gradient clipping and learning-rate warmup.",
+  "builds_on": {
+    "lecture_ids": [
+      "L04"
+    ],
+    "math": "Per-layer pullbacks from L04 explain how gradient norms multiply with depth; matrix norms quantify the growth.",
+    "mental_model": "A training run is a dynamical system you can observe; instability is a measurable property, not bad luck.",
+    "codebase": "Adds `nanolm/diagnostics.py`, hooked into the L03 `train_step` via auxiliary outputs."
+  },
+  "feeds_into": {
+    "lecture_id": "L06",
+    "math": "The update-to-weight ratios and Jacobian norms measured here become the targets of curvature-aware preconditioning (Taylor/Hessian and SVD) in L06.",
+    "mental_model": "Once you can measure activation RMS, gradient norm and update size per tensor, every optimizer can be compared by how cleanly it controls those three curves.",
+    "codebase": "L06 adds `nanolm/optim.py` (SGD-momentum, AdamW, Shampoo-lite, Muon) and plugs every optimizer into the unchanged `train_step`, judged by `nanolm/diagnostics.py`.",
+    "handoff_md": "L06 builds `nanolm/optim.py` and evaluates AdamW, Shampoo-lite and Muon using the exact `tensor_rms`, `global_l2_norm` and `update_weight_ratios` helpers you add in `nanolm/diagnostics.py` (EX1), paired with the global-norm clipping and warmup schedules from EX4."
+  },
+  "objectives": [
+    {
+      "objective_id": "L05.O1",
+      "bloom": "apply",
+      "text": "Measure per-layer activation RMS, gradient norm and update-to-weight ratio during training using pure JAX auxiliary outputs.",
+      "concept_ids": [
+        "train.init_stability",
+        "train.training_loop",
+        "math.matrix_norms"
+      ]
+    },
+    {
+      "objective_id": "L05.O2",
+      "bloom": "analyze",
+      "text": "Explain how initialization scale and residual depth control forward and backward signal propagation, quantified by variance and matrix norms.",
+      "concept_ids": [
+        "train.init_stability",
+        "math.matrix_norms",
+        "tfm.backprop_by_hand"
+      ]
+    },
+    {
+      "objective_id": "L05.O3",
+      "bloom": "analyze",
+      "text": "Diagnose loss spikes and NaNs (softmax overflow, attention-logit growth, bf16 rounding, exploding gradients) from the instruments.",
+      "concept_ids": [
+        "train.init_stability",
+        "math.floating_point",
+        "math.softmax_logsumexp"
+      ]
+    },
+    {
+      "objective_id": "L05.O4",
+      "bloom": "apply",
+      "text": "Apply residual output scaling, global-norm clipping and learning-rate warmup, and justify each from the measurements.",
+      "concept_ids": [
+        "train.init_stability",
+        "math.matrix_norms",
+        "train.training_loop"
+      ]
+    }
+  ],
+  "teaches": [
+    "train.init_stability"
+  ],
+  "previews": [],
+  "reviews": [
+    "math.matrix_norms",
+    "math.floating_point"
+  ],
+  "assumes": [
+    "train.training_loop",
+    "tfm.backprop_by_hand",
+    "math.matrix_norms",
+    "math.softmax_logsumexp",
+    "math.floating_point"
+  ],
+  "lab": {
+    "title": "labs/lecture_05 (nanolm/diagnostics.py)",
+    "deliverable": "The four core test classes (`DiagnosticsTest`, `SignalPropTest`, `ForensicsTest`, `StabilizeTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`DiagnosticsStretchTest`, `SignalPropStretchTest`, `ForensicsStretchTest`, `StabilizeStretchTest`) verify after-class functions.",
+    "starter_status": "bundled_runnable"
+  },
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 54,
+    "manim": 2,
+    "paper": 9,
+    "quiz": 9,
+    "reading": 24,
+    "recap": 3,
+    "video": 14
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "segment_id": "L05.S01",
+      "order": 1,
+      "start_min": 0,
+      "duration_min": 2,
+      "kind": "reading",
+      "title": "Orientation: training as an observable dynamical system",
+      "tier": 3,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**Welcome to Phase 2: Training Science.** In Phase 1 you built `nanolm`, trained it inside a jitted loop, and verified every VJP by hand. When you scale that loop past a toy run, the first enemy is not throughput — it is silent drift followed by a sudden `NaN`.\n\nA frontier pretraining run is a discrete dynamical system over billions of weights. Instability is never bad luck; it is a measurable signature that appears steps before the loss explodes.\n\n**Four blocks, two hours:**\n1. **A · Pure-JAX telemetry** (0:00–0:24) — log activation RMS, gradient norm and update-to-weight ratio without breaking `jit` or `lax.scan`.\n2. **B · Initialization & signal propagation** (0:24–0:55) — fan-in variance, Pre-LN vs Post-LN, spectral norms and `1/√(2·L)` residual scaling.\n3. **Break** (0:55–0:58).\n4. **C · Anatomy of a NaN** (0:58–1:28) — bf16 rounding and swamping, attention-logit growth, softmax overflow, and reproducing a real divergence.\n5. **D · Clipping, warmup & the minimal fix** (1:28–1:57) — global-norm clipping, linear warmup, triage table, and fixing the broken run → **Recap** (1:57–2:00)."
+      },
+      "tutor_context": "Learner is reading the L05 orientation and time plan. Transition from Phase 1 (building nanolm) to Phase 2 (making training reliable)."
+    },
+    {
+      "segment_id": "L05.S02",
+      "order": 2,
+      "start_min": 2,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Activation and gradient statistics at initialization (Karpathy, makemore Part 3)",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O1",
+        "L05.O2"
+      ],
+      "concept_ids": [
+        "train.init_stability"
+      ],
+      "content": {
+        "media_id": "L05.V1",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Watch the opening five minutes of Karpathy's makemore Part 3 as orientation. The video's subject is the one you instrument today: what activations and gradients look like inside a network at initialization, and how normalization keeps them in range. It works on a small MLP with BatchNorm rather than a Transformer, so listen for the diagnostic habit, not the architecture. The full video is optional viewing after class."
+      },
+      "tutor_context": "Opening of Andrej Karpathy's 'Building makemore Part 3: Activations & Gradients, BatchNorm', used as orientation for activation and gradient statistics at initialization (small MLP with BatchNorm, not a Transformer)."
+    },
+    {
+      "segment_id": "L05.S03",
+      "order": 3,
+      "start_min": 7,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "The flight recorder: RMS, gradient norm and update-to-weight ratio",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O1"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "train.training_loop",
+        "math.matrix_norms"
+      ],
+      "content": {
+        "body_md": "**Never debug a `NaN` from the loss scalar alone.** Every healthy Transformer run tracks four per-layer / per-tensor scalars on every logged step:\n\n| Instrument | Formula | Healthy ballpark | Early warning |\n| :--- | :--- | :--- | :--- |\n| Activation RMS | `RMS(h) = √(mean(h²))` | `≈ 0.5 – 5.0`, slow growth with depth | Exponential jump across layers or spikes > 100 |\n| Max abs logit | `max(|z|)` (attn & lm_head) | `< 15 – 30` | Steady upward creep (logit drift) |\n| Gradient Frobenius norm | `‖g‖_F = √(Σ gᵢ²)` and global `‖g‖₂` | Smooth decay after warmup | Sharp 5–50× spikes or collapse to 0 |\n| Update-to-weight ratio | `r = ‖ΔW‖_F / (‖W‖_F + ε)` | `≈ 10⁻³` (order `10⁻⁴` to `10⁻²`) | `> 10⁻¹` (destroying weights) or `< 10⁻⁵` (frozen) |\n\nNote that `ΔW` is the **actual parameter step** `W_{t+1} − W_t` (including learning rate, Adam moments, and weight decay), not the raw gradient `g`.\n\n**Keeping telemetry pure inside `jit` and `lax.scan`.** You cannot call `list.append` inside a jitted Transformer. Instead, return a small summary dict as the *per-layer output* of `lax.scan`, and pass `has_aux=True` to `jax.value_and_grad`. L02's `transformer_block(block_params, x, n_heads, eps, mask)` returns only the next activation, so wrap it: `instrumented_transformer_block` takes the same five arguments and returns one extra scalar:\n\n```python\nimport jax\nimport jax.numpy as jnp\n\ndef tensor_rms(x: jax.Array) -> jax.Array:\n    x32 = x.astype(jnp.float32)\n    return jnp.sqrt(jnp.mean(x32 * x32))\n\ndef instrumented_transformer_block(block_params, x, n_heads, eps, mask):\n    \"\"\"L02's transformer_block plus one aux scalar: max |attention logit|.\n\n    Same five arguments as transformer_block(block_params, x, n_heads, eps, mask).\n    The scores are read BEFORE the -inf fill: after it, max(|scores|) would\n    always be inf. Future positions are zeroed because the model never uses them.\n    \"\"\"\n    h = layer_norm(x, block_params[\"ln1_g\"], block_params[\"ln1_b\"], eps)\n    T, D = h.shape\n    d_h = D // n_heads\n    q = (h @ block_params[\"wq\"]).reshape(T, n_heads, d_h).transpose(1, 0, 2)\n    k = (h @ block_params[\"wk\"]).reshape(T, n_heads, d_h).transpose(1, 0, 2)\n    scores = jnp.einsum(\"htd,hsd->hts\", q, k) / jnp.sqrt(d_h)   # (H, T, T), pre-mask\n    visible = jnp.where(mask[None, :, :], jnp.abs(scores), 0.0)\n    max_attn_logit = jnp.max(visible).astype(jnp.float32)\n    x_next = transformer_block(block_params, x, n_heads, eps, mask)  # unchanged L02 block\n    return x_next, max_attn_logit\n\ndef make_block_scan_fn(n_heads, eps, mask):\n    # lax.scan calls body(carry, per_layer_slice); config and mask are captured.\n    def block_scan_fn(carry_h, block_params):\n        h_next, max_attn_logit = instrumented_transformer_block(\n            block_params, carry_h, n_heads, eps, mask)\n        # Scalar summaries per layer: shape () -> becomes (n_layers,) after scan!\n        layer_stats = {\n            \"act_rms\": tensor_rms(h_next),\n            \"max_attn_logit\": max_attn_logit,\n        }\n        return h_next, layer_stats\n    return block_scan_fn\n\n# Inside forward_single:\n#   body = make_block_scan_fn(cfg.n_heads, cfg.eps, mask)\n#   h_final, stats = jax.lax.scan(body, h0, params[\"blocks\"])\n\ndef global_l2_norm(tree) -> jax.Array:\n    sq = [jnp.sum(x.astype(jnp.float32) ** 2) for x in jax.tree_util.tree_leaves(tree)]\n    return jnp.sqrt(sum(sq, jnp.array(0.0, dtype=jnp.float32)))\n\ndef update_weight_ratios(updates, params, eps: float = 1e-8):\n    return jax.tree_util.tree_map(\n        lambda u, p: jnp.linalg.norm(u.astype(jnp.float32))\n        / (jnp.linalg.norm(p.astype(jnp.float32)) + eps),\n        updates, params,\n    )\n```\n\nThe wrapper recomputes `Q·Kᵀ` once so the L02 block stays untouched. In your own code, return the pre-mask scores from attention instead (extend L02's stretch variant `causal_mha_with_weights`) and skip the duplicate matmul. Under the batch `vmap` of `forward`, each stat gains a leading batch axis; reduce it with `.max(axis=0)` before logging.\n\nAlways upcast to `float32` inside reductions (`mean`, `sum`, `norm`) so a `bf16` sum of squares never overflows or silently rounds away.",
+        "resource_ids": [
+          "R.web.docs-jax-dev-en-latest-201-control-flow-html",
+          "R.web.docs-jax-dev-en-latest-notebooks-common-gotchas-in-jax-html"
+        ]
+      },
+      "tutor_context": "Reading covering the four core stability telemetry metrics (activation RMS, max abs logit, grad norm, update-to-weight ratio ≈ 1e-3) and how to collect them purely via lax.scan aux outputs and has_aux=True with float32 reductions. Helper names: tensor_rms, global_l2_norm, update_weight_ratios; instrumented_transformer_block wraps L02's five-argument transformer_block and returns the max abs attention logit over visible positions, read before the -inf mask fill."
+    },
+    {
+      "segment_id": "L05.S04",
+      "order": 4,
+      "start_min": 12,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 1: pure-JAX stability telemetry",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O1"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "train.training_loop",
+        "math.matrix_norms"
+      ],
+      "content": {
+        "exercise_id": "L05.EX1"
+      },
+      "tutor_context": "Coding tensor_rms, global_l2_norm, update_weight_ratios and tree_has_nonfinite as pure, jit-safe helpers with float32 reductions (stretch: summarize_layer_scan)."
+    },
+    {
+      "segment_id": "L05.S05",
+      "order": 5,
+      "start_min": 24,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "Initialization and signal propagation: variance, norms and residual depth",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O2",
+        "L05.O4"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "math.matrix_norms",
+        "tfm.backprop_by_hand"
+      ],
+      "content": {
+        "body_md": "**Why fan-in sets the weight scale.** Consider one linear layer `y = x @ W` with `x ∈ ℝ^(d_in)` and `W ∈ ℝ^(d_in × d_out)`. Assume the entries of `x` and `W` are independent, zero-mean, with variances `Var(x) = v_x` and `Var(W) = σ²`. Then for every output coordinate `j`:\n\n`Var(y_j) = Var(Σ_{i=1}^{d_in} x_i · W_{ij}) = d_in · σ² · v_x`.\n\n- **LeCun init:** `σ = 1 / √d_in` preserves forward variance `Var(y) = Var(x)`.\n- **Glorot / Xavier init:** `σ = √(2 / (d_in + d_out))` compromises between forward (`d_in`) and backward (`d_out`) passes because the VJP from L04 multiplies by `Wᵀ`.\n- **He / Kaiming init:** `σ = √(2 / d_in)` compensates for ReLU zeroing half the coordinates (for SiLU/GeLU, slightly lower gain `≈ 1.0–1.2` is standard).\n- **LLM practice:** `σ = 0.02` is a famous shortcut (GPT-2, many modern models) because `1 / √2500 = 0.02` sits right in the middle of typical widths — until you scale width far up (Lecture 8).\n\n**Matrix norms measure worst-case amplification.** Over `L` un-normalized linear layers, `‖J‖₂ ≤ Π_ℓ ‖W_ℓ‖₂ = Π_ℓ σ_max(W_ℓ)`. If every layer's spectral norm `σ_max` is `1.1`, after 64 layers `1.1⁶⁴ ≈ 445`; if `0.9`, `0.9⁶⁴ ≈ 0.0012`. You can estimate `σ_max(W)` cheaply via power iteration without running a full SVD. It converges slowly when the top singular values are close together, as they are for a random matrix: 16 steps give an estimate within a few percent, which is enough for telemetry.\n\n```python\ndef spectral_norm_power_iter(w: jax.Array, key: jax.Array, num_iters: int = 16) -> jax.Array:\n    w32 = w.astype(jnp.float32)\n    v = jax.random.normal(key, (w32.shape[1],))\n    v = v / (jnp.linalg.norm(v) + 1e-12)\n    for _ in range(num_iters):\n        u = w32 @ v; u = u / (jnp.linalg.norm(u) + 1e-12)\n        v = w32.T @ u; v = v / (jnp.linalg.norm(v) + 1e-12)\n    return u @ w32 @ v\n```\n\n**Pre-LN vs Post-LN and residual variance growth.**\n- **Post-LN:** `x_{ℓ+1} = Norm(x_ℓ + F(x_ℓ))`. At initialization, every norm Jacobian sits directly on the gradient highway; gradients near the input embeddings vanish or become spiky, making Post-LN fragile without careful warmup.\n- **Pre-LN:** `x_{ℓ+1} = x_ℓ + F(Norm(x_ℓ))`. An unobstructed identity path `∂x_{ℓ+1}/∂x_ℓ = I + J_F` carries gradients straight from the loss to layer 0!\n- **The catch with Pre-LN:** each layer adds **two** sublayers (attention + MLP) onto the residual stream. If `x_0` and each sublayer output are roughly uncorrelated with variance `1`, after `L` blocks `Var(x_L) ≈ 1 + 2·L` (so `RMS(x_L) ≈ √(1 + 2·L)`). Scaling every residual output projection (`W_O` and `W_down`) by **`1 / √(2·L)`** (GPT-2's residual scaling) makes each sublayer contribute variance `1 / (2·L)`, pinning `Var(x_L) ≈ 1 + 2·L · (1 / (2·L)) = 2` regardless of depth!",
+        "resource_ids": [
+          "R.web.flax-readthedocs-io-en-latest-nnx-index-html",
+          "R.web.deep-learning-alchemy-github-io"
+        ]
+      },
+      "tutor_context": "Reading deriving Var(y) = d_in * sigma^2 * Var(x), LeCun/Xavier/Kaiming/0.02 init, spectral norm power iteration, Pre-LN vs Post-LN gradient highway, and 1/sqrt(2L) residual scaling.",
+      "prediction": {
+        "prompt_md": "Before reading: suppose x₀ and each of the 2·L residual sublayers (attention + MLP across L layers) are zero-mean and uncorrelated with variance 1. What is the variance and RMS magnitude of the residual stream at layer L if you do NOT scale the branch outputs?",
+        "hint_md": "Variances of zero-mean, uncorrelated random variables add linearly; for zero-mean variables, RMS equals the square root of variance.",
+        "expected_key_idea_md": "Assuming zero-mean, uncorrelated increments, variance grows linearly as 1 + 2·L (RMS grows as √(1 + 2·L) ≈ √(2·L)), destabilizing deep networks as L increases. Scaling each residual branch’s output projection initialization by 1/√(2·L) adds variance 1/(2·L) per branch, keeping the final residual-stream variance O(1) (≈ 2) regardless of depth."
+      },
+      "proposition_ids": [
+        "P-train-residual-init"
+      ]
+    },
+    {
+      "segment_id": "L05.S06",
+      "order": 6,
+      "start_min": 28,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: Training stability diagnostics dashboard",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O2",
+        "L05.O4"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "math.matrix_norms",
+        "tfm.backprop_by_hand"
+      ],
+      "content": {
+        "media_id": "L05.M2",
+        "notes_md": "Study the diagram end-to-end (Training stability diagnostics dashboard), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L05: Training stability diagnostics dashboard."
+    },
+    {
+      "segment_id": "L05.S07",
+      "order": 7,
+      "start_min": 30,
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: Why 1/√d_k and warmup were needed from day one (Vaswani et al.)",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O2",
+        "L05.O4"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "math.softmax_logsumexp"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§3.2.1 & §5.3):** when query and key vectors have independent components of mean 0 and variance 1, their dot product `q · k = Σ_{i=1}^{d_h} q_i · k_i` has mean 0 and variance `d_h` (written `d_k` in Vaswani et al.) (standard deviation `√d_h`). For large `d_h`, those dot products grow large in magnitude and push softmax into saturated regions where its Jacobian `diag(p) − p·pᵀ` is almost zero. Dividing by `√d_h` restores unit variance at initialization.\n\nIn §5.3, the paper also ramps the Adam learning rate linearly for `warmup_steps = 4000` before decaying as `step^(−1/2)`. Because the original Transformer used Post-LN, omitting warmup immediately destabilized early steps.\n\n**Preview for L08:** `1/√d_h` holds when `q` and `k` are *independent* (step 0). Once training correlates them, `q · k` can grow as `Θ(d_h)` — which is why μP replaces `1/√d_h` with `1/d_h`.",
+        "attribution": "Vaswani et al., Attention Is All You Need, arXiv:1706.03762, §3.2.1 & §5.3. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.1706.03762",
+        "section": "§3.2.1 Scaled Dot-Product Attention & §5.3 Optimizer"
+      },
+      "tutor_context": "Paraphrased excerpt of Vaswani et al. §3.2.1 (1/sqrt(d_k) dot-product variance) and §5.3 (4000-step linear warmup on Post-LN).",
+      "proposition_ids": [
+        "P-tfm-attn-scaling",
+        "P-train-residual-init"
+      ]
+    },
+    {
+      "segment_id": "L05.S08",
+      "order": 8,
+      "start_min": 33,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Predict the stabilizers of a GPT-2 reproduction (Karpathy)",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O2",
+        "L05.O4"
+      ],
+      "concept_ids": [
+        "train.init_stability"
+      ],
+      "content": {
+        "media_id": "L05.V2",
+        "start_s": 4427,
+        "end_s": 4727,
+        "notes_md": "Watch 1:13:47–1:18:47 (model initialization and `1/√(2N)` residual-projection scaling in Karpathy's GPT-2 reproduction). Before pressing play, predict why residual projections are scaled down with depth, then compare his PyTorch initializer with your `nanolm` setup."
+      },
+      "tutor_context": "Second viewing of the opening of Karpathy's 'Let's reproduce GPT-2 (124M)' (first seen in L03), framed as a prediction task about residual-init scaling, gradient-norm clipping and warmup; the implementations are found after class through the video's chapter list."
+    },
+    {
+      "segment_id": "L05.S09",
+      "order": 9,
+      "start_min": 38,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: telemetry, variance and residual depth",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O1",
+        "L05.O2"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "math.matrix_norms"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L05.Q01",
+          "L05.Q02",
+          "L05.Q03",
+          "L05.Q04"
+        ]
+      },
+      "tutor_context": "Check-in covering healthy update-to-weight ratio, fan-in init std, spectral norm (remedial), and 1/sqrt(2L) residual scaling."
+    },
+    {
+      "segment_id": "L05.S10",
+      "order": 10,
+      "start_min": 41,
+      "duration_min": 14,
+      "kind": "exercise",
+      "title": "Exercise 2: variance-preserving init and residual scaling probe",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O2",
+        "L05.O4"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "math.matrix_norms"
+      ],
+      "content": {
+        "exercise_id": "L05.EX2"
+      },
+      "tutor_context": "Implementing init_linear, residual_scale, spectral_norm_power_iter and probe_residual_rms, and probing activation RMS across a 32-layer Pre-LN stack with and without 1/sqrt(2L) scaling (stretch: compare_pre_vs_post_ln_grads)."
+    },
+    {
+      "segment_id": "L05.S11",
+      "order": 11,
+      "start_min": 55,
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: stand up, then note one open question",
+      "tier": 3,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. When you return, ask the tutor anything still fuzzy about fan-in variance, spectral norms, or residual stream growth — next we break a training run on purpose and inspect its NaN autopsy."
+      },
+      "tutor_context": "Mid-lecture break between Blocks A-B (telemetry, init, signal propagation) and Blocks C-D (NaN forensics, clipping, warmup)."
+    },
+    {
+      "segment_id": "L05.S12",
+      "order": 12,
+      "start_min": 58,
+      "duration_min": 4,
+      "kind": "video",
+      "title": "Mixed-precision training: why the float format matters (ExplainingAI)",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O3"
+      ],
+      "concept_ids": [
+        "math.floating_point"
+      ],
+      "content": {
+        "media_id": "L05.V3",
+        "start_s": 79,
+        "end_s": 319,
+        "notes_md": "Watch 1:19–5:19 ('What is Precision? FP32 vs FP16 vs BF16 Explained'). For today only the number formats matter, not the PyTorch API; the reading that follows gives the exact bit layouts and step sizes of `fp32`, `fp16` and `bf16`."
+      },
+      "tutor_context": "Opening of ExplainingAI's 'Mixed Precision Training | Explanation and PyTorch Implementation from Scratch', a refresher on mixed floating-point precision before the bit-layout reading."
+    },
+    {
+      "segment_id": "L05.S13",
+      "order": 13,
+      "start_min": 62,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "Anatomy of a NaN: bf16 swamping, softmax overflow and logit drift",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O3"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "math.floating_point",
+        "math.softmax_logsumexp"
+      ],
+      "content": {
+        "body_md": "**1. The bit layout decides how numbers fail.**\n\n| Format | Sign / Exp / Mantissa | Max finite value | Smallest step at `1.0` (ULP) | Main hazard |\n| :--- | :--- | :--- | :--- | :--- |\n| `fp32` | `1 / 8 / 23` | `≈ 3.4 × 10³⁸` | `2⁻²³ ≈ 1.19 × 10⁻⁷` | 2× bandwidth & memory |\n| `fp16` | `1 / 5 / 10` | `65,504` | `2⁻¹⁰ ≈ 9.77 × 10⁻⁴` | Overflow to `inf` & gradient underflow (needs loss scaling) |\n| `bf16` | `1 / 8 / 7` | `≈ 3.4 × 10³⁸` | `2⁻⁷ = 1/128 ≈ 7.81 × 10⁻³` | **Rounding / swamping** of small updates & reductions |\n\nTest swamping directly in JAX:\n\n```python\nw = jnp.array(1.0, dtype=jnp.bfloat16)\nprint(w + jnp.array(1e-3, dtype=jnp.bfloat16))   # 1.0  (update completely vanished!)\nprint(w + jnp.array(1e-2, dtype=jnp.bfloat16))   # 1.0078125 (1 + 1/128)\n```\n\nBecause a healthy AdamW step is `r ≈ 10⁻³`, storing master weights in `bf16` silently drops almost every update! That is why Lecture 1's 16 bytes/param holds `fp32` master weights (or uses stochastic rounding, explored in Lecture 12).\n\n**2. Three classic `NaN` pathways in Transformers.**\n- **Unshifted softmax / mask overflow:** `exp(z)` overflows `fp16` at `z ≈ 11.1` and `fp32`/`bf16` at `z ≈ 88.7`. Always subtract `max(z, axis=-1, keepdims=True)`. For causal masks (where every row attends to at least itself), L02's `jnp.where(mask, scores, -jnp.inf)` stays exact and NaN-free (never multiply `0.0 * -inf`). Reserve a large finite sentinel such as `jnp.finfo(scores.dtype).min` (or `-1e9` in `fp32`) — and guard outputs with `jnp.where` — for masks where a row can be *completely* masked (e.g., all-padding), where `(-inf) - (-inf) = NaN` would otherwise poison the backward pass.\n- **Attention logit growth (entropy collapse):** in deep or long runs, `‖W_Q‖` and `‖W_K‖` grow, pushing `max(|Q·Kᵀ/√d_h|)` past 30–100. Attention collapses onto a single token (near-zero entropy), gradients spike on outlier tokens, and the loss jumps. Modern fixes: **QK-Norm** (apply RMSNorm/LayerNorm to `Q` and `K` per head before dot product) and **logit softcapping** (`cap · tanh(z / cap)`, e.g. `cap = 30.0` or `50.0`).\n- **Output-logit drift & z-loss:** because cross-entropy is shift-invariant (`softmax(z + c) = softmax(z)`), `logsumexp(z)` can drift without changing predictions until precision degrades. Adding **z-loss** `λ_z · (logsumexp(z))²` (with `λ_z ≈ 10⁻⁴`) gently anchors `log Z ≈ 0`.\n\n**2027 Research-Engineer Callout — Pinpointing NaNs Inside `jit` (`jax_debug_nans` & `checkify`):** When a real training run emits NaN at step 4,200, never guess blindly. For an immediate stack trace at the exact primitive producing the first non-finite value, reproduce the failing step with `jax.config.update(\"jax_debug_nans\", True)` (or `JAX_DEBUG_NANS=1` — keep it off in steady-state runs since it adds host sync overhead). For `jit`- and `scan`-compatible runtime assertions (NaN checks, division-by-zero, or out-of-bounds token indices) without breaking compilation, wrap your step with `err, out = checkify.checkify(step_fn, errors=checkify.float_checks | checkify.index_checks)(state, batch)` and inspect `err.throw()` outside the compiled loop.",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-transformers",
+          "R.web.docs-jax-dev-en-latest-notebooks-common-gotchas-in-jax-html"
+        ]
+      },
+      "tutor_context": "Reading comparing fp32/fp16/bf16 bit layouts and ULPs, demonstrating bf16 swamping (1.0 + 1e-3 == 1.0), and detailing three NaN mechanisms: unshifted softmax/all-masked rows, attention logit growth (QK-Norm, softcapping), and output logit drift (z-loss).",
+      "prediction": {
+        "prompt_md": "Before reading the NaN forensics: suppose a bf16 weight sits at w = 1.0 (spacing between adjacent bf16 numbers at 1.0 is 2⁻⁷ = 1/128 ≈ 0.0078) and your optimizer proposes a step Δw = −0.001. What happens to w if you store and update weights purely in bf16?",
+        "hint_md": "Round-to-nearest-even snaps 1.0 − 0.001 = 0.999 to the nearest representable bf16 grid point (0.99609375 or 1.0).",
+        "expected_key_idea_md": "It rounds straight back to 1.0! Half the bin width is 0.0039 (or ~0.00195 below 1.0), so Δw = −0.001 is completely swamped to zero—training silently stalls. That is why mixed precision keeps fp32 master weights."
+      },
+      "proposition_ids": [
+        "P-math-bf16-precision"
+      ]
+    },
+    {
+      "segment_id": "L05.S14",
+      "order": 14,
+      "start_min": 66,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: Residual variance growth, logit drift and stability",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O3"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "math.floating_point",
+        "math.softmax_logsumexp"
+      ],
+      "content": {
+        "media_id": "L05.M1",
+        "notes_md": "Watch this narrated animation (44s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L05: Residual variance growth, logit drift and stability."
+    },
+    {
+      "segment_id": "L05.S15",
+      "order": 15,
+      "start_min": 68,
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: Re-centering vs re-scaling stability in normalization (Zhang & Sennrich)",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O2",
+        "L05.O3"
+      ],
+      "concept_ids": [
+        "train.init_stability"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§3–§4):** LayerNorm makes two transformations on an activation vector `x`: re-centering (subtracting the mean `μ`) and re-scaling (dividing by the standard deviation `σ`). The paper asks which of the two drives training stability. Their hypothesis and empirical finding: **re-scaling invariance** (keeping the root-mean-square norm of `x` controlled so downstream dot products do not explode) does almost all the stabilizing work; re-centering is largely redundant.\n\n**Stability detail for code:** whether you use LayerNorm or RMSNorm (Lecture 7), always compute `mean(x²)` in `float32` and add `ε` (`1e-5` or `1e-6`) *inside* the square root before dividing, so a near-zero vector cannot produce `0 / 0 = NaN` or `1 / 0 = inf` in the pullback.",
+        "attribution": "Zhang & Sennrich, Root Mean Square Layer Normalization, arXiv:1910.07467, §3–§4. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.1910.07467",
+        "section": "§3 Background & §4 RMSNorm"
+      },
+      "tutor_context": "Paraphrased excerpt of Zhang & Sennrich (2019) §3–§4 on re-scaling invariance vs re-centering as the source of LayerNorm's stabilizing effect."
+    },
+    {
+      "segment_id": "L05.S16",
+      "order": 16,
+      "start_min": 71,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: floating point and NaN forensics",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O3"
+      ],
+      "concept_ids": [
+        "math.floating_point",
+        "math.softmax_logsumexp",
+        "train.init_stability"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L05.Q05",
+          "L05.Q06",
+          "L05.Q07"
+        ]
+      },
+      "tutor_context": "Quiz covering bf16 vs fp16 range/precision, bf16 swamping at 1.0 (remedial), and diagnosing attention logit growth (stretch)."
+    },
+    {
+      "segment_id": "L05.S17",
+      "order": 17,
+      "start_min": 74,
+      "duration_min": 14,
+      "kind": "exercise",
+      "title": "Exercise 3: reproduce and diagnose a diverging run",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O3",
+        "L05.O1"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "math.floating_point",
+        "math.softmax_logsumexp"
+      ],
+      "content": {
+        "exercise_id": "L05.EX3"
+      },
+      "tutor_context": "Building safe_masked_softmax, cross_entropy_with_z_loss, softcap_logits and diagnose_run_trace, then breaking the L03 run on purpose (learning rate far too high, no warmup, no clipping) and tagging the failure (stretch: bf16_swamping_demo)."
+    },
+    {
+      "segment_id": "L05.S18",
+      "order": 18,
+      "start_min": 88,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Global-norm clipping and learning-rate warmup",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O4"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "math.matrix_norms",
+        "train.training_loop"
+      ],
+      "content": {
+        "body_md": "**1. Global-norm gradient clipping.** Given the full gradient pytree `g = {g_1, …, g_k}`, compute one scalar Euclidean norm `‖g‖₂ = √(Σ_i ‖g_i‖_F²)`. For a threshold `c` (typically `c = 1.0` in LLM pretraining), set:\n\n`s = min(1, c / (‖g‖₂ + ε))`,   `g_clipped = s · g`.\n\n- **Why global instead of elementwise or per-tensor?** Elementwise clipping distorts the direction of `g` (it is no longer guaranteed to be a descent direction of the same magnitude relative to curvature). Per-tensor clipping breaks the relative balance between a tiny norm bias and a 16M-entry MLP matrix. Global-norm clipping multiplies every leaf by the *same* scalar `s`, shrinking step length while preserving the exact gradient direction.\n- **Important subtlety:** Adam normalizes each coordinate by `√v̂ₜ`, so *persistent* clipping at every step is a sign your `c` is too small or your loss/init is broken. In a healthy run, clipping fires occasionally (say `< 1–5%` of steps after warmup) to absorb an outlier minibatch before it pollutes Adam's `m` and `v` buffers.\n\n**2. Learning-rate warmup.** At step `t = 0`, the network sits at a random point where (a) curvature is sharp and uneven, (b) Adam's second moment `v_t` is estimated from only a handful of noisy batches (even with bias correction, variance of `v̂_t` is high), and (c) the output distribution is far from uniform on some tokens. Ramping `η(t) = η_peak · (t / T_warmup)` over `T_warmup` steps (typically 1–5% of training, or 500–2,000 steps) lets the model settle into a smoother basin and lets `v_t` accumulate a reliable scale estimate.\n\n**3. Composing both in Optax (and tracking the clip fraction):**\n\n```python\nimport optax\n\nschedule = optax.warmup_cosine_decay_schedule(\n    init_value=0.0,\n    peak_value=3e-4,\n    warmup_steps=500,\n    decay_steps=10_000,\n    end_value=3e-5,\n)\n\ntx = optax.chain(\n    optax.clip_by_global_norm(1.0),\n    optax.adamw(learning_rate=schedule, b1=0.9, b2=0.95, weight_decay=0.1),\n)\n\n# Always log the PRE-clip norm so clipping does not hide rising instability!\npre_clip_norm = global_l2_norm(grads)\nwas_clipped = pre_clip_norm > 1.0\nupdates, opt_state = tx.update(grads, opt_state, params)\n```",
+        "resource_ids": [
+          "R.web.optax-readthedocs-io",
+          "R.web.deep-learning-alchemy-github-io"
+        ]
+      },
+      "tutor_context": "Reading explaining global-norm clipping (preserves direction, log pre-clip norm!), why warmup prevents early Adam variance spikes and sharp-basin divergence, and how to chain them in Optax."
+    },
+    {
+      "segment_id": "L05.S19",
+      "order": 19,
+      "start_min": 94,
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: Why init stable at width 256 can still explode at width 4096 (Yang et al.)",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O2"
+      ],
+      "concept_ids": [
+        "train.init_stability"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§5):** preserving `Var(h) = 1` at **step 0** is necessary, not sufficient. Under standard parameterization (`σ = 1/√d`), after the *first* gradient step with Adam, each entry of `ΔW` is correlated with the incoming activation `x` and has size `Θ(η)`. Summing `d` correlated terms in `ΔW · x` scales as `Θ(η · d)`, not `Θ(η · √d)`. A learning rate that keeps `Δh = Θ(1)` at width 256 becomes 16× too large at width 4096.\n\n**Why read this now:** today you stabilized a fixed-width model with init scaling, clipping and warmup. In Lecture 8 you will enforce `RMS(Δh) = Θ(1)` across *every* width simultaneously using μP, so the hyperparameters you debug on a small run transfer zero-shot to a large one.",
+        "attribution": "Yang et al., Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer, arXiv:2203.03466, §5. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2203.03466",
+        "section": "§5 The Defects of SP and How μP Fixes Them"
+      },
+      "tutor_context": "Paraphrased excerpt of Yang et al. (2022) §2 bridging step-0 init stability (L05) to step-1 update stability across width (muP in L08)."
+    },
+    {
+      "segment_id": "L05.S20",
+      "order": 20,
+      "start_min": 97,
+      "duration_min": 3,
+      "kind": "reading",
+      "title": "Stability triage playbook: from telemetry signature to minimal fix",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O3",
+        "L05.O4"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "math.floating_point",
+        "math.softmax_logsumexp"
+      ],
+      "content": {
+        "body_md": "When a run fails, never change five knobs at once. Match the *earliest* abnormal curve to the smallest targeted fix:\n\n| Earliest abnormal signal | Likely root cause | Minimal fix |\n| :--- | :--- | :--- |\n| Step-0 loss `≫ ln(V)` or `NaN` | `W_lm` init too large, or unshifted softmax / all-masked row | Check `σ = 1/√d` (or `0.02`), fp32 softmax, guard masked rows |\n| `act_rms` grows sharply with layer index at step 0 | Missing Pre-LN or missing `1/√(2·L)` residual scaling | Switch to Pre-LN and scale `W_O`, `W_down` by `1/√(2·L)` |\n| `‖ΔW‖_F / ‖W‖_F > 10⁻¹` in steps 1–20 | Peak LR too high or missing warmup | Lower peak LR, add linear warmup (1–5% of steps) |\n| `max_attn_logit` climbs steadily past 30 before a spike | Attention entropy collapse / QK growth | Add QK-Norm (or softcapping); inspect `β₂` (use `0.95`, not `0.999`) |\n| `‖ΔW‖_F / ‖W‖_F ≈ 0` while `‖g‖_F > 0` | `bf16` master-weight swamping or LR = 0 | Keep master weights and Adam state in `fp32` |\n| Isolated 20× `pre_clip_norm` spike on one step | Corrupt/outlier batch (e.g. long repeated tokens) | Global-norm clipping `c = 1.0`; skip/inspect batch if repeated |\n| `NaN` first appears in backward pass (`grad` is NaN, `loss` finite) | `sqrt(0)` in norm, `log(0)`, or `fp16` grad overflow | Add `ε` inside `sqrt`, compute norm in `fp32`, run with `jax.config.update('jax_debug_nans', True)` on 1 step |\n\n**Golden rule:** always verify a fix on the exact failing seed and batch order, then turn off `jax_debug_nans` (it adds host-sync overhead on every op).",
+        "resource_ids": [
+          "R.web.docs-jax-dev-en-latest-notebooks-common-gotchas-in-jax-html",
+          "R.web.deep-learning-alchemy-github-io"
+        ]
+      },
+      "tutor_context": "Compact triage table mapping telemetry signatures to root causes and minimal fixes, including jax_debug_nans caveat."
+    },
+    {
+      "segment_id": "L05.S21",
+      "order": 21,
+      "start_min": 100,
+      "duration_min": 14,
+      "kind": "exercise",
+      "title": "Exercise 4: global-norm clipping, warmup and the minimal fix",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O4",
+        "L05.O3"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "math.matrix_norms",
+        "train.training_loop"
+      ],
+      "content": {
+        "exercise_id": "L05.EX4"
+      },
+      "tutor_context": "Implementing clip_by_global_norm, warmup_cosine_lr and stabilized_train_step, and using them to rescue the run broken in Exercise 3 (stretch: ablate_minimal_fix)."
+    },
+    {
+      "segment_id": "L05.S22",
+      "order": 22,
+      "start_min": 114,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Exit check: clipping, warmup and diagnosis",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O3",
+        "L05.O4"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "train.training_loop"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L05.Q08",
+          "L05.Q09",
+          "L05.Q10"
+        ]
+      },
+      "tutor_context": "Exit quiz covering why global-norm clipping preserves direction, numeric scaling factor for ||g||=5/max_norm=1, and diagnosing divergence when clipping is inactive (stretch)."
+    },
+    {
+      "segment_id": "L05.S23",
+      "order": 23,
+      "start_min": 117,
+      "duration_min": 3,
+      "kind": "recap",
+      "title": "Recap and the bridge to Lecture 6",
+      "tier": 3,
+      "objective_ids": [
+        "L05.O1",
+        "L05.O2",
+        "L05.O3",
+        "L05.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**What you can now do.**\n\n- Instrument a jitted, `lax.scan`-based Transformer with per-layer activation RMS, `max_abs_logit`, pre-clip gradient norm, and `‖ΔW‖_F / ‖W‖_F` without side effects.\n- Control signal propagation across depth with fan-in variance scaling (`1/√d_in`), Pre-LN, and `1/√(2·L)` residual output scaling, and verify amplification via spectral norms.\n- Diagnose `NaN`s and loss spikes from `bf16` swamping, unshifted softmax / all-masked rows, attention-logit growth (QK-Norm, softcapping), and output-logit drift (z-loss).\n- Apply global-norm clipping and linear warmup, logging the *pre-clip* norm so you never mask an underlying blow-up.\n\n**Before Lecture 6.** Save the telemetry trace of your rescued run and skim the Optax documentation on `GradientTransformation`.\n\n**Next: Lecture 6** replaces the black-box optimizer call with your own `nanolm/optim.py`. Using the exact Hessian/curvature and SVD math behind today's update-size curves, you will build SGD with momentum, AdamW (matching Optax step for step), Shampoo-lite/SOAP, and Muon — and benchmark all of them with `nanolm/diagnostics.py`."
+      },
+      "tutor_context": "Recap of L05 and handoff to L06 (optimizers from SGD to AdamW, Shampoo and Muon)."
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L05.M1",
+      "kind": "manim",
+      "title": "Residual variance growth, logit drift and stability",
+      "file": "lecture_05/l05_residual_variance_logits.mp4",
+      "duration_s": 44,
+      "alt": "Narrated Manim animation: Residual variance growth, logit drift and stability.",
+      "bytes": 956087,
+      "transcript_md": "In Act 1, plotting residual-stream variance Var(h_l) across L = 32 pre-norm layers h_{l+1} = h_l + f_l(LN(h_l)) shows unscaled outputs growing as Var(h_L) = 1 + 2L (65x), while scaling residual output projections W_out by 1/sqrt(2L) keeps Var(h_L) bounded at 2x. In Act 2, softmax shift invariance softmax(z + c) = softmax(z) leaves probabilities unchanged even as c drifts to +40, driving logsumexp(z) toward overflow and NaN; adding auxiliary z-loss lambda_z * (logsumexp(z))^2 anchors logits near zero. In Act 3, a three-gauge Stability Flight Recorder tracks activation RMS (~0.8 to 1.5), global gradient norm (clipped at ||g|| <= 1.0), and update-to-weight ratio (||dW||/||W|| ~ 1e-3), illustrating minimal triage: measure first, then apply warmup, 1/sqrt(2L) init, clipping, and z-loss."
+    },
+    {
+      "media_id": "L05.M2",
+      "kind": "diagram",
+      "title": "Training stability diagnostics dashboard",
+      "file": "lecture_05/l05_stability_diagnostics_dashboard.png",
+      "alt": "Technical architecture diagram: Training stability diagnostics dashboard.",
+      "bytes": 953358
+    },
+    {
+      "media_id": "L05.V1",
+      "kind": "youtube",
+      "title": "Building makemore Part 3: Activations & Gradients, BatchNorm",
+      "youtube_id": "P6sfmUTpUmc",
+      "url": "https://www.youtube.com/watch?v=P6sfmUTpUmc",
+      "resource_id": "R.yt.P6sfmUTpUmc",
+      "start_s": 0,
+      "end_s": 300,
+      "speaker": "Andrej Karpathy",
+      "window_verified": false,
+      "chapters": [],
+      "alt": "Andrej Karpathy: Building makemore Part 3, on activation and gradient statistics inside a network and BatchNorm.",
+      "channel": "Andrej Karpathy"
+    },
+    {
+      "media_id": "L05.V2",
+      "kind": "youtube",
+      "title": "Let's reproduce GPT-2 (124M)",
+      "youtube_id": "l8pRSuU81PU",
+      "url": "https://www.youtube.com/watch?v=l8pRSuU81PU",
+      "resource_id": "R.yt.l8pRSuU81PU",
+      "start_s": 4427,
+      "end_s": 4727,
+      "duration_s": 14400,
+      "speaker": "Andrej Karpathy",
+      "window_verified": true,
+      "chapters": [
+        {
+          "t_s": 3974,
+          "title": "Parameter sharing (wte and lm_head)"
+        },
+        {
+          "t_s": 4427,
+          "title": "Model initialization and residual projection scaling"
+        }
+      ],
+      "alt": "Andrej Karpathy: Let's reproduce GPT-2 (124M), covering residual init scaling, gradient clipping, cosine warmup, and BF16 training.",
+      "channel": "Andrej Karpathy"
+    },
+    {
+      "media_id": "L05.V3",
+      "kind": "youtube",
+      "title": "Mixed Precision Training | Explanation and PyTorch Implementation from Scratch",
+      "youtube_id": "hHpC9Sywh4U",
+      "url": "https://www.youtube.com/watch?v=hHpC9Sywh4U",
+      "resource_id": "R.yt.hHpC9Sywh4U",
+      "start_s": 79,
+      "end_s": 319,
+      "speaker": "ExplainingAI",
+      "window_verified": true,
+      "chapters": [
+        {
+          "t_s": 0,
+          "title": "Why care about Mixed Precision?"
+        },
+        {
+          "t_s": 79,
+          "title": "What is Precision? (FP32 vs FP16 vs BF16 Explained)"
+        },
+        {
+          "t_s": 841,
+          "title": "Mixed Precision Training From Scratch"
+        }
+      ],
+      "alt": "ExplainingAI: Mixed Precision Training, an explanation with a PyTorch implementation from scratch.",
+      "channel": "ExplainingAI"
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.yt.P6sfmUTpUmc",
+      "kind": "video",
+      "title": "Building makemore Part 3: Activations & Gradients, BatchNorm",
+      "url": "https://www.youtube.com/watch?v=P6sfmUTpUmc",
+      "verified": true,
+      "authors": "Andrej Karpathy",
+      "youtube_id": "P6sfmUTpUmc",
+      "note": "Activation and gradient statistics at initialization on a small MLP with BatchNorm; the same diagnostic habit this lecture applies to a Transformer.",
+      "channel": "Andrej Karpathy"
+    },
+    {
+      "resource_id": "R.yt.l8pRSuU81PU",
+      "kind": "video",
+      "title": "Let's reproduce GPT-2 (124M)",
+      "url": "https://www.youtube.com/watch?v=l8pRSuU81PU",
+      "verified": true,
+      "authors": "Andrej Karpathy",
+      "youtube_id": "l8pRSuU81PU",
+      "approx_minutes": 240,
+      "note": "Practical walkthrough of 1/sqrt(2*L) residual scaling, global-norm clipping at 1.0, and cosine warmup.",
+      "channel": "Andrej Karpathy"
+    },
+    {
+      "resource_id": "R.yt.hHpC9Sywh4U",
+      "kind": "video",
+      "title": "Mixed Precision Training | Explanation and PyTorch Implementation from Scratch",
+      "url": "https://www.youtube.com/watch?v=hHpC9Sywh4U",
+      "verified": true,
+      "authors": "ExplainingAI",
+      "youtube_id": "hHpC9Sywh4U",
+      "note": "Refresher on why training mixes floating-point precisions (PyTorch walkthrough).",
+      "channel": "ExplainingAI"
+    },
+    {
+      "resource_id": "R.web.deep-learning-alchemy-github-io",
+      "kind": "doc",
+      "title": "Stanford CS 312: Deep Learning Alchemy (Official Course Website & Syllabus)",
+      "url": "https://deep-learning-alchemy.github.io/",
+      "verified": true,
+      "authors": "Tatsunori Hashimoto & Suhas Kotha",
+      "note": "Syllabus and reading list on signal propagation, loss landscapes, edge of stability, and prediction."
+    },
+    {
+      "resource_id": "R.arxiv.1706.03762",
+      "kind": "paper",
+      "title": "Attention Is All You Need",
+      "url": "https://arxiv.org/abs/1706.03762",
+      "verified": true,
+      "authors": "Vaswani et al.",
+      "year": 2017,
+      "note": "§3.2.1 (1/sqrt(d_k) dot-product scaling) and §5.3 (4000-step linear warmup).",
+      "snippet_md": "Paraphrase: dividing dot products by sqrt(d_k) keeps logit variance near 1 at initialization so softmax does not saturate into tiny-gradient regions."
+    },
+    {
+      "resource_id": "R.arxiv.1910.07467",
+      "kind": "paper",
+      "title": "Root Mean Square Layer Normalization (RMSNorm)",
+      "url": "https://arxiv.org/abs/1910.07467",
+      "verified": true,
+      "authors": "Zhang & Sennrich",
+      "year": 2019,
+      "note": "§4 (§4.1 Invariance Analysis) analyzes why re-scaling invariance drives normalization's stability more than re-centering; §§6–7 report runtime benchmarks.",
+      "snippet_md": "Paraphrase: re-scaling invariance accounts for LayerNorm's stabilizing effect; re-centering (subtracting the mean) is largely redundant."
+    },
+    {
+      "resource_id": "R.arxiv.2203.03466",
+      "kind": "paper",
+      "title": "Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer (muP)",
+      "url": "https://arxiv.org/abs/2203.03466",
+      "verified": true,
+      "authors": "Yang et al.",
+      "year": 2022,
+      "note": "§2 shows why step-0 variance stability still breaks on step 1 when width grows (full treatment in L08).",
+      "snippet_md": "Paraphrase: after one Adam step, updates correlate with inputs so activation changes scale as width times learning rate unless parameterized via muP."
+    },
+    {
+      "resource_id": "R.web.optax-readthedocs-io",
+      "kind": "doc",
+      "title": "Optax Official Documentation",
+      "url": "https://optax.readthedocs.io/",
+      "verified": true,
+      "note": "Reference for `clip_by_global_norm`, `chain`, and `warmup_cosine_decay_schedule`."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-201-control-flow-html",
+      "kind": "doc",
+      "title": "JAX Control Flow (lax.scan / cond)",
+      "url": "https://docs.jax.dev/en/latest/201/control-flow.html",
+      "verified": true,
+      "note": "Returning per-layer telemetry through `lax.scan` outputs."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-notebooks-common-gotchas-in-jax-html",
+      "kind": "doc",
+      "title": "JAX Sharp Bits (Common Gotchas)",
+      "url": "https://docs.jax.dev/en/latest/notebooks/Common_Gotchas_in_JAX.html",
+      "verified": true,
+      "note": "Purity rules, NaN debugging (`jax_debug_nans`), and float32 default promotion."
+    },
+    {
+      "resource_id": "R.web.flax-readthedocs-io-en-latest-nnx-index-html",
+      "kind": "doc",
+      "title": "Flax NNX Official Guide",
+      "url": "https://flax.readthedocs.io/en/latest/nnx/index.html",
+      "verified": true,
+      "note": "Reference for `nnx.initializers` (lecun_normal, glorot_normal, normal, variance_scaling)."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-transformers",
+      "kind": "book",
+      "title": "Transformers (How to Scale Your Model)",
+      "url": "https://jax-ml.github.io/scaling-book/transformers/",
+      "verified": true,
+      "note": "Transformer precision conventions and memory/compute layout."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-deep-learning-with-9781633438880",
+      "kind": "book",
+      "title": "Deep Learning with JAX",
+      "url": "https://www.oreilly.com/library/view/deep-learning-with/9781633438880/",
+      "verified": true,
+      "authors": "Grigory Sapunov",
+      "note": "Ch 4 (gradients) and Ch 9 (random numbers & initialization in JAX)."
+    },
+    {
+      "resource_id": "R.yt.PFDu9oVAE-g",
+      "kind": "video",
+      "title": "Eigenvectors and eigenvalues | Chapter 14, Essence of linear algebra",
+      "url": "https://www.youtube.com/watch?v=PFDu9oVAE-g",
+      "verified": true,
+      "authors": "Grant Sanderson",
+      "youtube_id": "PFDu9oVAE-g",
+      "approx_minutes": 17,
+      "note": "Optional bridge for spectral norms and power iteration; also used in L06.",
+      "channel": "3Blue1Brown"
+    },
+    {
+      "resource_id": "R.yt.Zar2TJv-sE0",
+      "kind": "video",
+      "title": "Build an LLM from Scratch 5: Pretraining on Unlabeled Data",
+      "url": "https://www.youtube.com/watch?v=Zar2TJv-sE0",
+      "verified": true,
+      "authors": "Sebastian Raschka",
+      "youtube_id": "Zar2TJv-sE0",
+      "note": "Optional companion showing practical pretraining diagnostics and schedules.",
+      "channel": "Sebastian Raschka"
+    },
+    {
+      "resource_id": "R.web.cs336-playlist",
+      "kind": "doc",
+      "title": "Stanford CS336 Spring 2025 Official YouTube Playlist (Stanford Online)",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_",
+      "verified": true,
+      "note": "Official course playlist, supplemental. Opens on YouTube and is not playable in the in-app player. It includes lectures on resource accounting and on architectures and hyperparameters."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L05.EX1",
+      "title": "Pure-JAX stability telemetry (`nanolm/diagnostics.py`)",
+      "objective_ids": [
+        "L05.O1"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "train.training_loop",
+        "math.matrix_norms"
+      ],
+      "est_min": 12,
+      "homework_min": 10,
+      "difficulty": "warm-up",
+      "test_class": "DiagnosticsTest",
+      "functions": [
+        "tensor_rms",
+        "global_l2_norm",
+        "update_weight_ratios",
+        "tree_has_nonfinite"
+      ],
+      "stretch_functions": [
+        "summarize_layer_scan"
+      ],
+      "brief_md": "Build the pure, `jit`-safe instrumentation helpers that will live in `nanolm/diagnostics.py`.\n\n**In class (12 min):** `tensor_rms` and `global_l2_norm`. **Homework (planned 10 min):** `update_weight_ratios` and `tree_has_nonfinite`, then the stretch `summarize_layer_scan`.\n\n- `tensor_rms(x)`: upcast `x` to `jnp.float32` and return `sqrt(mean(x**2))`.\n- `global_l2_norm(tree)`: compute `sqrt(sum(||leaf||_F^2))` across all leaves of an arbitrary pytree in `float32`; return `0.0` (float32 scalar) for an empty tree.\n- `update_weight_ratios(updates, params, eps=1e-8)`: return a pytree with the same structure holding `||u||_F / (||p||_F + eps)` in `float32` for each leaf pair.\n- `tree_has_nonfinite(tree)`: return a scalar boolean JAX array that is `True` if any leaf contains `NaN` or `±Inf`.\n- After class: `summarize_layer_scan(layer_stats)` returning min/mean/max activation RMS across depth.",
+      "hints_md": "- Never call Python `bool()` or `if` on a traced boolean inside `tree_has_nonfinite`; reduce with `jnp.logical_or` or `jnp.any(jnp.stack(...))`.\n- Upcasting to `float32` before summing squares prevents `bf16` rounding loss when accumulating over millions of elements (e.g. a `4096 × 16384` weight tensor).\n- Verify `global_l2_norm` works on a nested dict/list/tuple matching `nanolm`'s `params` pytree.",
+      "done_when_md": "`DiagnosticsTest` passes against your code (`LAB_STARTER=1`): Check your own work:\n\n- `tensor_rms(jnp.full((4, 8), 3.0, jnp.bfloat16))` returns `3.0` with dtype `float32`.\n- `global_l2_norm({'a': jnp.ones((2, 2)), 'b': [jnp.full((3,), 2.0)]})` returns `4.0` (`√(4 + 12)`), and `global_l2_norm({})` returns `0.0`.\n- With `updates = 0.001 * params`, `update_weight_ratios` returns about `1e-3` at every leaf, in a tree with the same structure as `params`.\n- `tree_has_nonfinite` is `False` on a clean tree and `True` after you set one entry to `jnp.nan` or `jnp.inf`.\n- All four run under `jax.jit` with `bfloat16` leaves.",
+      "starter_file": "labs/lecture_05/exercises.py",
+      "test_file": "labs/lecture_05/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::DiagnosticsTest",
+      "test_command_cwd": "labs/lecture_05",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "DiagnosticsTest",
+      "target_module": "nanolm/diagnostics.py"
+    },
+    {
+      "exercise_id": "L05.EX2",
+      "title": "Variance-preserving init and residual scaling probe",
+      "objective_ids": [
+        "L05.O2",
+        "L05.O4"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "math.matrix_norms"
+      ],
+      "est_min": 14,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "SignalPropTest",
+      "functions": [
+        "init_linear",
+        "residual_scale",
+        "spectral_norm_power_iter",
+        "probe_residual_rms"
+      ],
+      "stretch_functions": [
+        "compare_pre_vs_post_ln_grads"
+      ],
+      "brief_md": "Verify signal propagation analytically and numerically across a deep residual stack.\n\n**In class (14 min):** `probe_residual_rms`, which needs `init_linear` with the `'lecun'` scheme and the one-line `residual_scale`. **Homework (planned 15 min; a first implementation often takes longer):** the other `init_linear` schemes and `spectral_norm_power_iter`, then the stretch `compare_pre_vs_post_ln_grads`.\n\n- `init_linear(key, d_in, d_out, scheme='lecun', std=0.02)`: support `'lecun'` (`1/sqrt(d_in)`), `'xavier'` (`sqrt(2/(d_in+d_out))`), `'kaiming'` (`sqrt(2/d_in)`), and `'fixed'` (`std`). Return shape `(d_in, d_out)`.\n- `residual_scale(n_layers, sublayers_per_block=2)`: return `1.0 / math.sqrt(sublayers_per_block * n_layers)`.\n- `spectral_norm_power_iter(w, key, num_iters=16)`: return the approximate largest singular value `σ_max(w)` using `num_iters` steps of power iteration in `float32`.\n- `probe_residual_rms(key, n_layers, d_model, use_residual_scaling)`: run a `lax.scan` over `n_layers` Pre-LN residual blocks on standard normal input and return the `(n_layers,)` array of post-block `RMS(h)`. Each block adds two sublayers `h + layer_norm(h) @ W`, where `W` comes from `init_linear(key, d_model, d_model, 'lecun')` with a fresh key per sublayer, multiplied by `residual_scale(n_layers)` when `use_residual_scaling` is true.\n- After class: `compare_pre_vs_post_ln_grads(key, n_layers=24, d_model=256)`: return the layer-0 gradient norms of a Pre-LN and a Post-LN stack.",
+      "hints_md": "- Split the PRNG key for every layer and every sublayer weight so layers are statistically independent; reusing one key causes coherent `O(L²)` variance growth!\n- With `use_residual_scaling=False` and `n_layers=32`, expect `RMS(h_32) ≈ √65 ≈ 8`; with `use_residual_scaling=True`, expect `RMS(h_32) ≈ √2 ≈ 1.4`.\n- In `spectral_norm_power_iter`, normalize both `u` and `v` at each step to prevent overflow.\n- Power iteration is slow on random matrices because their top singular values are close together. With the default 16 steps the estimate can be several percent low; raise `num_iters` to 64 when you compare against the SVD.",
+      "done_when_md": "`SignalPropTest` passes against your code (`LAB_STARTER=1`): Check your own work:\n\n- For `d_in = 1024, d_out = 4096`, the sample standard deviation of `init_linear` is within 2% of `0.03125` (`'lecun'`), `0.01976` (`'xavier'`), `0.04419` (`'kaiming'`) and `0.02` (`'fixed'`), and the shape is `(1024, 4096)`.\n- `residual_scale(32) == 0.125`.\n- On a random Gaussian `(64, 256)` matrix, `spectral_norm_power_iter(w, key, num_iters=64)` is within 1% of `jnp.linalg.svd(w, compute_uv=False)[0]`.\n- `probe_residual_rms(key, 32, 256, False)[-1]` is within about 10% of `√65 ≈ 8.06`, and with `True` it is within about 10% of `√2 ≈ 1.41`.",
+      "starter_file": "labs/lecture_05/exercises.py",
+      "test_file": "labs/lecture_05/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::SignalPropTest",
+      "test_command_cwd": "labs/lecture_05",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "SignalPropTest",
+      "target_module": "nanolm/diagnostics.py"
+    },
+    {
+      "exercise_id": "L05.EX3",
+      "title": "Reproduce and diagnose a diverging run",
+      "objective_ids": [
+        "L05.O3",
+        "L05.O1"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "math.floating_point",
+        "math.softmax_logsumexp"
+      ],
+      "est_min": 14,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "ForensicsTest",
+      "functions": [
+        "safe_masked_softmax",
+        "cross_entropy_with_z_loss",
+        "softcap_logits",
+        "diagnose_run_trace"
+      ],
+      "stretch_functions": [
+        "bf16_swamping_demo"
+      ],
+      "brief_md": "Eliminate silent numeric bugs, build an automated trace classifier, and use it on a run you break on purpose.\n\n**In class (14 min):** `safe_masked_softmax` and `diagnose_run_trace`. **Homework (planned 15 min; a first implementation often takes longer):** `cross_entropy_with_z_loss` and `softcap_logits`, then the stretch `bf16_swamping_demo`.\n\n- `safe_masked_softmax(logits, mask, axis=-1)`: compute softmax in `float32` where `mask` is boolean (`True` = keep). If an entire slice along `axis` is `False`, return all zeros AND ensure `jax.grad` is finite (no `NaN` from `(-inf) - (-inf)`).\n- `cross_entropy_with_z_loss(logits, targets, z_loss_weight=1e-4)`: compute mean cross-entropy plus `z_loss_weight * mean(logsumexp(logits, axis=-1)**2)` in `float32` using `jax.nn.logsumexp`.\n- `softcap_logits(logits, cap)`: return `cap * jnp.tanh(logits / cap)`.\n- `diagnose_run_trace(trace)`: `trace` is a dict of equal-length per-step lists `loss`, `act_rms`, `max_attn_logit`, `pre_clip_grad_norm` and `update_ratio` (the median of `update_weight_ratios` over leaves). Return `(step, tag)` for the earliest step where a rule fires, or `(-1, 'healthy')`. At each step `t`, check the rules in this order (they mirror the triage table): `'step0_overflow'` if `t == 0` and `loss[0]` is not finite or `act_rms[0] > 100`; `'lr_too_high'` if `update_ratio[t] > 1e-1`; `'bf16_swamping'` if `update_ratio[t] < 1e-6` while `pre_clip_grad_norm[t] > 0`; `'logit_drift'` if `max_attn_logit[t] > 30`; `'grad_spike'` if `t >= 10` and `pre_clip_grad_norm[t]` exceeds 20× the median of the previous 10 steps.\n- **The broken run.** Take your L03 training setup and break it on purpose: constant learning rate `3e-2`, no warmup, no clipping, 30 steps. Log the five series at every step and pass them to `diagnose_run_trace`. With an Adam-family optimizer the first step moves each entry by about the learning rate, so the `N(0, 0.02²)` matrices see an update ratio near `3e-2 / 0.02 = 1.5`.\n- After class: `bf16_swamping_demo(lr=1e-4, steps=100)`: run gradient descent on the 1-parameter loss `(w − 2)²` from `w = 1.0` with the weight stored in `bfloat16` and again in `float32`, and return both final weights.",
+      "hints_md": "- Double-`jnp.where` trick for all-masked softmax gradients: replace masked positions with a finite negative or mask the logits with `jnp.where(mask, shifted, -jnp.inf)`, check `any_valid = jnp.any(mask, axis=axis, keepdims=True)`, and replace the max with `0.0` when `~any_valid`, then divide `exp_vals` by `jnp.where(any_valid, denom, 1.0)`.\n- Check `jax.grad` of `safe_masked_softmax` on a row of all `False` — if you get `NaN`, a `0 * inf` leaked through the pullback.\n- Build test traces for `diagnose_run_trace` by hand: start from a healthy 20-step trace (`loss` falling from `ln(V)`, `act_rms ≈ 1`, `max_attn_logit ≈ 5`, `pre_clip_grad_norm ≈ 1`, `update_ratio ≈ 1e-3`) and overwrite one value at a time.",
+      "done_when_md": "`ForensicsTest` passes against your code (`LAB_STARTER=1`): Check your own work:\n\n- `safe_masked_softmax` matches `jax.nn.softmax` to `1e-6` on fully unmasked rows; a row whose mask is all `False` returns all zeros; and `jax.grad(lambda z: safe_masked_softmax(z, mask).sum())(z)` contains no `NaN` for that row.\n- `cross_entropy_with_z_loss(logits, targets, 0.0)` equals your L03 cross-entropy to `1e-6`. With all-zero logits over 8 classes and weight `1e-4` it returns `ln(8) + 1e-4 · ln(8)² ≈ 2.0799`.\n- `softcap_logits(1000.0, 30.0)` is `≈ 30.0` and `softcap_logits(0.1, 30.0)` is `≈ 0.1`.\n- On five hand-built 20-step traces that each break exactly one rule at a known step, `diagnose_run_trace` returns that step and tag; a clean trace returns `(-1, 'healthy')`.\n- Your deliberately broken run is tagged `'lr_too_high'` within its first two steps.",
+      "starter_file": "labs/lecture_05/exercises.py",
+      "test_file": "labs/lecture_05/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::ForensicsTest",
+      "test_command_cwd": "labs/lecture_05",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "ForensicsTest",
+      "target_module": "nanolm/diagnostics.py"
+    },
+    {
+      "exercise_id": "L05.EX4",
+      "title": "Global-norm clipping, warmup and the minimal fix",
+      "objective_ids": [
+        "L05.O4",
+        "L05.O3"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "math.matrix_norms",
+        "train.training_loop"
+      ],
+      "est_min": 14,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "StabilizeTest",
+      "functions": [
+        "clip_by_global_norm",
+        "warmup_cosine_lr",
+        "stabilized_train_step"
+      ],
+      "stretch_functions": [
+        "ablate_minimal_fix"
+      ],
+      "brief_md": "Write the two classic stabilizers from scratch and use them to rescue the run you broke in Exercise 3. `clip_by_global_norm` and `warmup_cosine_lr` are pure helpers; `stabilized_train_step` extends the L03 step in `nanolm/train.py`.\n\n**In class (14 min):** `clip_by_global_norm` and `warmup_cosine_lr`. **Homework (planned 15 min; a first implementation often takes longer):** `stabilized_train_step` and the rescue run, then the stretch `ablate_minimal_fix`.\n\n- `clip_by_global_norm(grads, max_norm, eps=1e-12)`: return `(clipped_grads, pre_clip_norm, was_clipped)`. Scale every leaf by `min(1.0, max_norm / (pre_clip_norm + eps))` preserving original leaf dtypes.\n- `warmup_cosine_lr(step, peak_lr, warmup_steps, total_steps, min_lr=0.0)`: linear ramp from `0` to `peak_lr` over `[0, warmup_steps]`, then cosine decay to `min_lr` by `total_steps`, clamped at `min_lr` afterwards. Must be pure and `jit`-safe (use `jnp.where` and `jnp.clip`, no Python `if`).\n- `stabilized_train_step(state, batch, loss_fn, tx, max_norm=1.0)`: run `jax.value_and_grad(loss_fn, has_aux=True)`, compute `pre_clip_norm`, clip, apply `tx.update` and `optax.apply_updates`, and return `(new_state, metrics)` containing `loss`, `pre_clip_norm`, `was_clipped`, and `median_update_ratio`.\n- After class: `ablate_minimal_fix(config)`: rerun the rescued configuration with each stabilizer switched off in turn and return the `diagnose_run_trace` tag for each variant, to show which parts of your fix are necessary.",
+      "hints_md": "- Check direction preservation: when `pre_clip_norm > max_norm`, the cosine similarity between flattened `grads` and flattened `clipped_grads` must equal `1.0`.\n- Cast the scalar `scale` back to each leaf's dtype (`g * scale.astype(g.dtype)`) so `bf16` leaves stay `bf16`.\n- Guard `warmup_steps == 0` with `jnp.maximum(warmup_steps, 1)` inside `jnp.where` to avoid division by zero during tracing.",
+      "done_when_md": "`StabilizeTest` passes against your code (`LAB_STARTER=1`): Check your own work:\n\n- With `‖g‖₂ = 5.0` and `max_norm = 1.0`, `clip_by_global_norm` returns `pre_clip_norm = 5.0`, `was_clipped = True`, a clipped tree of global norm `1.0` (to `1e-6`) and cosine similarity `1.0` with the input. With `‖g‖₂ = 0.4` the gradients come back unchanged and `was_clipped = False`.\n- The clipped tree matches `optax.clip_by_global_norm(1.0)` to `1e-6`.\n- `warmup_cosine_lr(step, 3e-4, 100, 1000)` gives `0` at step 0, `1.5e-4` at step 50, `3e-4` at step 100, `1.5e-4` at step 550 and `0` at steps 1000 and 2000.\n- Rerun the broken configuration from Exercise 3 through `stabilized_train_step` with `schedule(step + 1)` (peak learning rate `3e-4`, 100 warmup steps, avoiding `lr = 0` at step 0) and `max_norm = 1.0`: every logged metric stays finite for 200 steps, `median_update_ratio` stays below `1e-1`, the loss at step 200 is below its step-0 value, and `diagnose_run_trace` returns `'healthy'`.",
+      "starter_file": "labs/lecture_05/exercises.py",
+      "test_file": "labs/lecture_05/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::StabilizeTest",
+      "test_command_cwd": "labs/lecture_05",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "StabilizeTest",
+      "target_module": "nanolm/train.py"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L05.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L05.S09",
+      "objective_ids": [
+        "L05.O1"
+      ],
+      "concept_ids": [
+        "train.init_stability"
+      ],
+      "prompt": "During healthy Transformer pretraining, what is the typical order of magnitude of the per-tensor update-to-weight ratio `‖ΔW‖_F / ‖W‖_F` after warmup?",
+      "choices": [
+        "≈ 10⁻¹ (10.0% of the weight norm per step)",
+        "≈ 10⁻³ (0.1% of the weight norm per step)",
+        "≈ 10⁻⁸ (near machine epsilon in fp32)",
+        "≈ 10⁰ (100% of the weight norm per step)"
+      ],
+      "answer_index": 1,
+      "explanation": "Healthy pretraining sits around `10⁻³` (roughly `10⁻⁴` to `10⁻²`). Steps near `10⁻¹` rapidly scramble weights; steps near `10⁻⁸` stall learning.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L05.Q02",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L05.S09",
+      "objective_ids": [
+        "L05.O2"
+      ],
+      "concept_ids": [
+        "train.init_stability"
+      ],
+      "prompt": "For `y = x @ W` with `x ∈ ℝ¹⁰²⁴` (i.i.d., mean 0, variance 1) and `W ∈ ℝ^(1024×1024)` (i.i.d., mean 0, std `σ`), what `σ` preserves `Var(y_j) = 1`?",
+      "choices": [
+        "1 / 1024",
+        "1 / 64",
+        "1 / 32",
+        "1 / 16"
+      ],
+      "answer_index": 2,
+      "explanation": "Variance satisfies `Var(y_j) = d_in · σ² · Var(x) = 1024 · σ² = 1`, so `σ = 1 / √1024 = 1 / 32`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L05.Q03",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L05.S09",
+      "objective_ids": [
+        "L05.O2"
+      ],
+      "concept_ids": [
+        "math.matrix_norms"
+      ],
+      "prompt": "What is the spectral norm `‖A‖₂` of the diagonal matrix `A = diag(0.5, −2.0, 2.0)`?",
+      "choices": [
+        "2.0",
+        "3.0",
+        "4.5",
+        "8.25"
+      ],
+      "answer_index": 0,
+      "explanation": "The spectral norm equals the largest singular value `max(|0.5|, |−2.0|, |2.0|) = 2.0`. By contrast, the Frobenius norm is `√(0.25 + 4 + 4) ≈ 2.87`.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L05.Q02"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.matrix_norms"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.matrix_norms",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L05.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L05.S09",
+      "objective_ids": [
+        "L05.O2",
+        "L05.O4"
+      ],
+      "concept_ids": [
+        "train.init_stability"
+      ],
+      "prompt": "A 32-layer Pre-LN Transformer has 2 sublayers per block (attention and MLP). What GPT-2 residual scaling factor multiplies each output projection (`W_O`, `W_down`) so total residual variance stays `O(1)` at initialization?",
+      "choices": [
+        "1 / 64",
+        "1 / 32",
+        "1 / √32",
+        "1 / 8"
+      ],
+      "answer_index": 3,
+      "explanation": "There are `2·L = 64` residual additions. Scaling each output projection by `1 / √(2·L) = 1 / √64 = 1 / 8` contributes variance `1/64` per sublayer, keeping total variance `≈ 2`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L05.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L05.S16",
+      "objective_ids": [
+        "L05.O3"
+      ],
+      "concept_ids": [
+        "math.floating_point"
+      ],
+      "prompt": "Why does `bfloat16` largely eliminate the dynamic loss scaling that `float16` training requires?",
+      "choices": [
+        "`bfloat16` keeps `fp32`'s 8 exponent bits, so its range still reaches `≈ 3.4×10³⁸`.",
+        "`bfloat16` has 10 mantissa bits and 6 exponent bits, adding precision near zero.",
+        "`bfloat16` spends 24 bits per value, leaving gradients room below `fp16`'s floor.",
+        "`bfloat16` promotes every matmul output to `fp64` before the loss is computed."
+      ],
+      "answer_index": 0,
+      "explanation": "`bf16` is 1 sign / 8 exponent / 7 mantissa: it matches `fp32`’s dynamic range down to `~1.2×10⁻³⁸` (and up to `~3.4×10³⁸`), eliminating the small-gradient **underflow** below `fp16`’s `~6×10⁻⁵` normal floor that forces `fp16` training to use dynamic loss scaling.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L05.Q06",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L05.S16",
+      "objective_ids": [
+        "L05.O3"
+      ],
+      "concept_ids": [
+        "math.floating_point"
+      ],
+      "prompt": "In `bfloat16` (7 mantissa bits), the spacing between `1.0` and the next representable number is `2⁻⁷ = 1/128 ≈ 0.0078`. What is `jnp.bfloat16(1.0) + jnp.bfloat16(1e-4)`, to four decimals?",
+      "choices": [
+        "1.0001",
+        "1.0078",
+        "1.0039",
+        "1.0000"
+      ],
+      "answer_index": 3,
+      "explanation": "`1e-4` is far smaller than half the ULP (`≈ 0.0039`) at `1.0`, so round-to-nearest returns `1.0` exactly: the update is swamped. That is why master weights stay in `fp32`.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L05.Q05"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.floating_point"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.floating_point",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L05.Q07",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L05.S16",
+      "objective_ids": [
+        "L05.O3"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "math.softmax_logsumexp"
+      ],
+      "prompt": "Over 2,000 steps, layer-0 activation RMS stays near `1.0`, yet `max(|attn_logit|)` climbs steadily from `4` to `55` right before a loss spike. Which intervention directly addresses this mechanism?",
+      "choices": [
+        "Remove the causal mask so that attention entropy can rise again.",
+        "Add QK-Norm on `Q` and `K` per head, or softcap the attention logits.",
+        "Move master weights from `fp32` to `bf16` to damp the logit growth.",
+        "Increase the initial `W_lm` standard deviation from `0.02` to `0.5`."
+      ],
+      "answer_index": 1,
+      "explanation": "Unbounded `Q·Kᵀ/√d_h` growth causes attention entropy collapse and spiking gradients. QK-Norm or softcapping directly bounds attention logits without altering the objective.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L05.Q05"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L05.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L05.S22",
+      "objective_ids": [
+        "L05.O4"
+      ],
+      "concept_ids": [
+        "train.init_stability"
+      ],
+      "prompt": "Why is global-norm gradient clipping preferred over elementwise value clipping in Transformer training?",
+      "choices": [
+        "It needs half the memory of elementwise clipping because only one norm is stored.",
+        "It rescales every gradient tensor to norm `1.0` independently of the others.",
+        "It multiplies every gradient entry by one shared scalar, preserving direction.",
+        "It removes the need for a learning-rate schedule once the threshold is tuned."
+      ],
+      "answer_index": 2,
+      "explanation": "Global-norm clipping applies one shared scalar `min(1, c/‖g‖₂)` to the whole pytree, reducing step magnitude while keeping the exact gradient direction intact.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L05.Q09",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L05.S22",
+      "objective_ids": [
+        "L05.O4"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "math.matrix_norms"
+      ],
+      "prompt": "A gradient pytree has global Euclidean norm `‖g‖₂ = 5.0`. With `max_norm = 1.0`, by what factor is every leaf multiplied, and what is the new global norm?",
+      "choices": [
+        "Factor 0.04; new norm 0.2",
+        "Factor 0.2; new norm 1.0",
+        "Factor 0.5; new norm 2.5",
+        "Factor 1.0; new norm 5.0"
+      ],
+      "answer_index": 1,
+      "explanation": "`scale = min(1.0, 1.0 / 5.0) = 0.2`. Because the L2 norm is positively homogeneous, `‖0.2·g‖₂ = 0.2 × 5.0 = 1.0`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L05.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L05.S22",
+      "objective_ids": [
+        "L05.O3",
+        "L05.O4"
+      ],
+      "concept_ids": [
+        "train.init_stability",
+        "train.training_loop"
+      ],
+      "prompt": "A run uses `clip_by_global_norm(1.0)`. Its pre-clip global grad norm stays around `0.4` on every step, yet loss explodes on step 12 with `‖ΔW‖_F / ‖W‖_F ≈ 0.08`. What is the most sensible fix?",
+      "choices": [
+        "Raise `max_norm` from `1.0` to `10.0` so that larger gradients pass through.",
+        "Switch the blocks from Pre-LN to Post-LN so each update is re-normalized.",
+        "Remove learning-rate warmup so Adam's moments adapt to the data faster.",
+        "Lower the peak learning rate or lengthen warmup; the clipper never fired."
+      ],
+      "answer_index": 3,
+      "explanation": "With `‖g‖₂ = 0.4 < 1.0`, the clipper is a no-op, while `‖ΔW‖_F / ‖W‖_F ≈ 0.08` is ~80× too large. Adam rescales gradients, so LR/warmup control step size.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L05.Q04"
+          },
+          {
+            "type": "correct",
+            "quiz_id": "L05.Q08"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for L05, computed with course.json gap_policy at mastery_prior = 0.3.",
+    "contrasts": [
+      {
+        "segment_id": "L05.S05",
+        "question": "What is a spectral norm?",
+        "primary_concept_id": "math.matrix_norms",
+        "probe": "definitional",
+        "t_lec": 3,
+        "t_q": 1,
+        "contrast_delta": 2,
+        "relation": "reviewed",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe (tier-1 prerequisite asked definitionally at tier 3): probe SVD/eigenvalues first (frontier), inject the matrix-norms bridge card and two check questions here, and place a prerequisite gate at the start of L06."
+      },
+      {
+        "segment_id": "L05.S12",
+        "question": "Why does bfloat16 lose precision compared to float16?",
+        "primary_concept_id": "math.floating_point",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 1,
+        "contrast_delta": 2,
+        "relation": "reviewed",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate: explain the 1/8/7 vs 1/5/10 bit trade-off with the ULP table, inject the floating-point bridge card and two check questions, and schedule a warm-up in L09 (next lecture assuming it)."
+      },
+      {
+        "segment_id": "L05.S12",
+        "question": "What is softmax?",
+        "primary_concept_id": "math.softmax_logsumexp",
+        "probe": "definitional",
+        "t_lec": 3,
+        "t_q": 1,
+        "contrast_delta": 2,
+        "relation": "assumed",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe: probe floating-point/probability prerequisites, inject the softmax/log-sum-exp bridge card and two checks here, and add a prerequisite gate before L10 (online softmax)."
+      },
+      {
+        "segment_id": "L05.S03",
+        "question": "How do I structure a jitted train step with auxiliary metrics?",
+        "primary_concept_id": "train.training_loop",
+        "probe": "procedural",
+        "t_lec": 3,
+        "t_q": 3,
+        "contrast_delta": 0,
+        "relation": "assumed",
+        "gap_score": 0.2625,
+        "severity": "minor",
+        "response": "Minor (same-tier procedural check): show `value_and_grad(loss_fn, has_aux=True)` threading `(state, batch) -> (new_state, metrics)` and insert one quick check question."
+      },
+      {
+        "segment_id": "L05.S05",
+        "question": "Why does weight initialization scale with 1/sqrt(d_in)?",
+        "primary_concept_id": "train.init_stability",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 3,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: this is the core concept of S05. Walk through `Var(Σ x_i W_ij) = d_in · σ² · Var(x)` and inject nothing."
+      },
+      {
+        "segment_id": "L05.S12",
+        "question": "How does mixed precision training use stochastic rounding?",
+        "primary_concept_id": "sys.mixed_precision",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 4,
+        "contrast_delta": -1,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: give a two-sentence preview (randomly rounding up/down with probability equal to the fractional ULP makes expected rounding error zero) and attach a stretch card pointing to L12."
+      }
+    ]
+  }
+}

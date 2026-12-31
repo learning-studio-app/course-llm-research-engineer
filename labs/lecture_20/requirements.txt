@@ -1,0 +1,4 @@
+# Standalone CPU lab dependencies (Tunix is optional and loaded lazily).
+jax>=0.9.0
+numpy>=1.26
+pytest>=8

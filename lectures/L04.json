@@ -1,0 +1,1362 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L04",
+  "number": 4,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P1",
+  "title": "Backprop through the Transformer by hand: custom VJPs and an exact FLOP and memory audit",
+  "short_title": "Backprop by hand, custom VJPs and audit",
+  "subtitle": "Hand-derived Transformer pullbacks, jax.custom_vjp, 2N+4N FLOPs, and activation memory",
+  "expected_tier": 3,
+  "duration_min": 120,
+  "summary": "Derive and implement the VJP of every block component, register them with `jax.custom_vjp`, check them against `jax.grad`, and account for the FLOPs and stored activations of a full training step.",
+  "builds_on": {
+    "lecture_ids": [
+      "L03",
+      "L01"
+    ],
+    "math": "The Jacobian/VJP machinery of L01 is applied operator by operator; the chain rule becomes a product of per-layer pullbacks.",
+    "mental_model": "`grad` is not magic: it is the composition of local pullbacks you can write, replace and audit.",
+    "codebase": "Adds `nanolm/vjp_rules.py` and `nanolm/audit.py`; the hand-written rules must reproduce the gradients of the L03 loss."
+  },
+  "feeds_into": {
+    "lecture_id": "L05",
+    "handoff_md": "L05 starts Phase 2 (Training stability) by turning today's per-layer pullbacks and activation sizes into live telemetry inside `nanolm/diagnostics.py`, hooked into the L03 `train_step` via auxiliary outputs. You will measure activation RMS, gradient norms, and update-to-weight ratios per layer to diagnose a deliberate divergence and fix it with initialization scaling, clipping, and warmup. Meanwhile, `jax.custom_vjp` and the `P` residual audit feed directly into FlashAttention (L10) and activation checkpointing (L12).",
+    "math": "Per-layer pullbacks from L04 explain how gradient norms multiply with depth; L05 pairs them with matrix norms and floating-point diagnostics.",
+    "mental_model": "A training run becomes an observable dynamical system whose instabilities trace directly to forward/backward Jacobian scales.",
+    "codebase": "Adds `nanolm/diagnostics.py` alongside `nanolm/vjp_rules.py` and `nanolm/audit.py`, hooked into `train_step` via `has_aux`."
+  },
+  "objectives": [
+    {
+      "objective_id": "L04.O1",
+      "bloom": "analyze",
+      "text": "Derive the VJPs of matmul, softmax cross-entropy, normalization and attention, and state their shapes.",
+      "concept_ids": [
+        "tfm.backprop_by_hand",
+        "autodiff.vjp_reverse_mode",
+        "math.jacobian",
+        "math.chain_rule"
+      ]
+    },
+    {
+      "objective_id": "L04.O2",
+      "bloom": "apply",
+      "text": "Implement them with `jax.custom_vjp` and verify against `jax.grad` and `jax.test_util.check_grads`.",
+      "concept_ids": [
+        "autodiff.custom_rules",
+        "tfm.backprop_by_hand",
+        "jax.grad"
+      ]
+    },
+    {
+      "objective_id": "L04.O3",
+      "bloom": "analyze",
+      "text": "Explain why reverse mode stores forward activations and measure the activation memory of one step.",
+      "concept_ids": [
+        "tfm.backprop_by_hand",
+        "autodiff.vjp_reverse_mode",
+        "train.flop_memory_arithmetic"
+      ]
+    },
+    {
+      "objective_id": "L04.O4",
+      "bloom": "evaluate",
+      "text": "Reconcile measured cost with the 2·N (forward) + 4·N (backward) FLOPs-per-token model.",
+      "concept_ids": [
+        "train.flop_memory_arithmetic",
+        "tfm.backprop_by_hand"
+      ]
+    }
+  ],
+  "teaches": [
+    "tfm.backprop_by_hand",
+    "autodiff.custom_rules"
+  ],
+  "previews": [],
+  "reviews": [
+    "math.jacobian",
+    "math.chain_rule",
+    "autodiff.vjp_reverse_mode"
+  ],
+  "assumes": [
+    "autodiff.vjp_reverse_mode",
+    "autodiff.jvp_forward_mode",
+    "jax.grad",
+    "tfm.transformer_block",
+    "tfm.lm_objective",
+    "train.training_loop",
+    "train.flop_memory_arithmetic",
+    "math.jacobian",
+    "math.chain_rule"
+  ],
+  "lab": {
+    "title": "labs/lecture_04 (nanolm/vjp_rules.py)",
+    "deliverable": "The four core test classes (`BasicVjpTest`, `NonlinearVjpTest`, `AttentionAndBlockVjpTest`, `AuditTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`BasicVjpStretchTest`, `NonlinearVjpStretchTest`, `AttentionAndBlockVjpStretchTest`, `AuditStretchTest`) verify after-class functions.",
+    "starter_status": "bundled_runnable"
+  },
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 51,
+    "manim": 2,
+    "paper": 5,
+    "quiz": 9,
+    "reading": 31,
+    "recap": 2,
+    "video": 15
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "segment_id": "L04.S01",
+      "order": 1,
+      "start_min": 0,
+      "duration_min": 2,
+      "kind": "reading",
+      "title": "Orientation: opening the jax.grad black box",
+      "tier": 3,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**`grad` is not magic — it is a chain of pullbacks.** In Lecture 3 a single call to `jax.value_and_grad` gave us gradients for every weight in `nanolm`. Today we throw away that crutch for two hours, derive the VJP of every operator in a Transformer by hand, register each with `jax.custom_vjp`, and prove our code matches `jax.grad` to `1e-5`.\n\nWhy bother when JAX already differentiates automatically? Throughout today’s four blocks you will uncover the numerical, kernel-engineering, and HBM-budget reasons frontier stacks override automatic differentiation—connecting directly to stability (L05), FlashAttention & Pallas (L10–L11), and rematerialization (L12).\n\n**Plan.** A · Matmul, fused cross-entropy & `jax.custom_vjp` (0:00–0:32) → B · Softmax, LayerNorm & GELU pullbacks (0:32–0:58) → break → C · Causal attention & full-block VJP (1:01–1:33) → D · Exact `2·N + 4·N` FLOP & activation-memory audit (1:33–1:58) → recap."
+      },
+      "tutor_context": "Learner is reading the Lecture 4 orientation explaining why hand-derived VJPs matter for stability, custom kernels, and activation memory."
+    },
+    {
+      "segment_id": "L04.S02",
+      "order": 2,
+      "start_min": 2,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Backpropagation calculus (3Blue1Brown, Ch. 4)",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O1"
+      ],
+      "concept_ids": [
+        "math.chain_rule",
+        "autodiff.vjp_reverse_mode"
+      ],
+      "content": {
+        "media_id": "L04.V1",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Watch 0:00–5:00 (Introduction, 'The Chain Rule in networks' at 0:38, and 'Computing relevant derivatives' at 3:56) as a quick calculus warm-up on chaining partial derivatives backward from a scalar loss. Immediately afterward we lift those scalar rules to matrix and tensor VJPs."
+      },
+      "tutor_context": "First half of 3Blue1Brown Deep Learning Chapter 4 reviewing backpropagation as repeated chain rule."
+    },
+    {
+      "segment_id": "L04.S03",
+      "order": 3,
+      "start_min": 7,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Matmul, residual, embedding & fused softmax cross-entropy VJPs",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O1"
+      ],
+      "concept_ids": [
+        "tfm.backprop_by_hand",
+        "autodiff.vjp_reverse_mode",
+        "math.chain_rule"
+      ],
+      "content": {
+        "body_md": "**Notation.** Let `L ∈ ℝ` be the final scalar loss. For any intermediate tensor `A`, write its **cotangent** (adjoint) as `dA = ∂L / ∂A` — always the **exact same shape** as `A`. A local VJP takes an upstream cotangent `dY` and returns downstream cotangents `dX` using only `dY` and saved forward **residuals**.\n\n**1. Matrix multiplication: `Y = X @ W`.** Let `X ∈ ℝ^(M×K)`, `W ∈ ℝ^(K×N)`, `Y ∈ ℝ^(M×N)`. Given `dY ∈ ℝ^(M×N)`, index notation gives `Yᵢⱼ = Σₖ Xᵢₖ·Wₖⱼ`, so:\n\ndXᵢₖ = Σⱼ dYᵢⱼ·Wₖⱼ  ⇒  dX = dY @ Wᵀ   ∈ ℝ^(M×K)\ndWₖⱼ = Σᵢ Xᵢₖ·dYᵢⱼ  ⇒  dW = Xᵀ @ dY   ∈ ℝ^(K×N)\n\n*Check the shapes:* `(M, N)·(N, K) = (M, K)` and `(K, M)·(M, N) = (K, N)` — the shapes leave only one possible transpose. Count the FLOPs:\n- Forward `X @ W`: `2·M·K·N`.\n- Backward `dX` (`2·M·K·N`) + `dW` (`2·M·K·N`): **`4·M·K·N`** — exactly **2× forward**.\n- Residuals saved: `(X, W)` (note `Y` is *not* needed).\n\n*Two special cases:* if `W` is frozen (e.g. base weights under LoRA, L17), skip `dW` (backward drops to `2·M·K·N`). If `X` is a non-differentiable input or stop-gradient, skip `dX`.\n\n**2. Residual addition & fan-out.**\n- *Add* `Y = A + B`: `dA = dY`, `dB = dY` (zero FLOPs, zero residuals — cotangents are copied to both branches).\n- *Fan-out* (one tensor `X` fed into `Q, K, V` or a residual skip + sublayer): cotangents **sum** in reverse mode: `dX = dX_branch1 + dX_branch2`.\n\n**3. Embedding lookup: `Y = W_te[ids]`.** Forward gathers rows; backward **scatter-adds** `dY` into those same rows (because the same token id can appear many times in a batch):\n\ndW_te = jnp.zeros_like(W_te).at[ids].add(dY)\n\n**4. Fused softmax cross-entropy.** For one token with logits `z ∈ ℝ^V`, target `y ∈ {0, …, V − 1}`, `p = softmax(z)`, and `ℓ = lse(z) − z_y`:\n\n∂lse(z)/∂zⱼ = exp(zⱼ) / Σₖ exp(zₖ) = pⱼ,   ∂z_y/∂zⱼ = 1[j == y]\n⇒  ∂ℓ/∂zⱼ = pⱼ − 1[j == y]\n\nNotice the miracle of fusing `log` and `softmax`: the `1/p_y` factor from `d/dp ln(p)` cancels cleanly, so `p − e_y` lies strictly in `[−1, 1]` and never blows up when `p_y ≈ 0`. For a batch mean over `N = B·T` tokens with upstream scalar cotangent `g`:\n\ndZ = (g / N) · (P − one_hot(targets, V))   ∈ ℝ^(B×T×V)\n\nResiduals saved: `(P, targets)`. Watch its size: for `B=16, T=1024, V=50,257`, `P` alone is `823M` floats (`1.65 GB` in bf16, `3.29 GB` in fp32) — which motivates chunked cross-entropy in Lecture 12.",
+        "resource_ids": [
+          "R.web.docs-jax-dev-en-latest-notebooks-autodiff-cookbook-html"
+        ]
+      },
+      "tutor_context": "Reading deriving exact matrix-level VJPs and residual storage for matmul (2x forward FLOPs), residual add/fan-out, embedding scatter-add, and fused softmax cross-entropy (p - e_y).",
+      "proposition_ids": [
+        "P-math-chain-rule",
+        "P-autodiff-vjp-reverse"
+      ],
+      "prediction": {
+        "prompt_md": "Before deriving the matmul VJP: for a linear layer Y = X·W with X ∈ ℝ^(M×K) (M tokens) and W ∈ ℝ^(K×F) (N = K·F parameters), the forward pass takes 2·M·K·F = 2·M·N FLOPs. Why does the backward pass cost 4·M·K·F FLOPs (2× forward) instead of 2·M·K·F—giving 6·K·F = 6·N total FLOPs per token?",
+        "hint_md": "In backward, you must compute gradients with respect to BOTH inputs of the matmul: X (to pass down to earlier layers) and W (to update the weights).",
+        "expected_key_idea_md": "Backward runs two full matmuls of the same FLOP cost: dX = dY·Wᵀ (2·M·K·F) and dW = Xᵀ·dY (2·M·K·F), totaling 4·K·F = 4·N FLOPs per token (with N = K·F parameters). Adding 2·K·F = 2·N forward gives the canonical 6·K·F = 6·N FLOPs per training token (ignoring the small activation/norm overhead)."
+      }
+    },
+    {
+      "segment_id": "L04.S04",
+      "order": 4,
+      "start_min": 12,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: Activation checkpointing (remat): memory vs. compute",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O1"
+      ],
+      "concept_ids": [
+        "tfm.backprop_by_hand",
+        "autodiff.vjp_reverse_mode",
+        "math.chain_rule"
+      ],
+      "content": {
+        "media_id": "L04.M2",
+        "notes_md": "Study the diagram end-to-end (Activation checkpointing (remat): memory vs. compute), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L04: Activation checkpointing (remat): memory vs. compute."
+    },
+    {
+      "segment_id": "L04.S05",
+      "order": 5,
+      "start_min": 14,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Registering rules with jax.custom_vjp, stop_gradient & check_grads",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O2"
+      ],
+      "concept_ids": [
+        "autodiff.custom_rules",
+        "jax.grad"
+      ],
+      "content": {
+        "body_md": "**The `jax.custom_vjp` three-function contract.** To replace JAX's automatic pullback for a function `f`, you provide:\n1. `f(*args)` — the primal function used when *not* differentiating (no residuals saved).\n2. `f_fwd(*args) -> (y, res)` — runs the forward pass and explicitly returns the exact tuple `res` of residuals to save.\n3. `f_bwd(res, dy) -> (dx₀, dx₁, …)` — receives `res` and the cotangent of `y`, and returns a tuple of cotangents matching the differentiable input args one for one.\n\n```python\nfrom functools import partial\nimport jax\nimport jax.numpy as jnp\n\n@jax.custom_vjp\ndef my_matmul(x, w):\n    return x @ w\n\ndef my_matmul_fwd(x, w):\n    return x @ w, (x, w)         # (output, residuals)\n\ndef my_matmul_bwd(res, dy):\n    x, w = res\n    return dy @ w.T, x.T @ dy    # tuple matching (x, w)\n\nmy_matmul.defvjp(my_matmul_fwd, my_matmul_bwd)\n```\n\n**Static vs integer/boolean arguments.**\n- For hashable Python hyperparameters (like `eps=1e-5`), decorate with `@partial(jax.custom_vjp, nondiff_argnums=(3,))`. Non-differentiable arguments are passed **first** to `bwd`: `def bwd(eps, res, dy):` — and omitted from `bwd`'s return tuple. Never pass JAX arrays via `nondiff_argnums`.\n- For integer or boolean JAX arrays (like `targets` in cross-entropy), keep them as regular arguments and return `None` (or omit from differentiation via a `float0`/symbolic zero — in `custom_vjp`, returning `None` for a discrete array tells JAX its cotangent is zero).\n- **`custom_vjp` vs `custom_jvp`:** `custom_vjp` supports reverse mode (`grad`, `vjp`, `jacrev`) *only*; calling `jax.jvp` on it raises `TypeError`. If you need forward mode or `jvp(grad(...))`, define `custom_jvp` (which JAX automatically transposes into a VJP when needed) or inspect `f_bwd` directly.\n\n**`jax.lax.stop_gradient(x)`.** Returns `x` verbatim in the forward pass and forces its cotangent to `0` in the backward pass (used in KL-to-reference terms in RLHF/GRPO, straight-through estimators for quantization in L22, and target networks).\n\n**Verifying with `check_grads` and `jax.grad`.** Always test every custom rule two ways: (1) against JAX's own autodiff on a reference implementation, and (2) against central finite differences using `jax.test_util.check_grads(f, args, order=1, modes=['rev'], eps=1e-3, atol=1e-3, rtol=1e-3)` (or enable `jax_enable_x64=True` and tighten to `eps=1e-6, atol=1e-6` so fp32 rounding cannot mask a subtle bug). Note: remember `modes=['rev']` because `custom_vjp` has no JVP rule.",
+        "resource_ids": [
+          "R.web.docs-jax-dev-en-latest-notebooks-autodiff-cookbook-html",
+          "R.web.oreilly-com-library-view-deep-learning-with-9781633438880"
+        ]
+      },
+      "tutor_context": "Reading explaining jax.custom_vjp (primal, fwd, bwd, defvjp), nondiff_argnums ordering, discrete array args, custom_vjp vs custom_jvp, jax.lax.stop_gradient, and jax.test_util.check_grads with modes=['rev'].",
+      "prediction": {
+        "prompt_md": "Before reading: why might an engineer replace JAX's automatic jax.grad with a hand-written jax.custom_vjp on an op that JAX already differentiates cleanly (like softmax cross-entropy or tiled attention)?",
+        "hint_md": "Think about both numerical cancellation (e.g. computing p then subtracting y) and how much data JAX keeps alive between forward and backward.",
+        "expected_key_idea_md": "Two main reasons: (1) numerical stability and fused algebra (returning p − y directly without separate softmax and log intermediate round-trips), and (2) memory control—saving only tiny residuals (or recomputing intermediates in backward) instead of JAX's full forward tape, plus custom surrogate gradients like STE."
+      },
+      "proposition_ids": [
+        "P-autodiff-custom-vjp"
+      ]
+    },
+    {
+      "segment_id": "L04.S06",
+      "order": 6,
+      "start_min": 19,
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 1: custom_vjp for matmul & fused softmax cross-entropy",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O1",
+        "L04.O2"
+      ],
+      "concept_ids": [
+        "autodiff.custom_rules",
+        "tfm.backprop_by_hand",
+        "jax.grad"
+      ],
+      "content": {
+        "exercise_id": "L04.EX1"
+      },
+      "tutor_context": "Learner implements custom VJP rules for my_matmul, my_embedding and fused_softmax_cross_entropy, checked against JAX autodiff and finite differences (stretch: masked_fused_cross_entropy)."
+    },
+    {
+      "segment_id": "L04.S07",
+      "order": 7,
+      "start_min": 32,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Matrix-calculus backprop in action (CS224N, Lecture 5)",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O1"
+      ],
+      "concept_ids": [
+        "math.jacobian",
+        "tfm.backprop_by_hand"
+      ],
+      "content": {
+        "media_id": "L04.V2",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Watch the first five minutes of Stanford CS224N Lecture 5 on moving cleanly from local elementwise Jacobians to vectorized reverse-mode gradients in computation graphs."
+      },
+      "tutor_context": "Opening of Stanford CS224N Lecture 5 on backpropagation and matrix-calculus gradients."
+    },
+    {
+      "segment_id": "L04.S08",
+      "order": 8,
+      "start_min": 37,
+      "duration_min": 7,
+      "kind": "reading",
+      "title": "Softmax, LayerNorm, and GELU backward passes",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O1"
+      ],
+      "concept_ids": [
+        "tfm.backprop_by_hand",
+        "math.jacobian",
+        "autodiff.vjp_reverse_mode"
+      ],
+      "content": {
+        "body_md": "**1. Row-wise Softmax VJP.** Let `p = softmax(s) ∈ ℝ^K`. Its `K×K` Jacobian has entries:\n\n∂pᵢ/∂sⱼ = pᵢ·(1 − pᵢ)  if i = j,    else  −pᵢ·pⱼ\n\nNever materialize that `K×K` Jacobian. Contract it directly with the upstream cotangent `dp ∈ ℝ^K`:\n\ndsⱼ = Σᵢ dpᵢ·(∂pᵢ/∂sⱼ) = dpⱼ·pⱼ − pⱼ·Σᵢ dpᵢ·pᵢ\n⇒  ds = p · (dp − Σᵢ (pᵢ · dpᵢ))\n\nCost: O(K) instead of O(K²), and the only residual needed is `p` (not `s`). Sanity check: summing `dsⱼ` over `j` gives `Σ pⱼ·dpⱼ − (Σ pⱼ)·(Σ pᵢ·dpᵢ) = 0` — because softmax is invariant to shifting `s` by a constant, its gradient must be orthogonal to the all-ones vector.\n\n**2. LayerNorm VJP.** For each token vector `x ∈ ℝ^D`:\n\nμ = mean(x),   σ² = mean((x − μ)²),   r = 1 / √(σ² + ε)\nx̂ = (x − μ) · r,   y = γ · x̂ + β\n\nGiven `dy ∈ ℝ^(…, D)`, parameter gradients sum over all leading (batch/sequence) axes:\n\ndβ = Σ_{batch} dy,    dγ = Σ_{batch} (dy · x̂)\n\nNow set `dx̂ = dy · γ`. Three paths flow from `x̂` back to `x` (directly, through `r(σ²)`, and through `μ`). Collecting the three terms gives the classic three-term pullback (with `mean` taken along `axis=-1, keepdims=True`):\n\ndx = r · (dx̂ − mean(dx̂) − x̂ · mean(dx̂ · x̂))\n\nCheck the geometry. Subtracting `mean(dx̂)` removes the component along the constant vector `1` (since LayerNorm is shift-invariant), and subtracting `x̂ · mean(dx̂ · x̂)` removes the component along `x̂` (since LayerNorm is scale-invariant). Verify: `mean(dx) = 0` identically, and `mean(dx · x̂) = 0` exactly for `ε = 0` (since `mean(x̂²) = σ² / (σ² + ε)`). Residuals saved: `(x̂, r, γ)`.\n\n```python\n@partial(jax.custom_vjp, nondiff_argnums=(3,))\ndef my_layer_norm(x, gamma, beta, eps=1e-5):\n    mean = jnp.mean(x, axis=-1, keepdims=True)\n    var = jnp.mean((x - mean) ** 2, axis=-1, keepdims=True)\n    r = jax.lax.rsqrt(var + eps)\n    return gamma * (x - mean) * r + beta\n\ndef ln_fwd(x, gamma, beta, eps):\n    mean = jnp.mean(x, axis=-1, keepdims=True)\n    var = jnp.mean((x - mean) ** 2, axis=-1, keepdims=True)\n    r = jax.lax.rsqrt(var + eps)\n    x_hat = (x - mean) * r\n    return gamma * x_hat + beta, (x_hat, r, gamma)\n\ndef ln_bwd(eps, res, dy):\n    del eps\n    x_hat, r, gamma = res\n    axes = tuple(range(dy.ndim - 1))\n    dbeta = jnp.sum(dy, axis=axes)\n    dgamma = jnp.sum(dy * x_hat, axis=axes)\n    dx_hat = dy * gamma\n    m1 = jnp.mean(dx_hat, axis=-1, keepdims=True)\n    m2 = jnp.mean(dx_hat * x_hat, axis=-1, keepdims=True)\n    dx = r * (dx_hat - m1 - x_hat * m2)\n    return dx, dgamma, dbeta\n\nmy_layer_norm.defvjp(ln_fwd, ln_bwd)\n```\n\n**3. Exact GELU VJP.** With `Φ(x) = 0.5 · (1 + erf(x / √2))` and standard normal density `φ(x) = exp(−x² / 2) / √(2π)`, `y = x · Φ(x)` gives (by the product rule):\n\ndx = dy · (Φ(x) + x · φ(x))\n\nResiduals saved: `x` (the pre-activation of width `F = 4·D`). Notice that RMSNorm (Lecture 7) simply drops `−m1` from `ln_bwd` and `dbeta`, removing the mean-centering pass.",
+        "resource_ids": [
+          "R.web.docs-jax-dev-en-latest-notebooks-autodiff-cookbook-html",
+          "R.arxiv.1910.07467"
+        ]
+      },
+      "tutor_context": "Reading deriving row-wise softmax VJP, the three-term LayerNorm VJP with its invariance checks (mean(dx)=0, mean(dx*x_hat)=0), full JAX custom_vjp code for LayerNorm with nondiff_argnums, and exact GELU VJP."
+    },
+    {
+      "segment_id": "L04.S09",
+      "order": 9,
+      "start_min": 44,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: matmul shapes, p − y, softmax & LayerNorm pullbacks",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O1",
+        "L04.O2"
+      ],
+      "concept_ids": [
+        "tfm.backprop_by_hand",
+        "autodiff.vjp_reverse_mode",
+        "math.jacobian",
+        "autodiff.custom_rules"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L04.Q01",
+          "L04.Q02",
+          "L04.Q03"
+        ]
+      },
+      "tutor_context": "Check-in on matmul VJP residuals and FLOPs (baseline), softmax cotangent row-sum-zero invariant (baseline), and Jacobian shape / VJP cotangent shape (remedial)."
+    },
+    {
+      "segment_id": "L04.S10",
+      "order": 10,
+      "start_min": 47,
+      "duration_min": 11,
+      "kind": "exercise",
+      "title": "Exercise 2: custom_vjp for softmax, LayerNorm & GELU",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O1",
+        "L04.O2"
+      ],
+      "concept_ids": [
+        "tfm.backprop_by_hand",
+        "autodiff.custom_rules",
+        "jax.grad"
+      ],
+      "content": {
+        "exercise_id": "L04.EX2"
+      },
+      "tutor_context": "Learner implements custom VJP rules for my_softmax, my_layer_norm (static eps argument) and my_gelu, checking the invariance identities and parity with JAX autodiff (stretch: my_rmsnorm)."
+    },
+    {
+      "segment_id": "L04.S11",
+      "order": 11,
+      "start_min": 58,
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: reset before differentiating attention",
+      "tier": 3,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. You already have every single piece needed to differentiate attention — it is just two matmuls sandwiching one softmax. Stretch and come back ready to chain them."
+      },
+      "tutor_context": "Mid-lecture 3-minute break before the causal attention VJP."
+    },
+    {
+      "segment_id": "L04.S12",
+      "order": 12,
+      "start_min": 61,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Building reverse-mode pullbacks from scratch (Karpathy, micrograd)",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O1",
+        "L04.O3"
+      ],
+      "concept_ids": [
+        "autodiff.vjp_reverse_mode",
+        "tfm.backprop_by_hand"
+      ],
+      "content": {
+        "media_id": "L04.V3",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Watch the first five minutes of micrograd for the mental model of walking a DAG in reverse topological order and accumulating `.grad` at fan-out nodes — exactly what our attention and Transformer-block VJPs do in tensor form."
+      },
+      "tutor_context": "Opening of Karpathy's micrograd video reinforcing reverse-topological traversal and gradient accumulation."
+    },
+    {
+      "segment_id": "L04.S13",
+      "order": 13,
+      "start_min": 66,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Causal multi-head attention VJP: dV, dP, dS, dQ, dK",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O1"
+      ],
+      "concept_ids": [
+        "tfm.backprop_by_hand",
+        "autodiff.vjp_reverse_mode"
+      ],
+      "content": {
+        "body_md": "**Five lines differentiate all of scaled dot-product attention.** Take `Q, K, V ∈ ℝ^(H×T×dₕ)` with `scale = 1 / √dₕ`:\n\nForward:\n  1. S = (Q @ Kᵀ) · scale             ∈ ℝ^(H×T×T)\n  2. S_m = where(mask, S, −∞)         ∈ ℝ^(H×T×T)\n  3. P = softmax(S_m, axis=-1)        ∈ ℝ^(H×T×T)\n  4. O = P @ V                        ∈ ℝ^(H×T×dₕ)\n\nNow walk backward from upstream cotangent `dO ∈ ℝ^(H×T×dₕ)`, applying the matmul and softmax VJPs we just proved:\n\nBackward:\n  1. dV = Pᵀ @ dO                               ∈ ℝ^(H×T×dₕ)\n  2. dP = dO @ Vᵀ                               ∈ ℝ^(H×T×T)\n  3. dS = P · (dP − sum(P · dP, axis=-1, keepdims=True))\n  4. dQ = (dS @ K) · scale                      ∈ ℝ^(H×T×dₕ)\n  5. dK = (dSᵀ @ Q) · scale                     ∈ ℝ^(H×T×dₕ)\n\n**Verify the causal mask in backward.** Because `Pᵢⱼ = 0` for every masked position `j > i`, multiplying by `P` in line 3 forces `dSᵢⱼ = 0` automatically. Therefore `dQᵢ` only receives gradients from past and current keys `j ≤ i`, while `dKⱼ` and `dVⱼ` accumulate gradients from all current and later queries `i ≥ j` that attended to position `j` (lower-triangular forward transposes to upper-triangular `dSᵀ` backward).\n\n**Double-check `dK`'s transpose.** Since `S = Q @ Kᵀ`, the matmul VJP gives `d(Kᵀ) = Qᵀ @ dS`, and transposing both sides gives `dK = dSᵀ @ Q` — shapes `(H, T, T)·(H, T, dₕ) = (H, T, dₕ)`.\n\n```python\n@jax.custom_vjp\ndef causal_sdpa(q, k, v):\n    T, d_h = q.shape[-2], q.shape[-1]\n    scale = 1.0 / jnp.sqrt(jnp.array(d_h, dtype=q.dtype))\n    mask = jnp.tril(jnp.ones((T, T), dtype=jnp.bool_))\n    s = jnp.einsum('htd,hsd->hts', q, k) * scale\n    p = jax.nn.softmax(jnp.where(mask[None], s, -jnp.inf), axis=-1)\n    return jnp.einsum('hts,hsd->htd', p, v)\n\ndef causal_sdpa_fwd(q, k, v):\n    T, d_h = q.shape[-2], q.shape[-1]\n    scale = 1.0 / jnp.sqrt(jnp.array(d_h, dtype=q.dtype))\n    mask = jnp.tril(jnp.ones((T, T), dtype=jnp.bool_))\n    s = jnp.einsum('htd,hsd->hts', q, k) * scale\n    p = jax.nn.softmax(jnp.where(mask[None], s, -jnp.inf), axis=-1)\n    o = jnp.einsum('hts,hsd->htd', p, v)\n    return o, (q, k, v, p)       # Notice S is NOT saved.\n\ndef causal_sdpa_bwd(res, do):\n    q, k, v, p = res\n    scale = 1.0 / jnp.sqrt(jnp.array(q.shape[-1], dtype=q.dtype))\n    dv = jnp.einsum('hts,htd->hsd', p, do)\n    dp = jnp.einsum('htd,hsd->hts', do, v)\n    row_dot = jnp.sum(p * dp, axis=-1, keepdims=True)\n    ds = p * (dp - row_dot)\n    dq = jnp.einsum('hts,hsd->htd', ds, k) * scale\n    dk = jnp.einsum('hts,htd->hsd', ds, q) * scale\n    return dq, dk, dv\n\ncausal_sdpa.defvjp(causal_sdpa_fwd, causal_sdpa_bwd)\n```\n\n**Bonus identity used by FlashAttention.** Notice `Σⱼ Pᵢⱼ·dPᵢⱼ = Σⱼ Pᵢⱼ·(dOᵢ·Vⱼ) = dOᵢ · (Σⱼ Pᵢⱼ·Vⱼ) = dOᵢ · Oᵢ`. You can compute `row_dot` directly from `(O, dO)` before looping over key/value tiles — exact key trick of Lecture 10.\n\n**FLOP count:** forward runs **2** matmuls (`4·B·T²·D`); backward runs **4** matmuls (`dV, dP, dQ, dK` = `8·B·T²·D`). Total dense attention = `12·B·T²·D` per layer.",
+        "resource_ids": [
+          "R.arxiv.2205.14135",
+          "R.web.jax-ml-github-io-scaling-book-transformers"
+        ]
+      },
+      "tutor_context": "Reading deriving the five-line causal attention VJP (dV, dP, dS, dQ, dK), automatic masking via P, transpose direction in dK, full causal_sdpa custom_vjp saving (q, k, v, p), the row_dot = sum(O*dO) FlashAttention identity, and 2 fwd / 4 bwd matmuls."
+    },
+    {
+      "segment_id": "L04.S14",
+      "order": 14,
+      "start_min": 71,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: Custom VJP pullbacks, 6N FLOPs and remat",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O1"
+      ],
+      "concept_ids": [
+        "tfm.backprop_by_hand",
+        "autodiff.vjp_reverse_mode"
+      ],
+      "content": {
+        "media_id": "L04.M1",
+        "notes_md": "Watch this narrated animation (39s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L04: Custom VJP pullbacks, 6N FLOPs and remat."
+    },
+    {
+      "segment_id": "L04.S15",
+      "order": 15,
+      "start_min": 73,
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: Why standard attention stores S and P (FlashAttention)",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O3"
+      ],
+      "concept_ids": [
+        "tfm.backprop_by_hand",
+        "autodiff.custom_rules"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§2.2 & §3.1):** standard attention materializes the `T×T` score matrix `S` and probability matrix `P` in HBM during the forward pass and keeps `P` (or both `S` and `P` plus dropout masks) alive until the backward pass, costing O(B·H·T²) HBM memory and O(B·H·T²) slow HBM reads/writes. FlashAttention observes that saving only the output `O` and one scalar log-sum-exp `lseᵢ` per row (just O(B·H·T) extra memory) lets the backward pass **recompute** `P` block by block inside fast on-chip SRAM from `(Q, K, lse)` — turning 4 backward matmuls into 5, while running *faster* overall because attention is HBM-bandwidth-bound.\n\n**Why it matters here:** compare our `causal_sdpa_fwd` residuals `(q, k, v, p)` with FlashAttention's `(q, k, v, o, lse)`. Today you master the exact math; in Lecture 10 you drop the `T×T` tensor from HBM.\n\n**Hands-on replication prompt (Dao et al. §2.2):** Reproduce the HBM memory crossover curve by plotting `S, P` attention-matrix bytes (`2·B·H·T²` per layer in bf16) against linear activation bytes (`28·B·T·D`) for `T ∈ {512, 1024, 4096, 16384}` (using GPT-2/7B shapes) and verify the exact sequence length where `P` overtakes all linear residuals combined.",
+        "attribution": "Dao et al., FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness, arXiv:2205.14135, §2.2 & §3.1. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2205.14135",
+        "section": "§2.2 Standard Attention Implementation & §3.1 An Efficient Attention Algorithm With Tiling and Recomputation"
+      },
+      "tutor_context": "Paraphrased excerpt of FlashAttention §2.2 & §3.1 contrasting storing O(T^2) S/P matrices vs saving O(T) log-sum-exp and recomputing P in SRAM during backward.",
+      "prediction": {
+        "prompt_md": "Before reading the paper excerpt: for standard causal attention with B = 8, h = 32 heads, and T = 16,384 tokens in bf16 (2 bytes), roughly how many GB does the single saved attention-probability matrix P occupy per layer?",
+        "hint_md": "P has shape (B, h, T, T). Multiply 8 × 32 × 16,384² × 2 bytes.",
+        "expected_key_idea_md": "8 × 32 × 268,435,456 × 2 ≈ 137 GB for P alone in a single layer—far larger than a single 80 GB accelerator! Because P scales as Θ(B·h·T²), storing S and P is what makes long-context standard attention explode in HBM."
+      },
+      "proposition_ids": [
+        "P-tfm-attn-quad-acts"
+      ]
+    },
+    {
+      "segment_id": "L04.S16",
+      "order": 16,
+      "start_min": 76,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: attention backward, stop_gradient & custom_vjp rules",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O1",
+        "L04.O2"
+      ],
+      "concept_ids": [
+        "tfm.backprop_by_hand",
+        "autodiff.custom_rules",
+        "autodiff.vjp_reverse_mode"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L04.Q04",
+          "L04.Q05",
+          "L04.Q06"
+        ]
+      },
+      "tutor_context": "Check-in on causal attention backward matmul count (baseline), stop_gradient semantics (baseline), and nondiff_argnums / custom_vjp vs custom_jvp (stretch)."
+    },
+    {
+      "segment_id": "L04.S17",
+      "order": 17,
+      "start_min": 79,
+      "duration_min": 14,
+      "kind": "exercise",
+      "title": "Exercise 3: Causal attention & full Transformer-block custom_vjp",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O1",
+        "L04.O2"
+      ],
+      "concept_ids": [
+        "tfm.backprop_by_hand",
+        "autodiff.custom_rules",
+        "jax.grad"
+      ],
+      "content": {
+        "exercise_id": "L04.EX3"
+      },
+      "tutor_context": "Learner implements causal_sdpa as a custom VJP, then wires all hand-written primitives into manual_transformer_block and manual_loss_fn, matching the Lecture 3 loss gradients to 1e-5 (stretch: verify_flash_rowdot_identity)."
+    },
+    {
+      "segment_id": "L04.S18",
+      "order": 18,
+      "start_min": 93,
+      "duration_min": 7,
+      "kind": "reading",
+      "title": "Exact FLOP (2·N + 4·N) and stored-activation memory audit",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O3",
+        "L04.O4"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic",
+        "tfm.backprop_by_hand"
+      ],
+      "content": {
+        "body_md": "**Why training costs `6·N` FLOPs per token.** Every matmul `Y = X @ W` costs `2·M·K·N` forward plus `2·M·K·N` (`dX`) plus `2·M·K·N` (`dW`) backward = `6·M·K·N`. Summing over our `nanolm` step (with `F = 4·D`, `N_nonemb ≈ 12·L·D²`, dense causal attention):\n\n- Linear projections (QKV, O, MLP): `24·L·B·T·D²` fwd + `48·L·B·T·D²` bwd = `72·L·B·T·D² ≈ 6·N_nonemb·(B·T)`.\n- Dense attention (`Q·Kᵀ`, `P·V`): `4·L·B·T²·D` fwd + `8·L·B·T²·D` bwd = `12·L·B·T²·D` (halved to `6·L·B·T²·D` with causal tile skipping; `14·L·B·T²·D` dense or `7·L·B·T²·D` causal-skipped if FlashAttention recomputes `Q·Kᵀ` once in backward).\n- Unembedding (`x @ wte.T`): `2·B·T·D·V` fwd + `4·B·T·D·V` bwd = `6·B·T·D·V`.\n- Elementwise ops (LayerNorm, GELU, softmax, AdamW): O(B·T·D + B·H·T² + N) FLOPs — tiny vs matmuls, though memory-bound on HBM.\n\n**Now count every saved activation byte.** Reverse mode must hold the residuals returned by every `f_fwd` until its `f_bwd` runs (and `lax.scan` holds all `L` layers at once). Listing each *distinct* residual in one `nanolm` block at `b = 2` bytes/element (bf16, no dropout, sharing `x̂` between LayerNorm and the immediately following matmul, ignoring tiny `r` of size `2·B·T`):\n\n| Residual tensor (per layer) | Elements | Bytes (`b=2`) |\n|---|---|---|\n| `x̂₁` (LN1 & QKV matmuls) | `B·T·D` | `2·B·T·D` |\n| `Q, K, V` (attention bwd) | `3·B·T·D` | `6·B·T·D` |\n| `P` (attention probs; `S` discarded) | `B·H·T²` | `2·B·H·T²` |\n| `O` (input to `W_o`) | `B·T·D` | `2·B·T·D` |\n| `x̂₂` (LN2 & `W_up`) | `B·T·D` | `2·B·T·D` |\n| `h_pre` (GELU bwd, width `F=4D`) | `4·B·T·D` | `8·B·T·D` |\n| `h_act` (input to `W_down`, `F=4D`) | `4·B·T·D` | `8·B·T·D` |\n\nTotal per layer = `b · (6·D + 2·F)·B·T + b · B·H·T²` = **`28·B·T·D + 2·B·H·T²` bytes** in bf16 (plus `2·b·B·T` for `r₁, r₂`). Note: in a textbook transformer *with* 3 dropout masks and un-fused `S` + `P`, the classic rule of thumb is `B·T·L·(34·D + 5·H·T)` bytes — ours is smaller precisely because we dropped dropout and discarded `S`.\n\n**Concrete example: GPT-2 small** (`L=12, D=768, H=12, F=3072, V=50,257`) at `B = 16, T = 1024` in bf16:\n- Model + AdamW state (`16·N`): **1.99 GB**.\n- Linear activations (`28·B·T·L·D`): **4.23 GB**.\n- Attention `P` (`2·B·H·T²·L`): **4.83 GB**.\n- Cross-entropy `P_vocab` (`2·B·T·V`): **1.65 GB** (3.29 GB in fp32).\n- **Total activations: ~10.7 GB — more than 5× the entire model + optimizer state.**\n\n**Measuring directly from XLA in JAX:**\n\n```python\ncompiled = jax.jit(step_fn).lower(state, x, y).compile()\ncost = compiled.cost_analysis()\nif isinstance(cost, list):\n    cost = cost[0]\nmem = compiled.memory_analysis()\nprint('Compiled FLOPs:', cost.get('flops'))\nprint('Peak temp (activation/scratch) bytes:', mem.temp_size_in_bytes)\nprint('Args / output bytes:', mem.argument_size_in_bytes, mem.output_size_in_bytes)\n```\n\nKeep in mind: XLA's `temp_size_in_bytes` includes compiler rematerialization, fusion, and padding decisions, so it can differ slightly from the naive sum — the gap is itself a signal of whether XLA kept `S` or recomputed an activation.\n\n**One trap before you compare FLOPs.** `cost_analysis()` counts the body of an XLA `while` loop once, and `lax.scan` lowers to a `while`. For the scanned `nanolm` forward the reported `flops` therefore covers about one block, not `L`. Exercise 4 compares on a one-layer (or unrolled) model for that reason.",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-transformers",
+          "R.arxiv.1910.02054"
+        ]
+      },
+      "tutor_context": "Reading synthesizing the exact 2N+4N=6N FLOP budget (plus 12*L*B*T^2*D dense attention and 6*B*T*D*V unembed), exact residual-by-residual activation memory table (28*B*T*D + 2*B*H*T^2 bytes in bf16), GPT-2 small 10.7 GB vs 1.99 GB worked example, JAX compiled cost_analysis / memory_analysis inspection, and the caveat that cost_analysis counts a lax.scan (XLA while) body only once.",
+      "proposition_ids": [
+        "P-train-6nd-flops",
+        "P-math-matmul-flops"
+      ]
+    },
+    {
+      "segment_id": "L04.S19",
+      "order": 19,
+      "start_min": 100,
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Paper: Forward 2·N + backward 4·N = 6·N (Kaplan et al.)",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O4"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§2.1):** Kaplan et al. note that each non-embedding parameter accounts for `2` FLOPs per token in the forward pass and approximately twice as many (`4` FLOPs) in the backward pass, yielding `C ≈ 6·N·D` FLOPs for `D` training tokens.\n\n**Course engineering commentary (not proved in Kaplan §2.1):** today you derived *why* backward is `2×` forward—one matmul for activation gradients (`dX = dY @ Wᵀ`) and one for weight gradients (`dW = Xᵀ @ dY`). Under full activation checkpointing (Lecture 12), recomputing the forward pass during backward adds another `2·N`, raising compute from `6·N` to `8·N` (+33% FLOPs for a large HBM cut).",
+        "attribution": "Kaplan et al., Scaling Laws for Neural Language Models, arXiv:2001.08361, §2.1. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2001.08361",
+        "section": "§2.1 Parameter and Compute Scaling of Transformers"
+      },
+      "tutor_context": "Paraphrased excerpt of Kaplan et al. §2.1 linking 2N forward + 4N backward (dX and dW) to 6N, and previewing 8N under activation checkpointing."
+    },
+    {
+      "segment_id": "L04.S20",
+      "order": 20,
+      "start_min": 102,
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 4: nanolm/audit.py — predicted vs measured FLOPs & activation bytes",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O3",
+        "L04.O4"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic",
+        "tfm.backprop_by_hand"
+      ],
+      "content": {
+        "exercise_id": "L04.EX4"
+      },
+      "tutor_context": "Learner implements activation_bytes, training_step_flops and inspect_compiled_step, then reconciles the analytic numbers with XLA's compiled statistics on a one-layer or unrolled model, because XLA counts a scanned block only once (stretch: format_audit_table)."
+    },
+    {
+      "segment_id": "L04.S21",
+      "order": 21,
+      "start_min": 115,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Exit check: 6·N, activation bytes, residuals & recomputation",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O3",
+        "L04.O4"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic",
+        "tfm.backprop_by_hand",
+        "math.chain_rule"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L04.Q07",
+          "L04.Q08",
+          "L04.Q09",
+          "L04.Q10"
+        ]
+      },
+      "tutor_context": "Exit check: why backward is 4N not 2N (baseline), doubling T effect on attention residual P (baseline), chain rule fan-out gradient sum (remedial), and frozen-weight / checkpointing FLOP constant (stretch)."
+    },
+    {
+      "segment_id": "L04.S22",
+      "order": 22,
+      "start_min": 118,
+      "duration_min": 2,
+      "kind": "recap",
+      "title": "Recap and the Phase 1 → Phase 2 bridge (Lecture 5)",
+      "tier": 3,
+      "objective_ids": [
+        "L04.O1",
+        "L04.O2",
+        "L04.O3",
+        "L04.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**Phase 1 complete.** Across Lectures 1–4 you built and verified the entire foundation of an LLM in pure JAX:\n\n- **L01:** JAX execution model, JVP/VJP, byte-level BPE, and roofline arithmetic.\n- **L02:** `nanolm/model.py` — pure-JAX decoder Transformer stacked with `lax.scan`.\n- **L03:** `nanolm/data.py` & `nanolm/train.py` — stable cross-entropy, deterministic batching, Optax, and sampling.\n- **L04:** `nanolm/vjp_rules.py` & `nanolm/audit.py` — hand-written `custom_vjp` pullbacks for every block operator matching `jax.grad` to `1e-5`, plus exact FLOP (`2·N + 4·N`) and activation-memory accounting.\n\n**Next: Phase 2 begins in Lecture 5 (Training stability).** Now that you see every per-layer pullback explicitly, we instrument `train_step` via auxiliary outputs to track activation RMS, gradient norms, and update-to-weight ratios per layer — reproducing a real divergence and fixing it with principled initialization, residual scaling, clipping, and warmup."
+      },
+      "tutor_context": "Recap closing Phase 1 (L01-L04) and bridging to Lecture 5 (training stability and diagnostics)."
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L04.M1",
+      "kind": "manim",
+      "title": "Custom VJP pullbacks, 6N FLOPs and remat",
+      "file": "lecture_04/l04_custom_vjp_remat.mp4",
+      "duration_s": 39,
+      "alt": "Narrated Manim animation: Custom VJP pullbacks, 6N FLOPs and remat.",
+      "bytes": 846230,
+      "transcript_md": "In Act 1, a single linear layer Y = X W spends 2N FLOPs per token in forward and two matching matmuls in backward—dX = dY W^T (2N) and dW = X^T dY (2N)—giving 4N backward (2x forward) and 6N total FLOPs per token. In Act 2, @jax.custom_vjp splits causal attention into attn_fwd saving residuals (Q, K, V, P) and attn_bwd pulling dO back through dV = P^T dO, dP = dO V^T, dS = P * (dP - <P, dP>), and (dQ, dK), verified with jax.test_util.check_grads. In Act 3, comparing activation HBM memory versus layer depth L shows standard backprop growing as O(L) at 6N FLOPs, whereas jax.remat trades recomputation during backprop (+2N, ~8N FLOPs) to shrink saved memory down to O(sqrt(L))."
+    },
+    {
+      "media_id": "L04.M2",
+      "kind": "diagram",
+      "title": "Activation checkpointing (remat): memory vs. compute",
+      "file": "lecture_04/l04_remat_memory_compute_tradeoff.png",
+      "alt": "Technical architecture diagram: Activation checkpointing (remat): memory vs. compute.",
+      "bytes": 976725
+    },
+    {
+      "media_id": "L04.V1",
+      "kind": "youtube",
+      "start_s": 0,
+      "end_s": 300,
+      "chapters": [
+        {
+          "t_s": 0,
+          "title": "Introduction"
+        },
+        {
+          "t_s": 38,
+          "title": "The Chain Rule in networks"
+        },
+        {
+          "t_s": 236,
+          "title": "Computing relevant derivatives"
+        }
+      ],
+      "window_verified": true,
+      "alt": "Grant Sanderson (3Blue1Brown): Backpropagation calculus, Deep Learning Chapter 4.",
+      "title": "Backpropagation calculus | Deep Learning Chapter 4",
+      "youtube_id": "tIeHLnjs5U8",
+      "url": "https://www.youtube.com/watch?v=tIeHLnjs5U8",
+      "resource_id": "R.yt.tIeHLnjs5U8",
+      "duration_s": 600,
+      "speaker": "Grant Sanderson (3Blue1Brown)",
+      "channel": "3Blue1Brown"
+    },
+    {
+      "media_id": "L04.V2",
+      "kind": "youtube",
+      "start_s": 0,
+      "end_s": 300,
+      "chapters": [],
+      "window_verified": false,
+      "alt": "Stanford CS224N Lecture 5: Backpropagation and Project Advice.",
+      "title": "Lecture 5: Backpropagation and Project Advice",
+      "youtube_id": "isPiE-DBagM",
+      "url": "https://www.youtube.com/watch?v=isPiE-DBagM",
+      "resource_id": "R.yt.isPiE-DBagM",
+      "duration_s": 4800,
+      "speaker": "Stanford University School of Engineering",
+      "channel": "Stanford University School of Engineering"
+    },
+    {
+      "media_id": "L04.V3",
+      "kind": "youtube",
+      "start_s": 0,
+      "end_s": 300,
+      "chapters": [],
+      "window_verified": false,
+      "alt": "Andrej Karpathy: The spelled-out intro to neural networks and backpropagation: building micrograd.",
+      "title": "The spelled-out intro to neural networks and backpropagation: building micrograd",
+      "youtube_id": "VMj-3S1tku0",
+      "url": "https://www.youtube.com/watch?v=VMj-3S1tku0",
+      "resource_id": "R.yt.VMj-3S1tku0",
+      "speaker": "Andrej Karpathy",
+      "channel": "Andrej Karpathy"
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.yt.tIeHLnjs5U8",
+      "kind": "video",
+      "title": "Backpropagation calculus | Deep Learning Chapter 4",
+      "url": "https://www.youtube.com/watch?v=tIeHLnjs5U8",
+      "verified": true,
+      "authors": "Grant Sanderson (3Blue1Brown)",
+      "year": 2017,
+      "youtube_id": "tIeHLnjs5U8",
+      "approx_minutes": 10,
+      "channel": "3Blue1Brown"
+    },
+    {
+      "resource_id": "R.yt.isPiE-DBagM",
+      "kind": "video",
+      "title": "Lecture 5: Backpropagation and Project Advice",
+      "url": "https://www.youtube.com/watch?v=isPiE-DBagM",
+      "verified": true,
+      "authors": "Stanford University School of Engineering",
+      "year": 2017,
+      "youtube_id": "isPiE-DBagM",
+      "approx_minutes": 80,
+      "channel": "Stanford University School of Engineering"
+    },
+    {
+      "resource_id": "R.yt.VMj-3S1tku0",
+      "kind": "video",
+      "title": "The spelled-out intro to neural networks and backpropagation: building micrograd",
+      "url": "https://www.youtube.com/watch?v=VMj-3S1tku0",
+      "verified": true,
+      "authors": "Andrej Karpathy",
+      "year": 2022,
+      "youtube_id": "VMj-3S1tku0",
+      "channel": "Andrej Karpathy"
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-notebooks-autodiff-cookbook-html",
+      "kind": "doc",
+      "title": "JAX Autodiff Cookbook (grad / jvp / vjp / jacfwd / jacrev)",
+      "url": "https://docs.jax.dev/en/latest/notebooks/autodiff_cookbook.html",
+      "verified": true,
+      "note": "Authoritative reference for `custom_vjp`, `custom_jvp`, `nondiff_argnums`, and `stop_gradient`."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-transformers",
+      "kind": "book",
+      "title": "Transformers (How to Scale Your Model)",
+      "url": "https://jax-ml.github.io/scaling-book/transformers/",
+      "verified": true,
+      "note": "Exact training FLOP and activation-memory derivations."
+    },
+    {
+      "resource_id": "R.arxiv.2205.14135",
+      "kind": "paper",
+      "title": "FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness",
+      "url": "https://arxiv.org/abs/2205.14135",
+      "verified": true,
+      "authors": "Dao et al.",
+      "year": 2022,
+      "note": "§2.2 & §3.1: attention backward and O(T²) S/P storage."
+    },
+    {
+      "resource_id": "R.arxiv.2001.08361",
+      "kind": "paper",
+      "title": "Scaling Laws for Neural Language Models",
+      "url": "https://arxiv.org/abs/2001.08361",
+      "verified": true,
+      "authors": "Kaplan et al.",
+      "year": 2020,
+      "note": "§2.1: 2·N forward + 4·N backward = 6·N per token."
+    },
+    {
+      "resource_id": "R.arxiv.1910.02054",
+      "kind": "paper",
+      "title": "ZeRO: Memory Optimizations Toward Training Trillion Parameter Models",
+      "url": "https://arxiv.org/abs/1910.02054",
+      "verified": true,
+      "authors": "Rajbhandari et al.",
+      "year": 2019,
+      "note": "§3.1: model state (16·Ψ) vs residual activation memory."
+    },
+    {
+      "resource_id": "R.arxiv.1910.07467",
+      "kind": "paper",
+      "title": "Root Mean Square Layer Normalization (RMSNorm)",
+      "url": "https://arxiv.org/abs/1910.07467",
+      "verified": true,
+      "authors": "Zhang & Sennrich",
+      "year": 2019,
+      "note": "Optional comparison of RMSNorm vs LayerNorm backward."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-deep-learning-with-9781633438880",
+      "kind": "book",
+      "title": "Deep Learning with JAX",
+      "url": "https://www.oreilly.com/library/view/deep-learning-with/9781633438880/",
+      "verified": true,
+      "authors": "Grigory Sapunov",
+      "note": "Ch 4: calculating gradients and custom autodiff rules."
+    },
+    {
+      "resource_id": "R.yt.Ilg3gGewQ5U",
+      "kind": "video",
+      "title": "Backpropagation, intuitively | Deep Learning Chapter 3",
+      "url": "https://www.youtube.com/watch?v=Ilg3gGewQ5U",
+      "verified": true,
+      "authors": "Grant Sanderson",
+      "youtube_id": "Ilg3gGewQ5U",
+      "approx_minutes": 14,
+      "note": "Optional visual intuition prior to calculus.",
+      "channel": "3Blue1Brown"
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L04.EX1",
+      "title": "custom_vjp for matmul, embedding & fused softmax cross-entropy",
+      "objective_ids": [
+        "L04.O1",
+        "L04.O2"
+      ],
+      "concept_ids": [
+        "autodiff.custom_rules",
+        "tfm.backprop_by_hand",
+        "jax.grad"
+      ],
+      "est_min": 13,
+      "homework_min": 15,
+      "difficulty": "warm-up",
+      "test_class": "BasicVjpTest",
+      "functions": [
+        "my_matmul",
+        "my_embedding",
+        "fused_softmax_cross_entropy"
+      ],
+      "stretch_functions": [
+        "masked_fused_cross_entropy"
+      ],
+      "brief_md": "Start `nanolm/vjp_rules.py` by registering custom VJPs for the three boundary operators.\n\n**In class (13 min):** `my_matmul` and `fused_softmax_cross_entropy`. **Homework (planned 15 min; a first implementation often takes longer):** `my_embedding`, then the stretch `masked_fused_cross_entropy`.\n\n- `my_matmul(x, w)`: `x @ w` with `res = (x, w)` and `bwd(res, dy) -> (dy @ w.T, x.T @ dy)` (support arbitrary leading batch dims using `jnp.swapaxes` and summing `dw` over leading axes, or `jnp.einsum`).\n- `my_embedding(wte, ids)`: `wte[ids]` with `dwte = jnp.zeros_like(wte).at[ids].add(dy)` and `None` cotangent for integer `ids`.\n- `fused_softmax_cross_entropy(logits, targets)`: compute mean `lse(z) − z_y` in `float32`, save `(probs, targets)`, and return `((g / N) * (probs - one_hot(targets, V)), None)` in `bwd`.\n- After class: `masked_fused_cross_entropy(logits, targets, mask)`: the same rule with a boolean `mask` shaped like `targets`. Average over kept tokens only (`N = max(mask.sum(), 1)`) and return zero cotangent rows for masked tokens.",
+      "hints_md": "- For `my_matmul` on `(B, T, K) @ (K, N) -> (B, T, N)`, `dw` must sum over `(B, T)`: `jnp.einsum('...k,...n->kn', x, dy)`.\n- Remember `targets` is an integer array, NOT a static `nondiff_argnums` argument; keep it in `(logits, targets)` and return `None` as its cotangent.\n- Verify with `jax.test_util.check_grads(lambda z: fused_softmax_cross_entropy(z, y), (z,), order=1, modes=['rev'])`.",
+      "done_when_md": "`BasicVjpTest` passes against your code (`LAB_STARTER=1`): Check your own work on random `float32` inputs:\n\n- `jax.grad` through each rule matches `jax.grad` of the plain reference (`x @ w`, `wte[ids]`, and the mean of `-jnp.take_along_axis(jax.nn.log_softmax(logits), targets[..., None], axis=-1)`) with max abs error below `1e-5`.\n- `my_embedding` stays correct when a token repeats: for `ids = [3, 3, 7]`, row 3 of `dwte` equals the sum of the first two cotangent rows.\n- The cross-entropy gradient is finite and still matches after you add `+1e4` to one logit.\n- `check_grads(..., order=1, modes=['rev'])` raises nothing for all three rules.",
+      "starter_file": "labs/lecture_04/exercises.py",
+      "test_file": "labs/lecture_04/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::BasicVjpTest",
+      "test_command_cwd": "labs/lecture_04",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "BasicVjpTest",
+      "target_module": "nanolm/vjp_rules.py"
+    },
+    {
+      "exercise_id": "L04.EX2",
+      "title": "custom_vjp for softmax, LayerNorm & exact GELU",
+      "objective_ids": [
+        "L04.O1",
+        "L04.O2"
+      ],
+      "concept_ids": [
+        "tfm.backprop_by_hand",
+        "autodiff.custom_rules",
+        "math.jacobian"
+      ],
+      "est_min": 11,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "NonlinearVjpTest",
+      "functions": [
+        "my_softmax",
+        "my_layer_norm",
+        "my_gelu"
+      ],
+      "stretch_functions": [
+        "my_rmsnorm"
+      ],
+      "brief_md": "Implement the nonlinear and normalization pullbacks without ever forming a `K×K` or `D×D` Jacobian.\n\n**In class (11 min):** `my_softmax` and `my_layer_norm`. **Homework (planned 15 min; a first implementation often takes longer):** `my_gelu`, then the stretch `my_rmsnorm`.\n\n- `my_softmax(s)`: stable softmax along `axis=-1`, saving only `p`, returning `p * (dp - sum(p * dp, axis=-1, keepdims=True))`.\n- `my_layer_norm(x, gamma, beta, eps=1e-5)`: use `@partial(jax.custom_vjp, nondiff_argnums=(3,))`, save `(x_hat, r, gamma)`, sum `dgamma`/`dbeta` over leading axes, and compute `dx = r * (dx_hat - mean(dx_hat) - x_hat * mean(dx_hat * x_hat))`.\n- `my_gelu(x)`: exact GELU `0.5 * x * (1 + erf(x / √2))`, saving `x`, returning `dy * (Φ(x) + x * φ(x))`.\n- After class: `my_rmsnorm(x, gamma, eps=1e-6)`: `gamma * x * rsqrt(mean(x**2) + eps)` with no `beta`. Its pullback is `my_layer_norm`'s without the mean-centering term: `dx = r * (dx_hat - x_hat * mean(dx_hat * x_hat))`.",
+      "hints_md": "- Use `jax.scipy.special.erf` for `Φ(x)` and check `my_gelu` against `jax.nn.gelu(x, approximate=False)`.\n- Double-check `ln_bwd` parameter order: `(eps, res, dy)`, returning a 3-tuple `(dx, dgamma, dbeta)`.\n- Sanity check: `jnp.max(jnp.abs(jnp.sum(ds, axis=-1))) < 1e-6` and `jnp.max(jnp.abs(jnp.mean(dx, axis=-1))) < 1e-6`.",
+      "done_when_md": "`NonlinearVjpTest` passes against your code (`LAB_STARTER=1`): Check your own work on standard-normal `float32` inputs of shape `(T, D)` and `(B, T, D)`:\n\n- Each rule matches `jax.grad` of its reference (`jax.nn.softmax`, L02's `layer_norm`, `jax.nn.gelu(x, approximate=False)`) with max abs error below `1e-5`.\n- `check_grads(..., order=1, modes=['rev'])` raises nothing.\n- Softmax invariant: for a random `dp`, `jnp.abs(ds.sum(-1)).max() < 1e-5`.\n- LayerNorm invariants: `jnp.abs(dx.mean(-1)).max() < 1e-5` and `jnp.abs((dx * x_hat).mean(-1)).max() < 1e-5`.",
+      "starter_file": "labs/lecture_04/exercises.py",
+      "test_file": "labs/lecture_04/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::NonlinearVjpTest",
+      "test_command_cwd": "labs/lecture_04",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "NonlinearVjpTest",
+      "target_module": "nanolm/vjp_rules.py"
+    },
+    {
+      "exercise_id": "L04.EX3",
+      "title": "Causal attention & full Transformer-block custom_vjp",
+      "objective_ids": [
+        "L04.O1",
+        "L04.O2"
+      ],
+      "concept_ids": [
+        "tfm.backprop_by_hand",
+        "autodiff.custom_rules",
+        "jax.grad"
+      ],
+      "est_min": 14,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "AttentionAndBlockVjpTest",
+      "functions": [
+        "causal_sdpa",
+        "manual_transformer_block",
+        "manual_loss_fn"
+      ],
+      "stretch_functions": [
+        "verify_flash_rowdot_identity"
+      ],
+      "brief_md": "Differentiate full causal attention and wire every custom rule together so `nanolm` runs without a single default matmul/norm/softmax/GELU VJP.\n\n**In class (14 min):** `causal_sdpa`. **Homework (planned 15 min; the full wiring usually takes longer):** `manual_transformer_block` and `manual_loss_fn`, then the stretch `verify_flash_rowdot_identity`.\n\n- `causal_sdpa(q, k, v)`: inputs `(H, T, d_h)`, save `(q, k, v, p)` (do *not* save `s`), and return `(dq, dk, dv)` using the five-line pullback (`dv, dp, ds, dq, dk`).\n- `manual_transformer_block(block_params, x, n_heads, eps)`: compose `my_layer_norm`, `my_matmul`, `causal_sdpa`, and `my_gelu` to match L02's `transformer_block(block_params, x, n_heads, eps, mask)`. There is no `mask` argument here because `causal_sdpa` builds its own lower-triangular mask.\n- `manual_loss_fn(params, x, y, cfg)`: assemble full `forward` via `jax.lax.scan` over `manual_transformer_block` and finish with `fused_softmax_cross_entropy`.\n- After class: `verify_flash_rowdot_identity(p, dp, o, do)`: return the max abs difference between `sum(p * dp, axis=-1)` and `sum(o * do, axis=-1)`.",
+      "hints_md": "- Check `jax.grad(manual_loss_fn)(params, x, y, cfg)` leaf by leaf against `jax.grad(l03_loss_fn)(params, x, y, cfg)` using `jax.tree_util.tree_map`.\n- Verify that `dK` uses `einsum('hts,htd->hsd', ds, q)` (equivalent to `ds.T @ q`), not `ds @ q`.\n- Both `dQ` and `dK` carry the forward `1/√d_h` scale. Dropping it is the most common bug here.\n- `verify_flash_rowdot_identity` should return less than `1e-5` when `dp = do @ v.T` and `o = p @ v`.",
+      "done_when_md": "`AttentionAndBlockVjpTest` passes against your code (`LAB_STARTER=1`): Check your own work (a small case such as `H = 2, T = 8, d_h = 4` is enough):\n\n- For a scalar function of `causal_sdpa(q, k, v)`, `jax.grad` gives the same `dq`, `dk`, `dv` as the same function of an undecorated reference attention, max abs error below `1e-5`.\n- The residual tuple returned by your forward rule holds four arrays `(q, k, v, p)`; `s` is not in it.\n- `jax.grad(manual_loss_fn)(params, x, y, cfg)` matches `jax.grad` of your L03 loss on every parameter leaf, max abs difference below `1e-5`, once with `tie_weights=True` and once with `tie_weights=False`.",
+      "starter_file": "labs/lecture_04/exercises.py",
+      "test_file": "labs/lecture_04/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::AttentionAndBlockVjpTest",
+      "test_command_cwd": "labs/lecture_04",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "AttentionAndBlockVjpTest",
+      "target_module": "nanolm/vjp_rules.py"
+    },
+    {
+      "exercise_id": "L04.EX4",
+      "title": "nanolm/audit.py — predicted vs measured FLOPs & activation bytes",
+      "objective_ids": [
+        "L04.O3",
+        "L04.O4"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic",
+        "tfm.backprop_by_hand",
+        "autodiff.vjp_reverse_mode"
+      ],
+      "est_min": 13,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "AuditTest",
+      "functions": [
+        "activation_bytes",
+        "training_step_flops",
+        "inspect_compiled_step"
+      ],
+      "stretch_functions": [
+        "format_audit_table"
+      ],
+      "brief_md": "Reconcile analytical FLOP and activation-memory models against XLA's compiled statistics in `nanolm/audit.py`.\n\n**In class (13 min):** `activation_bytes` and `training_step_flops`. **Homework (planned 15 min; a first implementation often takes longer):** `inspect_compiled_step`, then the stretch `format_audit_table`.\n\n- `activation_bytes(cfg, batch_size, seq_len, bytes_per_elem=2, logits_bytes_per_elem=2)`: return a dict with `'linear_blocks'` (`b·B·T·L·(6·D + 2·F)`), `'attn_probs'` (`b·B·H·T²·L`), `'norm_stats'` (`b·2·B·T·L`), `'logits_probs'` (`b_l·B·T·V`), and `'total'`.\n- `training_step_flops(cfg, batch_size, seq_len)`: return a dict with `'fwd'`, `'bwd'` (`2 × fwd`), and `'total'` (`3 × fwd`) breaking out linear projections (`6·N_nonemb`), dense attention (`12·L·B·T²·D`), and unembedding (`6·B·T·D·V`).\n- `inspect_compiled_step(step_fn, state, x, y)`: lower and compile `step_fn` and return `{'flops', 'temp_bytes', 'arg_bytes', 'output_bytes'}` from `cost_analysis()` and `memory_analysis()` (handling None/list return formats gracefully on CPU).\n- After class: `format_audit_table(predicted, measured)`: return a Markdown table string with one row per quantity (predicted, measured, measured ÷ predicted).",
+      "hints_md": "- Sanity check GPT-2 small (`L=12, D=768, H=12, F=3072, V=50257`, `B=16, T=1024`, `b=2`): `linear_blocks ≈ 4.23 GB`, `attn_probs ≈ 4.83 GB`, `logits_probs ≈ 1.65 GB`.\n- `cost_analysis()` counts the body of an XLA `while` loop once, and `lax.scan` lowers to a `while`. For the scanned `nanolm` step the compiled `flops` therefore covers about one block (plus embedding, unembedding and loss), not `L` blocks. Compare like with like: set `n_layers = 1`, or compile a step built on L02's `forward_unrolled_reference` (a Python `for` loop over blocks), and compare that with `training_step_flops(...)['total']`. Record the ratio you measure; elementwise ops, XLA fusion and the optimizer update account for the gap.\n- See the effect yourself: compile the scanned step at `n_layers = 1` and at `n_layers = 4`. The analytic block terms grow 4×; the compiled `flops` barely moves.\n- Remember `cost_analysis()` can return a list on some JAX versions (`cost = cost[0] if isinstance(cost, list) else cost`).",
+      "done_when_md": "`AuditTest` passes against your code (`LAB_STARTER=1`): Check your own work:\n\n- For GPT-2 small (`L=12, D=768, H=12, F=3072, V=50257`) at `B=16, T=1024`, `b=2`, `activation_bytes` returns exactly `linear_blocks = 4,227,858,432`, `attn_probs = 4,831,838,208`, `norm_stats = 786,432`, `logits_probs = 1,646,821,376` and `total = 10,707,304,448` bytes (about 10.7 GB).\n- `training_step_flops` satisfies `bwd == 2 * fwd` and `total == 3 * fwd` exactly.\n- `inspect_compiled_step` returns four numbers on a tiny config, and `temp_bytes` is larger at `B = 8` than at `B = 4`.\n- You have written down the ratio of compiled to analytic FLOPs for a one-layer (or unrolled) step, and you can say why the scanned multi-layer step reports far fewer FLOPs than the formula.",
+      "starter_file": "labs/lecture_04/exercises.py",
+      "test_file": "labs/lecture_04/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::AuditTest",
+      "test_command_cwd": "labs/lecture_04",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "AuditTest",
+      "target_module": "nanolm/audit.py"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L04.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L04.S09",
+      "objective_ids": [
+        "L04.O1"
+      ],
+      "concept_ids": [
+        "tfm.backprop_by_hand",
+        "autodiff.vjp_reverse_mode"
+      ],
+      "prompt": "For `Y = X @ W` with `X ∈ ℝ^(M×K)` and `W ∈ ℝ^(K×N)`, which formulas give `(dX, dW)` from upstream cotangent `dY`?",
+      "choices": [
+        "`dX = Wᵀ @ dY`, `dW = dY @ Xᵀ`",
+        "`dX = dY @ Wᵀ`, `dW = Xᵀ @ dY`",
+        "`dX = dY @ W`, `dW = X @ dY`",
+        "`dX = Y @ Wᵀ`, `dW = Xᵀ @ Y`"
+      ],
+      "answer_index": 1,
+      "explanation": "Shapes match cleanly: `dY (M,N) @ Wᵀ (N,K) → (M,K)` for `dX`, and `Xᵀ (K,M) @ dY (M,N) → (K,N)` for `dW`. Note `Y` is never needed.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L04.Q02",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L04.S09",
+      "objective_ids": [
+        "L04.O1"
+      ],
+      "concept_ids": [
+        "tfm.backprop_by_hand"
+      ],
+      "prompt": "For row-wise softmax `p = softmax(s)`, the VJP is `ds = p · (dp − Σⱼ pⱼ·dpⱼ)`. What is `Σᵢ dsᵢ` for *any* `dp`?",
+      "choices": [
+        "Always `0`",
+        "Always `1`",
+        "Always `Σᵢ dpᵢ`",
+        "Always `−1`"
+      ],
+      "answer_index": 0,
+      "explanation": "Summing gives `Σ pᵢ·dpᵢ − (Σ pᵢ)(Σ pⱼ·dpⱼ) = 0` since `Σ pᵢ = 1`. Softmax is invariant to adding a constant, so its gradient is orthogonal to ones.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L04.Q03",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L04.S09",
+      "objective_ids": [
+        "L04.O1"
+      ],
+      "concept_ids": [
+        "math.jacobian",
+        "autodiff.vjp_reverse_mode"
+      ],
+      "prompt": "An activation tensor `A` has shape `(8, 64, 512)` and the final loss `L` is a scalar. What is the shape of the cotangent `dA = ∂L/∂A`?",
+      "choices": [
+        "Scalar `()`",
+        "`(512, 64, 8)`",
+        "`(8, 64, 512)`",
+        "`(512, 512)`"
+      ],
+      "answer_index": 2,
+      "explanation": "The derivative of a scalar loss with respect to any tensor `A` always has the exact same shape as `A`.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L04.Q01"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.jacobian"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.jacobian",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L04.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L04.S16",
+      "objective_ids": [
+        "L04.O1",
+        "L04.O4"
+      ],
+      "concept_ids": [
+        "tfm.backprop_by_hand"
+      ],
+      "prompt": "In standard causal scaled dot-product attention (saving `Q, K, V, P` and *not* recomputing `Q·Kᵀ`), how many `T×T`-scale batched matmuls run in the backward pass?",
+      "choices": [
+        "2: `dQ = (dS @ K)/√dₕ`, `dK = (dSᵀ @ Q)/√dₕ`",
+        "3: `dV = Pᵀ @ dO`, `dQ = (dS @ K)/√dₕ`, `dK = (dSᵀ @ Q)/√dₕ`",
+        "5: `S = (Q @ Kᵀ)/√dₕ`, `dV = Pᵀ @ dO`, `dP = dO @ Vᵀ`, `dQ = (dS @ K)/√dₕ`, `dK = (dSᵀ @ Q)/√dₕ`",
+        "4: `dV = Pᵀ @ dO`, `dP = dO @ Vᵀ`, `dQ = (dS @ K)/√dₕ`, `dK = (dSᵀ @ Q)/√dₕ`"
+      ],
+      "answer_index": 3,
+      "explanation": "Forward has 2 matmuls (`Q·Kᵀ`, `P·V`). Backward has 4: `dV`, `dP`, `dQ`, `dK`, and `dQ`, `dK` keep the forward `1/√dₕ` scale. That is 8·B·T²·D FLOPs, twice forward. FlashAttention adds a 5th to recompute `S`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L04.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L04.S16",
+      "objective_ids": [
+        "L04.O2"
+      ],
+      "concept_ids": [
+        "autodiff.custom_rules"
+      ],
+      "prompt": "Let `f(x) = x * jax.lax.stop_gradient(x)`. What are `f(3.0)` and `jax.grad(f)(3.0)`?",
+      "choices": [
+        "`f(3.0) = 9.0`, `grad = 3.0`",
+        "`f(3.0) = 9.0`, `grad = 6.0`",
+        "`f(3.0) = 0.0`, `grad = 0.0`",
+        "`f(3.0) = 3.0`, `grad = 1.0`"
+      ],
+      "answer_index": 0,
+      "explanation": "`stop_gradient` is the identity in forward (`3 × 3 = 9`) and acts as a constant in backward, so only the first factor differentiates: `1 × 3 + 3 × 0 = 3`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L04.Q06",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L04.S16",
+      "objective_ids": [
+        "L04.O2"
+      ],
+      "concept_ids": [
+        "autodiff.custom_rules"
+      ],
+      "prompt": "You decorate `ln(x, gamma, beta, eps)` with `@partial(jax.custom_vjp, nondiff_argnums=(3,))`. What is the required parameter signature and return arity of `ln_bwd`?",
+      "choices": [
+        "`ln_bwd(res, dy, eps)` returning a 4-tuple `(dx, dg, db, None)`",
+        "`ln_bwd(res, dy)` returning a 3-tuple `(dx, dg, db)`",
+        "`ln_bwd(eps, res, dy)` returning a 3-tuple `(dx, dg, db)`",
+        "`ln_bwd(eps, dy, res)` returning a 4-tuple `(dx, dg, db, 0.0)`"
+      ],
+      "answer_index": 2,
+      "explanation": "JAX passes `nondiff_argnums` values *first* to `bwd`, followed by `(res, cotangent)`, and expects one returned cotangent per *differentiable* input only (3 here).",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L04.Q05"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L04.Q07",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L04.S21",
+      "objective_ids": [
+        "L04.O4"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic",
+        "tfm.backprop_by_hand"
+      ],
+      "prompt": "Why does the backward pass of a dense Transformer cost roughly `4·N` FLOPs per token while the forward pass costs `2·N`?",
+      "choices": [
+        "AdamW's moment updates add a second matmul-sized pass for every weight matrix",
+        "Each matmul `Y = X @ W` needs two backward matmuls of the same size, `dX` and `dW`",
+        "Softmax and LayerNorm pullbacks each cost about `1·N` FLOPs on top of the matmuls",
+        "Reverse mode replays the whole forward pass once more before any cotangent flows"
+      ],
+      "answer_index": 1,
+      "explanation": "Each forward matmul (2·M·K·N) requires two equal-sized backward matmuls: `dX = dY @ Wᵀ` to propagate to earlier layers and `dW = Xᵀ @ dY` to update weights, totaling 4·M·K·N.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L04.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L04.S21",
+      "objective_ids": [
+        "L04.O3"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic",
+        "tfm.backprop_by_hand"
+      ],
+      "prompt": "In GPT-2 small (`L=12, D=768, H=12`) at `B=16, T=1024`, saving the bf16 attention probability tensor `P` (`2·B·H·T²·L` bytes) takes `4.83 GB`. If you double `T` to `2048` (holding `B` fixed), how much memory does `P` alone take?",
+      "choices": [
+        "4.83 GB",
+        "9.66 GB",
+        "14.49 GB",
+        "19.33 GB"
+      ],
+      "answer_index": 3,
+      "explanation": "`P` scales quadratically with sequence length (`T²`). Doubling `T` multiplies `P` by `2² = 4×`: `4 × 4.83 ≈ 19.33 GB`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L04.Q09",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L04.S21",
+      "objective_ids": [
+        "L04.O1"
+      ],
+      "concept_ids": [
+        "math.chain_rule"
+      ],
+      "prompt": "In a residual block, `y = x + f(x)`. Let `J_f(x)` be the Jacobian of `f` (output rows by input columns) and treat cotangents as column vectors. Given upstream cotangent `dy`, what is `dx`?",
+      "choices": [
+        "`dy + J_f(x)ᵀ·dy`, that is `dy + f_vjp(dy)`",
+        "`dy · (J_f(x)ᵀ·dy)`, the product of both branches",
+        "`J_f(x)ᵀ·dy` only; the skip path adds nothing",
+        "`0.5 · (dy + J_f(x)ᵀ·dy)`, the branch average"
+      ],
+      "answer_index": 0,
+      "explanation": "`x` fans out into the identity branch and `f`. Reverse mode sums the cotangents returning from every branch: `dy` from the identity plus `J_f(x)ᵀ·dy = f_vjp(dy)` from `f`.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L04.Q07"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.chain_rule"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.chain_rule",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L04.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L04.S21",
+      "objective_ids": [
+        "L04.O4"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic",
+        "tfm.backprop_by_hand"
+      ],
+      "prompt": "Suppose you freeze *all* `N` base weights `W` (no `dW` needed, as in LoRA fine-tuning, ignoring tiny adapter sizes) and do *not* use activation checkpointing. Roughly how many FLOPs per token does a training step cost for those base weights?",
+      "choices": [
+        "`2·N`",
+        "`6·N`",
+        "`4·N`",
+        "`8·N`"
+      ],
+      "answer_index": 2,
+      "explanation": "You still pay `2·N` forward and `2·N` backward for `dX` so gradients reach earlier adapters, while skipping the `2·N` `dW` matmuls: `4·N` total instead of `6·N`.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L04.Q04"
+          },
+          {
+            "type": "correct",
+            "quiz_id": "L04.Q07"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for Lecture 4, computed with course.json gap_policy at mastery_prior = 0.3.",
+    "contrasts": [
+      {
+        "segment_id": "L04.S07",
+        "question": "Wait, what is a Jacobian?",
+        "primary_concept_id": "math.jacobian",
+        "probe": "definitional",
+        "t_lec": 3,
+        "t_q": 1,
+        "contrast_delta": 2,
+        "relation": "reviewed",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe: probe prerequisite `math.gradient`, inject the Jacobian bridge card and two checks here, and add a prerequisite gate in L10 (next lecture assuming Jacobians)."
+      },
+      {
+        "segment_id": "L04.S03",
+        "question": "Remind me what a VJP is?",
+        "primary_concept_id": "autodiff.vjp_reverse_mode",
+        "probe": "definitional",
+        "t_lec": 3,
+        "t_q": 2,
+        "contrast_delta": 1,
+        "relation": "reviewed",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate: bridge VJP (`uᵀ·J`) on `Y = X @ W` with two check questions; schedule a warm-up in L10."
+      },
+      {
+        "segment_id": "L04.S03",
+        "question": "What is the chain rule?",
+        "primary_concept_id": "math.chain_rule",
+        "probe": "definitional",
+        "t_lec": 3,
+        "t_q": 1,
+        "contrast_delta": 2,
+        "relation": "reviewed",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe: probe `math.partial_derivatives`, inject the chain-rule bridge card and two check questions before deriving matrix pullbacks."
+      },
+      {
+        "segment_id": "L04.S04",
+        "question": "How does custom_vjp differ from custom_jvp?",
+        "primary_concept_id": "autodiff.custom_rules",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 2,
+        "contrast_delta": 1,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: `autodiff.custom_rules` is taught here. Explain `custom_vjp` is reverse-mode only whereas `custom_jvp` auto-transposes to VJP; inject nothing."
+      },
+      {
+        "segment_id": "L04.S16",
+        "question": "How does activation checkpointing cut that 10.7 GB of memory?",
+        "primary_concept_id": "sys.activation_checkpointing",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 4,
+        "contrast_delta": -1,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: explain in two sentences that `jax.checkpoint` discards intermediate block activations during forward and recomputes them during backward (+2·N FLOPs, total 8·N); insert a stretch card pointing to L12."
+      },
+      {
+        "segment_id": "L04.S12",
+        "question": "How does FlashAttention avoid storing the P matrix?",
+        "primary_concept_id": "sys.flash_attention",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 4,
+        "contrast_delta": -1,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: explain that FlashAttention saves only `(O, lse)` (O(T)) and recomputes tiled `P` in SRAM during backward using `sum(O·dO)`; insert a stretch card pointing to L10."
+      }
+    ]
+  }
+}

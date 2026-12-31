@@ -1,0 +1,1988 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "version": "1.0.0",
+  "status": "archival",
+  "note": "ARCHIVAL / FALLBACK ONLY. These roadmap-level stubs for L02-L24 are superseded by the full lecture files lectures/L02.json to lectures/L24.json, which course.json lists and the loader uses. The stubs are kept only as a fallback for a lecture file that is missing, and are not maintained: their objectives, lab deliverables and concept lists may differ from the full lectures.",
+  "lectures": [
+    {
+      "schema_version": 1,
+      "lecture_id": "L02",
+      "phase_id": "P1",
+      "status": "roadmap",
+      "title": "A Transformer forward pass in pure JAX: embeddings, causal attention, the residual stream",
+      "expected_tier": 3,
+      "duration_min": 120,
+      "summary": "Write a decoder-only Transformer as one pure function `forward(params, ids) -> logits` over a pytree of weights, with layers applied by `lax.scan`, and annotate every line with its shape and FLOP cost.",
+      "objectives": [
+        "Initialise a parameter pytree for embeddings, attention and MLP blocks from explicit PRNG keys.",
+        "Implement causal multi-head self-attention with a numerically stable softmax and verify the mask.",
+        "Assemble pre-norm residual blocks and apply a stack of them with `jax.lax.scan` over stacked layer parameters.",
+        "Predict the parameter count and forward FLOPs from the config and confirm them against the L01 calculators."
+      ],
+      "teaches": [
+        "tfm.embeddings",
+        "tfm.self_attention",
+        "tfm.normalization",
+        "tfm.transformer_block",
+        "jax.control_flow"
+      ],
+      "previews": [],
+      "reviews": [
+        "math.softmax_logsumexp",
+        "math.vectors_matrices"
+      ],
+      "assumes": [
+        "jax.pure_functions",
+        "jax.pytrees",
+        "jax.prng_keys",
+        "jax.tracing_jit",
+        "jax.vmap",
+        "tfm.bpe_tokenization",
+        "train.flop_memory_arithmetic",
+        "math.vectors_matrices",
+        "math.softmax_logsumexp",
+        "math.probability_basics"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L01"
+        ],
+        "math": "Matmul shapes and 2·M·K·N FLOP counting from L01 become the per-line cost annotations of the forward pass; softmax stability is the first new piece of math.",
+        "mental_model": "`params` is a pytree and the model is a pure function of it; `vmap` adds the batch axis and `jit` compiles the whole forward pass.",
+        "codebase": "Reuses `encode` (L01.EX3) to produce token ids and `count_params` / `memory_budget` (L01.EX1) to check the new `nanolm/model.py`."
+      },
+      "lab": {
+        "title": "nanolm/model.py",
+        "deliverable": "`init_params(key, cfg)` and `forward(params, ids)` passing shape, causality (future tokens cannot change past logits) and parameter-count tests."
+      },
+      "resources": [
+        {
+          "resource_id": "R.yt.kCc8FmEb1nY",
+          "kind": "video",
+          "title": "Let's build GPT: from scratch, in code, spelled out.",
+          "url": "https://www.youtube.com/watch?v=kCc8FmEb1nY",
+          "authors": "Andrej Karpathy"
+        },
+        {
+          "resource_id": "R.yt.eMlx5fFNoYc",
+          "kind": "video",
+          "title": "Attention in transformers, step-by-step | Deep Learning Chapter 6",
+          "url": "https://www.youtube.com/watch?v=eMlx5fFNoYc",
+          "authors": "Grant Sanderson (3Blue1Brown)"
+        },
+        {
+          "resource_id": "R.yt.wjZofJX0v4M",
+          "kind": "video",
+          "title": "Transformers, the tech behind LLMs | Deep Learning Chapter 5",
+          "url": "https://www.youtube.com/watch?v=wjZofJX0v4M",
+          "authors": "Grant Sanderson (3Blue1Brown)"
+        },
+        {
+          "resource_id": "R.yt.vlAIa1eZVR4",
+          "kind": "video",
+          "title": "CMU Advanced NLP Fall 2024 (4): Attention and Transformers",
+          "url": "https://www.youtube.com/watch?v=vlAIa1eZVR4",
+          "authors": "Graham Neubig"
+        },
+        {
+          "resource_id": "R.arxiv.1706.03762",
+          "kind": "paper",
+          "title": "Attention Is All You Need",
+          "url": "https://arxiv.org/abs/1706.03762",
+          "authors": "Vaswani et al."
+        },
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-transformers",
+          "kind": "book",
+          "title": "Transformers (FLOPs, Params & KV-Cache Math)",
+          "url": "https://jax-ml.github.io/scaling-book/transformers/"
+        },
+        {
+          "resource_id": "R.web.docs-jax-dev-en-latest-201-control-flow-html",
+          "kind": "doc",
+          "title": "JAX Control Flow (lax.scan / cond)",
+          "url": "https://docs.jax.dev/en/latest/201/control-flow.html"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L03",
+      "phase_id": "P1",
+      "status": "roadmap",
+      "title": "The language-modeling objective and a jitted training loop",
+      "expected_tier": 3,
+      "duration_min": 120,
+      "summary": "Turn the forward pass into a learner: next-token cross-entropy, a BPE-tokenized data pipeline, a jitted `train_step`, evaluation by perplexity, and sampling.",
+      "objectives": [
+        "Derive next-token cross-entropy as maximum likelihood and compute it stably from logits.",
+        "Build a deterministic batching pipeline over a BPE-tokenized corpus using explicit keys.",
+        "Write a jitted `train_step` with `value_and_grad` and an Optax optimizer, and run many steps inside `lax.scan`.",
+        "Track train/validation loss and perplexity, sample text, and sanity-check the initial loss against ln(vocab)."
+      ],
+      "teaches": [
+        "tfm.lm_objective",
+        "train.training_loop"
+      ],
+      "previews": [],
+      "reviews": [
+        "math.entropy_kl",
+        "math.mle"
+      ],
+      "assumes": [
+        "jax.grad",
+        "jax.control_flow",
+        "jax.prng_keys",
+        "tfm.transformer_block",
+        "tfm.bpe_tokenization",
+        "math.entropy_kl",
+        "math.mle",
+        "math.softmax_logsumexp"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L02",
+          "L01"
+        ],
+        "math": "The gradient of a scalar loss is one VJP (L01); the loss itself is the cross-entropy/KL math reviewed here on top of the softmax from L02.",
+        "mental_model": "Training state (params, optimizer state, key, step) is an explicit pytree threaded through a pure `train_step`.",
+        "codebase": "Wraps `forward` (L02) in `loss_fn`; adds `nanolm/data.py` and `nanolm/train.py`; the tokenizer is the L01 BPE."
+      },
+      "lab": {
+        "title": "nanolm/train.py",
+        "deliverable": "A model that overfits one batch to near-zero loss, then trains on a small corpus with a falling validation perplexity curve."
+      },
+      "resources": [
+        {
+          "resource_id": "R.yt.111E7iaRgY4",
+          "kind": "video",
+          "title": "CMU Advanced NLP Fall 2024 (3): Language and Sequence Modeling",
+          "url": "https://www.youtube.com/watch?v=111E7iaRgY4",
+          "authors": "Graham Neubig"
+        },
+        {
+          "resource_id": "R.yt.GlYgs6v2YfU",
+          "kind": "video",
+          "title": "Cross-entropy: Compression ratios as loss functions | Compression is Intelligence, part 2",
+          "url": "https://www.youtube.com/watch?v=GlYgs6v2YfU",
+          "authors": "Grant Sanderson"
+        },
+        {
+          "resource_id": "R.yt.l8pRSuU81PU",
+          "kind": "video",
+          "title": "Let's reproduce GPT-2 (124M)",
+          "url": "https://www.youtube.com/watch?v=l8pRSuU81PU",
+          "authors": "Andrej Karpathy"
+        },
+        {
+          "resource_id": "R.yt.Zar2TJv-sE0",
+          "kind": "video",
+          "title": "Build an LLM from Scratch 5: Pretraining on Unlabeled Data",
+          "url": "https://www.youtube.com/watch?v=Zar2TJv-sE0"
+        },
+        {
+          "resource_id": "R.web.optax-readthedocs-io",
+          "kind": "doc",
+          "title": "Optax Official Documentation",
+          "url": "https://optax.readthedocs.io/"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L04",
+      "phase_id": "P1",
+      "status": "roadmap",
+      "title": "Backprop through the Transformer by hand: custom VJPs and an exact FLOP and memory audit",
+      "expected_tier": 3,
+      "duration_min": 120,
+      "summary": "Derive and implement the VJP of every block component, register them with `jax.custom_vjp`, check them against `jax.grad`, and account for the FLOPs and stored activations of a full training step.",
+      "objectives": [
+        "Derive the VJPs of matmul, softmax cross-entropy, normalization and attention, and state their shapes.",
+        "Implement them with `jax.custom_vjp` and verify against `jax.grad` and `jax.test_util.check_grads`.",
+        "Explain why reverse mode stores forward activations and measure the activation memory of one step.",
+        "Reconcile measured cost with the 2·N (forward) + 4·N (backward) FLOPs-per-token model."
+      ],
+      "teaches": [
+        "tfm.backprop_by_hand",
+        "autodiff.custom_rules"
+      ],
+      "previews": [],
+      "reviews": [
+        "math.jacobian",
+        "math.chain_rule",
+        "autodiff.vjp_reverse_mode"
+      ],
+      "assumes": [
+        "autodiff.vjp_reverse_mode",
+        "autodiff.jvp_forward_mode",
+        "jax.grad",
+        "tfm.transformer_block",
+        "tfm.lm_objective",
+        "train.training_loop",
+        "train.flop_memory_arithmetic",
+        "math.jacobian",
+        "math.chain_rule"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L03",
+          "L01"
+        ],
+        "math": "The Jacobian/VJP machinery of L01 is applied operator by operator; the chain rule becomes a product of per-layer pullbacks.",
+        "mental_model": "`grad` is not magic: it is the composition of local pullbacks you can write, replace and audit.",
+        "codebase": "Adds `nanolm/vjp_rules.py` and `nanolm/audit.py`; the hand-written rules must reproduce the gradients of the L03 loss."
+      },
+      "lab": {
+        "title": "nanolm/vjp_rules.py",
+        "deliverable": "Hand-written pullbacks for the whole block matching `jax.grad` to 1e-5, plus a table of predicted versus measured activation bytes."
+      },
+      "resources": [
+        {
+          "resource_id": "R.yt.tIeHLnjs5U8",
+          "kind": "video",
+          "title": "Backpropagation calculus | Deep Learning Chapter 4",
+          "url": "https://www.youtube.com/watch?v=tIeHLnjs5U8",
+          "authors": "Grant Sanderson (3Blue1Brown)"
+        },
+        {
+          "resource_id": "R.yt.isPiE-DBagM",
+          "kind": "video",
+          "title": "Stanford CS224N Lecture 5: Backpropagation and Project Advice",
+          "url": "https://www.youtube.com/watch?v=isPiE-DBagM",
+          "authors": "Stanford Online"
+        },
+        {
+          "resource_id": "R.yt.VMj-3S1tku0",
+          "kind": "video",
+          "title": "The spelled-out intro to neural networks and backpropagation: building micrograd",
+          "url": "https://www.youtube.com/watch?v=VMj-3S1tku0",
+          "authors": "Andrej Karpathy"
+        },
+        {
+          "resource_id": "R.web.docs-jax-dev-en-latest-notebooks-autodiff-cookbook-html",
+          "kind": "doc",
+          "title": "JAX Autodiff Cookbook (grad / jvp / vjp / jacfwd / jacrev)",
+          "url": "https://docs.jax.dev/en/latest/notebooks/autodiff_cookbook.html"
+        },
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-transformers",
+          "kind": "book",
+          "title": "Transformers (FLOPs, Params & KV-Cache Math)",
+          "url": "https://jax-ml.github.io/scaling-book/transformers/"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L05",
+      "phase_id": "P2",
+      "status": "roadmap",
+      "title": "Training stability: initialization, signal propagation, clipping and warmup",
+      "expected_tier": 3,
+      "duration_min": 120,
+      "summary": "Instrument the model to see activations, gradients and update sizes per layer; reproduce a divergence and fix it with principled initialization, residual scaling, gradient clipping and learning-rate warmup.",
+      "objectives": [
+        "Measure per-layer activation RMS, gradient norm and update-to-weight ratio during training.",
+        "Explain how initialization scale and residual depth control forward and backward signal propagation.",
+        "Diagnose loss spikes and NaNs (softmax overflow, bf16 rounding, exploding gradients) from the instruments.",
+        "Apply global-norm clipping and warmup, and justify each from the measurements."
+      ],
+      "teaches": [
+        "train.init_stability"
+      ],
+      "previews": [],
+      "reviews": [
+        "math.matrix_norms",
+        "math.floating_point"
+      ],
+      "assumes": [
+        "train.training_loop",
+        "tfm.backprop_by_hand",
+        "math.matrix_norms",
+        "math.softmax_logsumexp",
+        "math.floating_point"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L04"
+        ],
+        "math": "Per-layer pullbacks from L04 explain how gradient norms multiply with depth; matrix norms quantify the growth.",
+        "mental_model": "A training run is a dynamical system you can observe; instability is a measurable property, not bad luck.",
+        "codebase": "Adds `nanolm/diagnostics.py`, hooked into the L03 `train_step` via auxiliary outputs."
+      },
+      "lab": {
+        "title": "nanolm/diagnostics.py",
+        "deliverable": "A deliberately broken configuration that diverges, the plots that explain why, and the minimal fix."
+      },
+      "resources": [
+        {
+          "resource_id": "R.yt.n4_BQPxBKUU",
+          "kind": "video",
+          "title": "Lecture 3 Stanford CS336 Language Modeling from Scratch Spring 2025 (Architectures, Hyperparameters, RoPE)",
+          "url": "https://www.youtube.com/watch?v=n4_BQPxBKUU",
+          "authors": "Tatsunori Hashimoto"
+        },
+        {
+          "resource_id": "R.web.deep-learning-alchemy-github-io",
+          "kind": "doc",
+          "title": "Stanford CS 312: Deep Learning Alchemy (Official Course Website & Syllabus)",
+          "url": "https://deep-learning-alchemy.github.io/"
+        },
+        {
+          "resource_id": "R.yt.l8pRSuU81PU",
+          "kind": "video",
+          "title": "Let's reproduce GPT-2 (124M)",
+          "url": "https://www.youtube.com/watch?v=l8pRSuU81PU",
+          "authors": "Andrej Karpathy"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L06",
+      "phase_id": "P2",
+      "status": "roadmap",
+      "title": "Optimizers from SGD to AdamW, Shampoo and Muon",
+      "expected_tier": 3,
+      "duration_min": 120,
+      "summary": "Implement the optimizer family as pure gradient transformations: momentum, Adam and decoupled weight decay, then Kronecker-factored preconditioning (Shampoo, SOAP) and orthogonalized updates (Muon).",
+      "objectives": [
+        "Implement SGD with momentum, Adam and AdamW as `(init, update)` pairs over pytrees, with schedules.",
+        "Explain preconditioning from a second-order Taylor model and why Adam is a diagonal approximation.",
+        "Implement a Shampoo-style Kronecker-factored preconditioner and relate SOAP to Adam in its eigenbasis.",
+        "Implement Muon's Newton–Schulz orthogonalization of the momentum for matrix parameters and compare at equal steps."
+      ],
+      "teaches": [
+        "train.adamw",
+        "train.muon_shampoo"
+      ],
+      "previews": [],
+      "reviews": [
+        "math.taylor_hessian",
+        "math.svd_low_rank"
+      ],
+      "assumes": [
+        "train.init_stability",
+        "train.training_loop",
+        "math.taylor_hessian",
+        "math.svd_low_rank",
+        "math.matrix_norms"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L05"
+        ],
+        "math": "Curvature (Hessian, Taylor expansion) and the SVD turn the update-size diagnostics of L05 into update rules.",
+        "mental_model": "An optimizer is a pure function from (gradients, state) to (updates, state): a pytree transformation like any other.",
+        "codebase": "Adds `nanolm/optim.py`; every optimizer plugs into the unchanged `train_step` and is judged with the L05 instruments."
+      },
+      "lab": {
+        "title": "nanolm/optim.py",
+        "deliverable": "AdamW matching Optax step for step, plus Muon and a Shampoo-lite, with loss-versus-step and loss-versus-time comparisons."
+      },
+      "resources": [
+        {
+          "resource_id": "R.web.optax-readthedocs-io",
+          "kind": "doc",
+          "title": "Optax Official Documentation",
+          "url": "https://optax.readthedocs.io/"
+        },
+        {
+          "resource_id": "R.web.deep-learning-alchemy-github-io",
+          "kind": "doc",
+          "title": "Stanford CS 312: Deep Learning Alchemy (Official Course Website & Syllabus)",
+          "url": "https://deep-learning-alchemy.github.io/"
+        },
+        {
+          "resource_id": "R.yt.PFDu9oVAE-g",
+          "kind": "video",
+          "title": "Eigenvectors and eigenvalues | Chapter 14, Essence of linear algebra",
+          "url": "https://www.youtube.com/watch?v=PFDu9oVAE-g",
+          "authors": "Grant Sanderson"
+        },
+        {
+          "resource_id": "R.yt.n4_BQPxBKUU",
+          "kind": "video",
+          "title": "Lecture 3 Stanford CS336 Language Modeling from Scratch Spring 2025 (Architectures, Hyperparameters, RoPE)",
+          "url": "https://www.youtube.com/watch?v=n4_BQPxBKUU",
+          "authors": "Tatsunori Hashimoto"
+        }
+      ],
+      "pending_references": [
+        "Gupta, Koren & Singer (2018), Shampoo",
+        "Vyas et al. (2024), SOAP",
+        "Jordan et al. (2024), Muon"
+      ]
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L07",
+      "phase_id": "P2",
+      "status": "roadmap",
+      "title": "The modern block: RMSNorm, RoPE, SwiGLU and grouped-query attention",
+      "expected_tier": 3,
+      "duration_min": 120,
+      "summary": "Upgrade the L02 block to the architecture used by current open models and ablate each change at equal parameter count.",
+      "objectives": [
+        "Replace LayerNorm with pre-norm RMSNorm and explain what is lost and gained.",
+        "Implement rotary position embeddings and show that attention scores depend only on relative position.",
+        "Implement the SwiGLU feed-forward layer and size its hidden width for parameter parity.",
+        "Implement grouped-query attention and quantify its effect on parameters and KV memory."
+      ],
+      "teaches": [
+        "tfm.rope",
+        "tfm.swiglu_gqa"
+      ],
+      "previews": [],
+      "reviews": [
+        "tfm.normalization",
+        "tfm.self_attention"
+      ],
+      "assumes": [
+        "tfm.transformer_block",
+        "tfm.self_attention",
+        "tfm.normalization",
+        "train.adamw",
+        "train.init_stability"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L06",
+          "L02"
+        ],
+        "math": "RoPE is a block-diagonal rotation (an orthogonal matrix, L05/L06) applied to queries and keys; parameter parity uses the L01 counting.",
+        "mental_model": "Architecture changes are controlled experiments: one change, equal budget, same optimizer and instruments.",
+        "codebase": "`nanolm/model.py` v2 behind config flags; training uses the L06 optimizer and L05 diagnostics."
+      },
+      "lab": {
+        "title": "nanolm/model.py v2",
+        "deliverable": "An ablation table (loss at equal parameters and steps) for norm, position encoding, MLP type and KV groups."
+      },
+      "resources": [
+        {
+          "resource_id": "R.arxiv.1910.07467",
+          "kind": "paper",
+          "title": "Root Mean Square Layer Normalization (RMSNorm)",
+          "url": "https://arxiv.org/abs/1910.07467",
+          "authors": "Zhang & Sennrich"
+        },
+        {
+          "resource_id": "R.arxiv.2104.09864",
+          "kind": "paper",
+          "title": "RoFormer: Enhanced Transformer with Rotary Position Embedding (RoPE)",
+          "url": "https://arxiv.org/abs/2104.09864",
+          "authors": "Su et al."
+        },
+        {
+          "resource_id": "R.arxiv.2002.05202",
+          "kind": "paper",
+          "title": "GLU Variants Improve Transformer (SwiGLU)",
+          "url": "https://arxiv.org/abs/2002.05202",
+          "authors": "Noam Shazeer"
+        },
+        {
+          "resource_id": "R.arxiv.2305.13245",
+          "kind": "paper",
+          "title": "GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints",
+          "url": "https://arxiv.org/abs/2305.13245",
+          "authors": "Ainslie et al."
+        },
+        {
+          "resource_id": "R.arxiv.1911.02150",
+          "kind": "paper",
+          "title": "Fast Transformer Decoding: One Write-Head is All You Need (MQA)",
+          "url": "https://arxiv.org/abs/1911.02150",
+          "authors": "Noam Shazeer"
+        },
+        {
+          "resource_id": "R.yt.Mn_9W1nCFLo",
+          "kind": "video",
+          "title": "LLaMA explained: KV-Cache, Rotary Positional Embedding, RMSNorm, Grouped Query Attention, SwiGLU",
+          "url": "https://www.youtube.com/watch?v=Mn_9W1nCFLo",
+          "authors": "Umar Jamil"
+        },
+        {
+          "resource_id": "R.yt.oM4VmoabDAI",
+          "kind": "video",
+          "title": "Coding LLaMA 2 from scratch (RoPE, RMSNorm, SwiGLU, GQA, KV-Cache)",
+          "url": "https://www.youtube.com/watch?v=oM4VmoabDAI",
+          "authors": "Umar Jamil"
+        },
+        {
+          "resource_id": "R.web.magazine-sebastianraschka-com-p-the-big-llm-architecture-comparison",
+          "kind": "doc",
+          "title": "Ahead of AI: The Big LLM Architecture Comparison",
+          "url": "https://magazine.sebastianraschka.com/p/the-big-llm-architecture-comparison"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L08",
+      "phase_id": "P2",
+      "status": "roadmap",
+      "title": "Scaling laws: Chinchilla compute-optimal training and μP hyperparameter transfer",
+      "expected_tier": 3,
+      "duration_min": 120,
+      "summary": "Fit loss as a function of parameters and tokens on your own sweeps, choose a compute-optimal configuration for a fixed budget, and use μP so hyperparameters tuned small transfer to large widths.",
+      "objectives": [
+        "Run a small grid over model size and tokens and fit a power-law loss model L(N, D).",
+        "Derive the compute-optimal split between parameters and data for a FLOP budget C ≈ 6·N·D.",
+        "Explain why standard parameterization makes the optimal learning rate drift with width.",
+        "Apply μP scaling rules and verify with a coordinate check that update sizes are width-independent."
+      ],
+      "teaches": [
+        "train.scaling_laws",
+        "train.mup"
+      ],
+      "previews": [],
+      "reviews": [
+        "train.flop_memory_arithmetic"
+      ],
+      "assumes": [
+        "train.flop_memory_arithmetic",
+        "tfm.lm_objective",
+        "train.init_stability",
+        "train.adamw",
+        "tfm.swiglu_gqa"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L07",
+          "L01"
+        ],
+        "math": "The 6·N·D budget from L01 becomes the constraint of an optimisation; power-law fits use log-space least squares.",
+        "mental_model": "Before launching a run you should be able to predict its loss, cost and best learning rate.",
+        "codebase": "Adds `experiments/scaling/` driving the L07 model through the L06 optimizer over a sweep."
+      },
+      "lab": {
+        "title": "experiments/scaling",
+        "deliverable": "A fitted L(N, D), a recommended configuration for a stated FLOP budget, and a learning-rate-versus-width plot with and without μP."
+      },
+      "resources": [
+        {
+          "resource_id": "R.arxiv.2001.08361",
+          "kind": "paper",
+          "title": "Scaling Laws for Neural Language Models",
+          "url": "https://arxiv.org/abs/2001.08361",
+          "authors": "Kaplan et al."
+        },
+        {
+          "resource_id": "R.arxiv.2203.15556",
+          "kind": "paper",
+          "title": "Training Compute-Optimal Large Language Models (Chinchilla)",
+          "url": "https://arxiv.org/abs/2203.15556",
+          "authors": "Hoffmann et al."
+        },
+        {
+          "resource_id": "R.arxiv.2203.03466",
+          "kind": "paper",
+          "title": "Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer (muP)",
+          "url": "https://arxiv.org/abs/2203.03466",
+          "authors": "Yang et al."
+        },
+        {
+          "resource_id": "R.yt.PXWNyMuOgrM",
+          "kind": "video",
+          "title": "Stanford CS336: Scaling Laws in Language Models",
+          "url": "https://www.youtube.com/watch?v=PXWNyMuOgrM",
+          "authors": "Tatsunori Hashimoto"
+        },
+        {
+          "resource_id": "R.yt.UjOGBH_Jro0",
+          "kind": "video",
+          "title": "Stanford CS336: Scaling Laws in LLMs — Practical Optimization (Lec 11)",
+          "url": "https://www.youtube.com/watch?v=UjOGBH_Jro0",
+          "authors": "Tatsunori Hashimoto"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L09",
+      "phase_id": "P3",
+      "status": "roadmap",
+      "title": "Hardware roofline: GPU tensor cores, TPU MXUs, HBM and where the time goes",
+      "expected_tier": 4,
+      "duration_min": 120,
+      "summary": "Model an accelerator as peak FLOP/s plus memory bandwidth, place every operation of the training step on the roofline, and measure achieved FLOP/s and MFU against the model.",
+      "objectives": [
+        "Describe the compute and memory hierarchy of a GPU and a TPU (tensor cores / MXU systolic arrays, HBM, caches).",
+        "Compute arithmetic intensity for the matmuls, attention and elementwise ops of the model at real shapes.",
+        "Profile a jitted step, read the fused XLA operations, and attribute time to memory- or compute-bound regions.",
+        "Report model FLOPs utilisation (MFU) and explain the gap to the roofline bound."
+      ],
+      "teaches": [
+        "sys.roofline_model",
+        "sys.accelerator_architecture",
+        "sys.xla_fusion_profiling"
+      ],
+      "previews": [],
+      "reviews": [
+        "train.flop_memory_arithmetic",
+        "math.flop_counting"
+      ],
+      "assumes": [
+        "train.flop_memory_arithmetic",
+        "jax.tracing_jit",
+        "math.floating_point",
+        "math.flop_counting",
+        "train.scaling_laws"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L08",
+          "L01"
+        ],
+        "math": "The arithmetic-intensity and ridge-point formulas previewed in L01.EX4 are now applied to every operation of the real model.",
+        "mental_model": "Performance is bounded by min(peak compute, intensity × bandwidth); `jit` fusion changes intensity, not peak.",
+        "codebase": "Adds `nanolm/profile.py`; extends the L01 roofline calculator with measured points from the L08 configuration."
+      },
+      "lab": {
+        "title": "nanolm/profile.py",
+        "deliverable": "A roofline plot with one measured point per major operation and an MFU number for the training step."
+      },
+      "resources": [
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-roofline",
+          "kind": "book",
+          "title": "Intro to Rooflines (All About Rooflines)",
+          "url": "https://jax-ml.github.io/scaling-book/roofline/"
+        },
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-tpus",
+          "kind": "book",
+          "title": "All About TPUs",
+          "url": "https://jax-ml.github.io/scaling-book/tpus/"
+        },
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-gpus",
+          "kind": "book",
+          "title": "How to Think About GPUs",
+          "url": "https://jax-ml.github.io/scaling-book/gpus/"
+        },
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-profiling",
+          "kind": "book",
+          "title": "How to Profile TPU Programs",
+          "url": "https://jax-ml.github.io/scaling-book/profiling/"
+        },
+        {
+          "resource_id": "R.yt.cWIrF0lx-98",
+          "kind": "video",
+          "title": "Lecture 5: GPUs (Stanford CS336 Spring 2025)",
+          "url": "https://www.youtube.com/watch?v=cWIrF0lx-98",
+          "authors": "Tatsunori Hashimoto"
+        },
+        {
+          "resource_id": "R.yt.xmkSf5IS-zw",
+          "kind": "video",
+          "title": "How GPT, Claude, and Gemini are actually trained and served",
+          "url": "https://www.youtube.com/watch?v=xmkSf5IS-zw",
+          "authors": "Reiner Pope (with Dwarkesh Patel)"
+        },
+        {
+          "resource_id": "R.yt.oIk3R-sMX5o",
+          "kind": "video",
+          "title": "Chip design from the bottom up – Reiner Pope",
+          "url": "https://www.youtube.com/watch?v=oIk3R-sMX5o",
+          "authors": "Reiner Pope (Blackboard Lecture)"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L10",
+      "phase_id": "P3",
+      "status": "roadmap",
+      "title": "FlashAttention and the online softmax",
+      "expected_tier": 4,
+      "duration_min": 120,
+      "summary": "Derive the streaming softmax, tile attention so the L×L score matrix is never materialised, and implement exact blocked attention with a recomputing backward pass.",
+      "objectives": [
+        "Derive the online softmax update (running max and running sum) and prove it equals the batch result.",
+        "Explain FlashAttention's IO argument with the roofline: fewer HBM round-trips, same FLOPs.",
+        "Implement blocked exact attention in pure JAX with O(L) extra memory.",
+        "Write its backward pass with `jax.custom_vjp`, recomputing blocks instead of storing the score matrix."
+      ],
+      "teaches": [
+        "sys.online_softmax",
+        "sys.flash_attention"
+      ],
+      "previews": [],
+      "reviews": [
+        "math.softmax_logsumexp",
+        "autodiff.vjp_reverse_mode",
+        "math.jacobian"
+      ],
+      "assumes": [
+        "math.softmax_logsumexp",
+        "tfm.self_attention",
+        "sys.roofline_model",
+        "autodiff.vjp_reverse_mode",
+        "autodiff.custom_rules",
+        "tfm.backprop_by_hand",
+        "jax.control_flow",
+        "math.jacobian"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L09",
+          "L04"
+        ],
+        "math": "Log-sum-exp shift invariance (tier 1) becomes a streaming algorithm; the attention VJP from L04 is re-derived block by block.",
+        "mental_model": "Attention is memory-bound until you tile it: the roofline of L09 tells you what to optimise.",
+        "codebase": "Adds `nanolm/flash.py` as a drop-in replacement for the L02 attention, with gradients checked against it."
+      },
+      "lab": {
+        "title": "nanolm/flash.py",
+        "deliverable": "Blocked attention matching the reference forward and backward to 1e-5, with a memory-versus-sequence-length plot."
+      },
+      "resources": [
+        {
+          "resource_id": "R.arxiv.2205.14135",
+          "kind": "paper",
+          "title": "FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness",
+          "url": "https://arxiv.org/abs/2205.14135",
+          "authors": "Dao et al."
+        },
+        {
+          "resource_id": "R.arxiv.2307.08691",
+          "kind": "paper",
+          "title": "FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning",
+          "url": "https://arxiv.org/abs/2307.08691",
+          "authors": "Tri Dao"
+        },
+        {
+          "resource_id": "R.arxiv.2407.08608",
+          "kind": "paper",
+          "title": "FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision",
+          "url": "https://arxiv.org/abs/2407.08608",
+          "authors": "Shah et al."
+        },
+        {
+          "resource_id": "R.yt.zy8ChVd_oTM",
+          "kind": "video",
+          "title": "Flash Attention derived and coded from first principles with Triton (Online Softmax & Tiling)",
+          "url": "https://www.youtube.com/watch?v=zy8ChVd_oTM",
+          "authors": "Umar Jamil"
+        },
+        {
+          "resource_id": "R.yt.zEuwuCTEf_0",
+          "kind": "video",
+          "title": "GPU MODE Lecture 12: Flash Attention",
+          "url": "https://www.youtube.com/watch?v=zEuwuCTEf_0",
+          "authors": "Thomas Viehmann (GPU MODE)"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L11",
+      "phase_id": "P3",
+      "status": "roadmap",
+      "title": "Writing kernels with Pallas (Mosaic on TPU and GPU), with Triton as the reference point",
+      "expected_tier": 4,
+      "duration_min": 120,
+      "summary": "Drop below XLA: express the inner loop of blocked attention as a Pallas kernel with an explicit grid and block specifications, benchmark it, and wire it into autodiff. Triton, which older JAX releases used as Pallas's GPU backend and which most public kernel tutorials are written in, is read side by side.",
+      "objectives": [
+        "Explain what a kernel controls that XLA does not: tiling, on-chip memory use and scheduling.",
+        "Write a Pallas kernel with a grid and `BlockSpec`s for a blocked matmul, then for the attention inner loop, and read the equivalent Triton kernel.",
+        "Benchmark the kernel against the pure-JAX version and place both on the roofline.",
+        "Attach a custom VJP so the kernel composes with `jax.grad`."
+      ],
+      "teaches": [
+        "sys.pallas_kernels"
+      ],
+      "previews": [],
+      "reviews": [
+        "sys.roofline_model",
+        "autodiff.custom_rules"
+      ],
+      "assumes": [
+        "sys.flash_attention",
+        "sys.accelerator_architecture",
+        "sys.xla_fusion_profiling",
+        "autodiff.custom_rules",
+        "sys.roofline_model"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L10",
+          "L09"
+        ],
+        "math": "The tiling analysis of L10 fixes the block sizes; the L09 roofline predicts the attainable speed-up.",
+        "mental_model": "A kernel is a pure function on blocks; Pallas lets you choose the blocks, JAX still owns the transformations.",
+        "codebase": "Adds `nanolm/kernels/flash_pallas.py`, selected by a config flag and tested against `nanolm/flash.py`."
+      },
+      "lab": {
+        "title": "nanolm/kernels/flash_pallas.py",
+        "deliverable": "A Pallas attention kernel that matches the L10 reference and a benchmark table against it."
+      },
+      "resources": [
+        {
+          "resource_id": "R.web.pallas-jax-dev",
+          "kind": "doc",
+          "title": "JAX Pallas Custom Kernels",
+          "url": "https://pallas.jax.dev/"
+        },
+        {
+          "resource_id": "R.yt.8BmSwUI0zbI",
+          "kind": "video",
+          "title": "Lecture 6: Kernels, Triton (Stanford CS336 Spring 2025)",
+          "url": "https://www.youtube.com/watch?v=8BmSwUI0zbI",
+          "authors": "Tatsunori Hashimoto"
+        },
+        {
+          "resource_id": "R.yt.DdTsX6DQk24",
+          "kind": "video",
+          "title": "GPU MODE Lecture 14: Practitioners Guide to Triton",
+          "url": "https://www.youtube.com/watch?v=DdTsX6DQk24",
+          "authors": "Umer Hayat Adil (GPU MODE)"
+        },
+        {
+          "resource_id": "R.yt.njgow_zaJMw",
+          "kind": "video",
+          "title": "GPU MODE Lecture 29: Triton Internals",
+          "url": "https://www.youtube.com/watch?v=njgow_zaJMw",
+          "authors": "Kapil Sharma (Meta)"
+        },
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-tpus",
+          "kind": "book",
+          "title": "All About TPUs",
+          "url": "https://jax-ml.github.io/scaling-book/tpus/"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L12",
+      "phase_id": "P3",
+      "status": "roadmap",
+      "title": "Memory engineering: activation checkpointing and mixed precision",
+      "expected_tier": 4,
+      "duration_min": 120,
+      "summary": "Trade compute for memory with rematerialization, and precision for speed with bf16 compute over fp32 state; quantify both against the L01 memory model.",
+      "objectives": [
+        "Apply `jax.checkpoint` to scanned layers and predict the memory and time change.",
+        "Choose a checkpointing policy for a memory budget and verify peak memory.",
+        "Train with bf16 activations and gradients while keeping fp32 master weights and optimizer moments.",
+        "Explain when low precision breaks (small updates, accumulations, softmax) and how to guard each case."
+      ],
+      "teaches": [
+        "sys.activation_checkpointing",
+        "sys.mixed_precision"
+      ],
+      "previews": [],
+      "reviews": [
+        "math.floating_point",
+        "train.flop_memory_arithmetic"
+      ],
+      "assumes": [
+        "autodiff.vjp_reverse_mode",
+        "train.flop_memory_arithmetic",
+        "jax.control_flow",
+        "train.adamw",
+        "math.floating_point",
+        "sys.roofline_model",
+        "tfm.backprop_by_hand"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L11",
+          "L04",
+          "L01"
+        ],
+        "math": "Reverse mode's stored activations (L01, measured in L04) are the quantity being traded; floating-point spacing explains the precision rules.",
+        "mental_model": "Memory, time and precision are budgets you can move between, with predictable exchange rates.",
+        "codebase": "`nanolm/train.py` v2: remat policies, bf16 compute, gradient accumulation; the 16 bytes/param model of L01.EX1 is validated on a real run."
+      },
+      "lab": {
+        "title": "nanolm/train.py v2",
+        "deliverable": "A memory/time table for no-remat, per-layer remat and bf16, each compared with the predicted value."
+      },
+      "resources": [
+        {
+          "resource_id": "R.yt.RZTQHVIcQt8",
+          "kind": "video",
+          "title": "Ultra Scale Playbook - Part 1 (Memory & Activation Recomputation)",
+          "url": "https://www.youtube.com/watch?v=RZTQHVIcQt8",
+          "authors": "West Coast Machine Learning"
+        },
+        {
+          "resource_id": "R.web.huggingface-co-spaces-nanotron-ultrascale-playbook",
+          "kind": "doc",
+          "title": "The Ultra-Scale Playbook: Training LLMs on GPU Clusters (Hugging Face)",
+          "url": "https://huggingface.co/spaces/nanotron/ultrascale-playbook",
+          "authors": "Nouamane Tazi, Ferdinand Mom, Haojun Zhao, Phuc Nguyen, Mohamed Mekkouri, Leandro von Werra, Thomas Wolf"
+        },
+        {
+          "resource_id": "R.yt.73C8fyoX0Sk",
+          "kind": "video",
+          "title": "Lecture 2: PyTorch, Resource Accounting (Stanford CS336 Spring 2025)",
+          "url": "https://www.youtube.com/watch?v=73C8fyoX0Sk",
+          "authors": "Percy Liang"
+        },
+        {
+          "resource_id": "R.arxiv.1910.02054",
+          "kind": "paper",
+          "title": "ZeRO: Memory Optimizations Toward Training Trillion Parameter Models",
+          "url": "https://arxiv.org/abs/1910.02054",
+          "authors": "Rajbhandari et al."
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L13",
+      "phase_id": "P4",
+      "status": "roadmap",
+      "title": "Meshes, sharding and data parallelism: from all-reduce to FSDP / ZeRO",
+      "expected_tier": 4,
+      "duration_min": 120,
+      "summary": "Introduce the device mesh and sharded arrays, cost the collective operations, then implement data parallelism and fully sharded parameters and optimizer state.",
+      "objectives": [
+        "Create a `jax.sharding.Mesh`, place arrays with `NamedSharding`, and read back how a result is sharded.",
+        "Cost all-gather, all-reduce and reduce-scatter in bytes and seconds for a given interconnect.",
+        "Implement data-parallel training and explain where the gradient reduction happens.",
+        "Shard parameters and optimizer state (ZeRO stages 1–3 / FSDP) and compute the per-device memory saving."
+      ],
+      "teaches": [
+        "dist.sharding_collectives",
+        "dist.data_parallel_fsdp"
+      ],
+      "previews": [],
+      "reviews": [
+        "train.flop_memory_arithmetic",
+        "sys.roofline_model"
+      ],
+      "assumes": [
+        "sys.roofline_model",
+        "jax.pytrees",
+        "sys.mixed_precision",
+        "train.flop_memory_arithmetic",
+        "sys.activation_checkpointing"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L12",
+          "L09"
+        ],
+        "math": "The roofline gains a third axis: communication time = bytes / link bandwidth, compared with compute time per step.",
+        "mental_model": "A sharded array is one logical array with a placement; parallelism strategies are choices of placement.",
+        "codebase": "Adds `nanolm/dist/mesh.py`; the L12 training step runs unchanged on sharded inputs, then with sharded state."
+      },
+      "lab": {
+        "title": "nanolm/dist/mesh.py",
+        "deliverable": "Data-parallel and FSDP-style runs on a simulated multi-device mesh with predicted versus observed memory per device."
+      },
+      "resources": [
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-sharding",
+          "kind": "book",
+          "title": "Sharded Matrices and How to Multiply Them",
+          "url": "https://jax-ml.github.io/scaling-book/sharding/"
+        },
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-training",
+          "kind": "book",
+          "title": "Training (DP, FSDP, TP, PP)",
+          "url": "https://jax-ml.github.io/scaling-book/training/"
+        },
+        {
+          "resource_id": "R.arxiv.1910.02054",
+          "kind": "paper",
+          "title": "ZeRO: Memory Optimizations Toward Training Trillion Parameter Models",
+          "url": "https://arxiv.org/abs/1910.02054",
+          "authors": "Rajbhandari et al."
+        },
+        {
+          "resource_id": "R.web.docs-jax-dev-en-latest-sharding-html",
+          "kind": "doc",
+          "title": "JAX Distributed Arrays & Automatic Sharding",
+          "url": "https://docs.jax.dev/en/latest/sharding.html"
+        },
+        {
+          "resource_id": "R.yt.kMqTV0xw2Bk",
+          "kind": "video",
+          "title": "Understanding Parallelism in Language Model Training (CS336 Lec 8)",
+          "url": "https://www.youtube.com/watch?v=kMqTV0xw2Bk",
+          "authors": "Percy Liang / CS336"
+        },
+        {
+          "resource_id": "R.yt.1E8GDR8QXKw",
+          "kind": "video",
+          "title": "GPU MODE Lecture 48: The Ultra Scale Playbook",
+          "url": "https://www.youtube.com/watch?v=1E8GDR8QXKw",
+          "authors": "Nouamane Tazi (Hugging Face)"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L14",
+      "phase_id": "P4",
+      "status": "roadmap",
+      "title": "Tensor parallelism; automatic partitioning (GSPMD / Shardy) versus explicit `shard_map`",
+      "expected_tier": 4,
+      "duration_min": 120,
+      "summary": "Split the matmuls themselves across devices, first by annotating shardings and letting the compiler partition, then by writing the per-device program and its collectives explicitly.",
+      "objectives": [
+        "Derive the communication needed to shard an MLP and an attention layer along the model dimension.",
+        "Annotate shardings and inspect what the automatic partitioner inserts.",
+        "Write the same layer with `jax.shard_map`, placing each collective by hand.",
+        "Decide when to trust automatic partitioning and when to take explicit control."
+      ],
+      "teaches": [
+        "dist.tensor_parallel",
+        "dist.gspmd_shard_map"
+      ],
+      "previews": [],
+      "reviews": [
+        "dist.sharding_collectives",
+        "jax.vmap"
+      ],
+      "assumes": [
+        "dist.sharding_collectives",
+        "dist.data_parallel_fsdp",
+        "tfm.transformer_block",
+        "jax.vmap",
+        "jax.tracing_jit"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L13"
+        ],
+        "math": "Sharded-matmul algebra: which axis is split determines whether you need an all-gather before or an all-reduce after.",
+        "mental_model": "`shard_map` is to devices what `vmap` is to batches: you write the per-shard function, JAX maps it over the mesh.",
+        "codebase": "Adds `nanolm/dist/tp.py` with both an annotated and an explicit tensor-parallel block, tested for equality with the single-device block."
+      },
+      "lab": {
+        "title": "nanolm/dist/tp.py",
+        "deliverable": "Two tensor-parallel implementations producing identical outputs, with a count of the collectives each one executes."
+      },
+      "resources": [
+        {
+          "resource_id": "R.arxiv.1909.08053",
+          "kind": "paper",
+          "title": "Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism",
+          "url": "https://arxiv.org/abs/1909.08053",
+          "authors": "Shoeybi et al."
+        },
+        {
+          "resource_id": "R.arxiv.2105.04663",
+          "kind": "paper",
+          "title": "GSPMD: General and Scalable Parallelization for ML Computation Graphs",
+          "url": "https://arxiv.org/abs/2105.04663",
+          "authors": "Xu et al."
+        },
+        {
+          "resource_id": "R.web.docs-jax-dev-en-latest-notebooks-shard-map-html",
+          "kind": "doc",
+          "title": "JAX shard_map Manual Parallelism",
+          "url": "https://docs.jax.dev/en/latest/notebooks/shard_map.html"
+        },
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-jax-stuff",
+          "kind": "book",
+          "title": "All About JAX (Programming TPUs in JAX / shard_map)",
+          "url": "https://jax-ml.github.io/scaling-book/jax-stuff/"
+        },
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-sharding",
+          "kind": "book",
+          "title": "Sharded Matrices and How to Multiply Them",
+          "url": "https://jax-ml.github.io/scaling-book/sharding/"
+        },
+        {
+          "resource_id": "R.yt.XoGvCBRnwLs",
+          "kind": "video",
+          "title": "Building a distributed training framework from first principles (DP, TP, PP, CP, EP, FSDP & HSDP)",
+          "url": "https://www.youtube.com/watch?v=XoGvCBRnwLs",
+          "authors": "Umar Jamil"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L15",
+      "phase_id": "P4",
+      "status": "roadmap",
+      "title": "Pipeline, context and expert parallelism: composing a parallelism plan",
+      "expected_tier": 4,
+      "duration_min": 120,
+      "summary": "Complete the toolbox with the three remaining axes and learn to combine all five into a plan for a given model and cluster using the cost model.",
+      "objectives": [
+        "Explain pipeline parallelism, its bubble, and when it beats tensor parallelism.",
+        "Explain context (sequence) parallelism and ring-style attention for long sequences.",
+        "Explain expert parallelism for mixture-of-experts layers and its routing traffic.",
+        "Write a planner that picks degrees of each strategy from memory and communication constraints."
+      ],
+      "teaches": [
+        "dist.pipeline_context_expert"
+      ],
+      "previews": [],
+      "reviews": [
+        "dist.tensor_parallel",
+        "dist.data_parallel_fsdp"
+      ],
+      "assumes": [
+        "dist.tensor_parallel",
+        "dist.data_parallel_fsdp",
+        "dist.gspmd_shard_map",
+        "sys.flash_attention"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L14",
+          "L13"
+        ],
+        "math": "The communication-versus-compute inequalities of L13–L14 are evaluated jointly for five strategies.",
+        "mental_model": "A parallelism plan is a factorisation of the device count across axes, chosen by a cost model rather than by habit.",
+        "codebase": "Adds `nanolm/dist/plan.py`, which consumes the L09 roofline numbers and the L13–L14 cost functions."
+      },
+      "lab": {
+        "title": "nanolm/dist/plan.py",
+        "deliverable": "A planner that, for three model/cluster scenarios, outputs a plan with per-device memory and estimated step time."
+      },
+      "resources": [
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-training",
+          "kind": "book",
+          "title": "Training (DP, FSDP, TP, PP)",
+          "url": "https://jax-ml.github.io/scaling-book/training/"
+        },
+        {
+          "resource_id": "R.web.huggingface-co-spaces-nanotron-ultrascale-playbook",
+          "kind": "doc",
+          "title": "The Ultra-Scale Playbook: Training LLMs on GPU Clusters (Hugging Face)",
+          "url": "https://huggingface.co/spaces/nanotron/ultrascale-playbook",
+          "authors": "Nouamane Tazi, Ferdinand Mom, Haojun Zhao, Phuc Nguyen, Mohamed Mekkouri, Leandro von Werra, Thomas Wolf"
+        },
+        {
+          "resource_id": "R.yt.ws7angQYIxI",
+          "kind": "video",
+          "title": "GPU MODE Lecture 13: Ring Attention",
+          "url": "https://www.youtube.com/watch?v=ws7angQYIxI",
+          "authors": "Andreas Köpf (GPU MODE)"
+        },
+        {
+          "resource_id": "R.yt.Mpg1YJfAEH0",
+          "kind": "video",
+          "title": "CMU Advanced NLP Spring 2025 (16): Parallelism and Scaling",
+          "url": "https://www.youtube.com/watch?v=Mpg1YJfAEH0",
+          "authors": "CMU LTI"
+        },
+        {
+          "resource_id": "R.web.maven-com-rajat-dandekar-distributed-training-and-inference",
+          "kind": "doc",
+          "title": "Maven: Distributed Training and Inference — The 5D Parallelism Workshop",
+          "url": "https://maven.com/rajat-dandekar/distributed-training-and-inference",
+          "authors": "Dr. Rajat Dandekar, Vizuara team"
+        },
+        {
+          "resource_id": "R.yt.kMqTV0xw2Bk",
+          "kind": "video",
+          "title": "Understanding Parallelism in Language Model Training (CS336 Lec 8)",
+          "url": "https://www.youtube.com/watch?v=kMqTV0xw2Bk",
+          "authors": "Percy Liang / CS336"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L16",
+      "phase_id": "P4",
+      "status": "roadmap",
+      "title": "Production JAX training stacks: MaxText and Levanter",
+      "expected_tier": 4,
+      "duration_min": 120,
+      "summary": "Read and run a production codebase: map your own components onto it, configure sharding, checkpointing and data loading, and profile it to an MFU target.",
+      "objectives": [
+        "Map `nanolm` components onto MaxText (or Levanter) modules and configuration.",
+        "Configure sharding rules and verify the resulting placement and collectives.",
+        "Add checkpoint/restore and deterministic resumption, and test a simulated failure.",
+        "Profile a run, compute MFU, and write a short performance report."
+      ],
+      "teaches": [
+        "dist.production_stacks"
+      ],
+      "previews": [],
+      "reviews": [
+        "dist.gspmd_shard_map",
+        "sys.xla_fusion_profiling"
+      ],
+      "assumes": [
+        "dist.gspmd_shard_map",
+        "dist.data_parallel_fsdp",
+        "dist.pipeline_context_expert",
+        "sys.activation_checkpointing",
+        "sys.xla_fusion_profiling",
+        "sys.mixed_precision"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L15"
+        ],
+        "math": "No new math: the plan from L15 and the MFU definition from L09 become acceptance criteria.",
+        "mental_model": "A production stack is the same pure functions and shardings, plus configuration, I/O and fault tolerance.",
+        "codebase": "Ports the L08 configuration and the L15 plan into a production stack; `nanolm` remains the reference for equivalence tests."
+      },
+      "lab": {
+        "title": "A production configuration",
+        "deliverable": "A reproducible run with restore-from-checkpoint tested and a one-page MFU report."
+      },
+      "resources": [
+        {
+          "resource_id": "R.web.maxtext-readthedocs-io",
+          "kind": "doc",
+          "title": "Google MaxText (Docs)",
+          "url": "https://maxtext.readthedocs.io/"
+        },
+        {
+          "resource_id": "R.web.github-com-ai-hypercomputer-maxtext",
+          "kind": "doc",
+          "title": "Google MaxText (GitHub)",
+          "url": "https://github.com/AI-Hypercomputer/maxtext"
+        },
+        {
+          "resource_id": "R.web.github-com-stanford-crfm-levanter",
+          "kind": "doc",
+          "title": "Stanford Levanter JAX (Docs & GitHub)",
+          "url": "https://github.com/stanford-crfm/levanter"
+        },
+        {
+          "resource_id": "R.web.orbax-readthedocs-io",
+          "kind": "doc",
+          "title": "Orbax Checkpointing Documentation",
+          "url": "https://orbax.readthedocs.io/"
+        },
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-applied-training",
+          "kind": "book",
+          "title": "Training LLaMA 3 on TPUs",
+          "url": "https://jax-ml.github.io/scaling-book/applied-training/"
+        },
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-profiling",
+          "kind": "book",
+          "title": "How to Profile TPU Programs",
+          "url": "https://jax-ml.github.io/scaling-book/profiling/"
+        },
+        {
+          "resource_id": "R.arxiv.2105.04663",
+          "kind": "paper",
+          "title": "GSPMD: General and Scalable Parallelization for ML Computation Graphs",
+          "url": "https://arxiv.org/abs/2105.04663",
+          "authors": "Xu et al."
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L17",
+      "phase_id": "P5",
+      "status": "roadmap",
+      "title": "Supervised fine-tuning, chat templates and LoRA",
+      "expected_tier": 5,
+      "duration_min": 120,
+      "summary": "Adapt a pretrained model with supervised data: prompt formatting, loss masking, low-rank adapters as pytrees, and an evaluation harness.",
+      "objectives": [
+        "Format instruction data with a chat template and mask the loss to assistant tokens.",
+        "Implement LoRA adapters as a separate pytree merged at call time, and count the trainable parameters.",
+        "Fine-tune and compare full fine-tuning with LoRA at equal data.",
+        "Build a small evaluation harness with held-out prompts and exact-match or graded metrics."
+      ],
+      "teaches": [
+        "post.sft_lora"
+      ],
+      "previews": [],
+      "reviews": [
+        "tfm.lm_objective",
+        "math.svd_low_rank"
+      ],
+      "assumes": [
+        "tfm.lm_objective",
+        "train.adamw",
+        "math.svd_low_rank",
+        "train.training_loop",
+        "sys.mixed_precision"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L16",
+          "L03"
+        ],
+        "math": "The cross-entropy objective of L03 with a mask; low-rank factorisation (SVD) explains why a rank-r update suffices.",
+        "mental_model": "Post-training changes the data and the objective, not the machinery: same `train_step`, different loss and trainable subtree.",
+        "codebase": "Adds `nanolm/post/sft.py` and `nanolm/post/eval.py` on top of the L12 training step."
+      },
+      "lab": {
+        "title": "nanolm/post/sft.py",
+        "deliverable": "A LoRA fine-tune that beats the base model on a held-out instruction set, with the adapter parameter count reported."
+      },
+      "resources": [
+        {
+          "resource_id": "R.yt.iWcGS0gCL1E",
+          "kind": "video",
+          "title": "CMU Advanced NLP Fall 2024 (6): Instruction Tuning",
+          "url": "https://www.youtube.com/watch?v=iWcGS0gCL1E",
+          "authors": "Graham Neubig"
+        },
+        {
+          "resource_id": "R.yt.KLJ3EEo8aPU",
+          "kind": "video",
+          "title": "CMU Advanced NLP 2024 (8): Fine-tuning and Instruction Tuning",
+          "url": "https://www.youtube.com/watch?v=KLJ3EEo8aPU",
+          "authors": "Graham Neubig"
+        },
+        {
+          "resource_id": "R.yt.4yNswvhPWCQ",
+          "kind": "video",
+          "title": "Build an LLM from Scratch 7: Instruction Finetuning",
+          "url": "https://www.youtube.com/watch?v=4yNswvhPWCQ"
+        },
+        {
+          "resource_id": "R.arxiv.2203.02155",
+          "kind": "paper",
+          "title": "Training language models to follow instructions with human feedback (InstructGPT)",
+          "url": "https://arxiv.org/abs/2203.02155",
+          "authors": "Ouyang et al."
+        },
+        {
+          "resource_id": "R.web.tunix-readthedocs-io",
+          "kind": "doc",
+          "title": "Google Tunix JAX Post-Training (Docs)",
+          "url": "https://tunix.readthedocs.io/"
+        },
+        {
+          "resource_id": "R.web.oreilly-com-library-view-hands-on-large-language-9781098150952",
+          "kind": "book",
+          "title": "Hands-On Large Language Models",
+          "url": "https://www.oreilly.com/library/view/hands-on-large-language/9781098150952/",
+          "authors": "Jay Alammar, Maarten Grootendorst"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L18",
+      "phase_id": "P5",
+      "status": "roadmap",
+      "title": "Reward modeling and Direct Preference Optimization",
+      "expected_tier": 5,
+      "duration_min": 120,
+      "summary": "Learn from comparisons instead of labels: fit a Bradley–Terry reward model, then derive and implement DPO, which optimises preferences without an explicit reward model or sampling.",
+      "objectives": [
+        "Fit a reward model on preference pairs by maximum likelihood (Bradley–Terry).",
+        "Derive the DPO objective from the KL-regularised reward maximisation problem.",
+        "Implement DPO with a frozen reference model and track the implicit reward margin.",
+        "Compare DPO against SFT on the same preference data and discuss the failure modes."
+      ],
+      "teaches": [
+        "post.reward_modeling",
+        "post.dpo"
+      ],
+      "previews": [],
+      "reviews": [
+        "math.mle",
+        "math.entropy_kl"
+      ],
+      "assumes": [
+        "post.sft_lora",
+        "math.mle",
+        "math.entropy_kl",
+        "tfm.lm_objective"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L17"
+        ],
+        "math": "Maximum likelihood on pairs (a logistic model of reward differences) and KL regularisation toward a reference policy.",
+        "mental_model": "A preference is a training signal with its own likelihood; the policy itself can play the role of the reward model.",
+        "codebase": "Adds `nanolm/post/reward_model.py` and `nanolm/post/dpo.py`, reusing the L17 data and evaluation harness."
+      },
+      "lab": {
+        "title": "nanolm/post/dpo.py",
+        "deliverable": "A DPO run whose preferred-versus-rejected log-probability margin grows and whose held-out win rate improves over SFT."
+      },
+      "resources": [
+        {
+          "resource_id": "R.arxiv.2305.18290",
+          "kind": "paper",
+          "title": "Direct Preference Optimization: Your Language Model is Secretly a Reward Model (DPO)",
+          "url": "https://arxiv.org/abs/2305.18290",
+          "authors": "Rafailov et al."
+        },
+        {
+          "resource_id": "R.arxiv.2203.02155",
+          "kind": "paper",
+          "title": "Training language models to follow instructions with human feedback (InstructGPT)",
+          "url": "https://arxiv.org/abs/2203.02155",
+          "authors": "Ouyang et al."
+        },
+        {
+          "resource_id": "R.yt.hCnKbwPntrE",
+          "kind": "video",
+          "title": "CMU Advanced NLP Fall 2024 (8): Reinforcement Learning",
+          "url": "https://www.youtube.com/watch?v=hCnKbwPntrE",
+          "authors": "Graham Neubig"
+        },
+        {
+          "resource_id": "R.web.tunix-readthedocs-io",
+          "kind": "doc",
+          "title": "Google Tunix JAX Post-Training (Docs)",
+          "url": "https://tunix.readthedocs.io/"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L19",
+      "phase_id": "P5",
+      "status": "roadmap",
+      "title": "Policy gradients for language models: REINFORCE, PPO and GRPO with verifiable rewards",
+      "expected_tier": 5,
+      "duration_min": 120,
+      "summary": "Treat generation as a policy: derive the policy gradient, stabilise it with baselines and clipping, and implement GRPO on tasks whose answers a program can check.",
+      "objectives": [
+        "Derive the REINFORCE estimator and explain why a baseline reduces variance without bias.",
+        "Explain PPO's clipped surrogate and KL control.",
+        "Implement GRPO: sample a group per prompt, normalise rewards within the group, and update with a clipped objective.",
+        "Train on a verifiable task (for example arithmetic) and track reward, KL and sample length."
+      ],
+      "teaches": [
+        "post.policy_gradient",
+        "post.grpo_rlvr"
+      ],
+      "previews": [],
+      "reviews": [
+        "math.probability_basics",
+        "math.entropy_kl"
+      ],
+      "assumes": [
+        "math.probability_basics",
+        "math.entropy_kl",
+        "jax.grad",
+        "post.sft_lora",
+        "post.dpo",
+        "jax.prng_keys"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L18"
+        ],
+        "math": "The score-function identity ∇E[R] = E[R·∇log π] plus the KL regulariser already used in DPO.",
+        "mental_model": "Sampling is part of the training loop now: rollouts, rewards and updates are all pure functions threaded with keys.",
+        "codebase": "Adds `nanolm/post/grpo.py`; rollouts use the L03 sampler and the L17 LoRA parameters."
+      },
+      "lab": {
+        "title": "nanolm/post/grpo.py",
+        "deliverable": "A GRPO run on a verifiable task with rising mean reward and bounded KL to the reference policy."
+      },
+      "resources": [
+        {
+          "resource_id": "R.arxiv.2402.03300",
+          "kind": "paper",
+          "title": "DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models (GRPO)",
+          "url": "https://arxiv.org/abs/2402.03300",
+          "authors": "Shao et al."
+        },
+        {
+          "resource_id": "R.arxiv.2501.12948",
+          "kind": "paper",
+          "title": "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning",
+          "url": "https://arxiv.org/abs/2501.12948",
+          "authors": "DeepSeek-AI"
+        },
+        {
+          "resource_id": "R.yt.RgSyrIxkMNA",
+          "kind": "video",
+          "title": "Stanford CS336: Post-training and RLVR (Reinforcement Learning with Verifiable Rewards)",
+          "url": "https://www.youtube.com/watch?v=RgSyrIxkMNA",
+          "authors": "Stanford CS336"
+        },
+        {
+          "resource_id": "R.yt.HEgGCRSVKqM",
+          "kind": "video",
+          "title": "Reinforcement Learning Phase: Proximal Policy Optimization (PPO) | Reasoning LLMs from Scratch",
+          "url": "https://www.youtube.com/watch?v=HEgGCRSVKqM"
+        },
+        {
+          "resource_id": "R.yt.T54EqTCJZR0",
+          "kind": "video",
+          "title": "GRPO | Reinforcement Learning Phase | Reasoning LLMs from Scratch",
+          "url": "https://www.youtube.com/watch?v=T54EqTCJZR0"
+        },
+        {
+          "resource_id": "R.web.github-com-google-tunix",
+          "kind": "doc",
+          "title": "Google Tunix JAX Post-Training (GitHub)",
+          "url": "https://github.com/google/tunix"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L20",
+      "phase_id": "P5",
+      "status": "roadmap",
+      "title": "Verifiers, reward design and an end-to-end reasoning recipe with Tunix",
+      "expected_tier": 5,
+      "duration_min": 120,
+      "summary": "Rewards are code: design verifiers that are hard to game, audit a run for reward hacking, and reproduce the whole SFT → RL recipe in a production post-training library.",
+      "objectives": [
+        "Design verifiers (exact match, programmatic checks, graded rubrics) and state what each can be fooled by.",
+        "Audit a GRPO run for reward hacking and fix the verifier.",
+        "Reproduce the SFT → GRPO pipeline with Tunix and compare with the from-scratch implementation.",
+        "Evaluate reasoning gains with held-out tasks and report variance across seeds."
+      ],
+      "teaches": [
+        "post.verifiers_reward_design"
+      ],
+      "previews": [],
+      "reviews": [
+        "post.grpo_rlvr"
+      ],
+      "assumes": [
+        "post.grpo_rlvr",
+        "post.dpo",
+        "post.sft_lora"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L19"
+        ],
+        "math": "Expected reward under a flawed verifier: the optimum of the proxy is not the optimum of the goal.",
+        "mental_model": "The verifier is part of the model's environment; the policy optimises exactly what you wrote, not what you meant.",
+        "codebase": "Adds `nanolm/post/verifiers.py`; the same task then runs through Tunix for a side-by-side comparison."
+      },
+      "lab": {
+        "title": "nanolm/post/verifiers.py",
+        "deliverable": "A documented reward-hacking incident, the fixed verifier, and matching results from `nanolm` and Tunix."
+      },
+      "resources": [
+        {
+          "resource_id": "R.arxiv.2501.12948",
+          "kind": "paper",
+          "title": "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning",
+          "url": "https://arxiv.org/abs/2501.12948",
+          "authors": "DeepSeek-AI"
+        },
+        {
+          "resource_id": "R.yt.eoquuWALXKA",
+          "kind": "video",
+          "title": "Lecture 21 - Build your first Reasoning Model using GRPO",
+          "url": "https://www.youtube.com/watch?v=eoquuWALXKA"
+        },
+        {
+          "resource_id": "R.web.github-com-rasbt-reasoning-from-scratch",
+          "kind": "doc",
+          "title": "Build a Reasoning Model (From Scratch) — GitHub Companion",
+          "url": "https://github.com/rasbt/reasoning-from-scratch"
+        },
+        {
+          "resource_id": "R.web.magazine-sebastianraschka-com-p-understanding-reasoning-llms",
+          "kind": "doc",
+          "title": "Ahead of AI: Understanding Reasoning LLMs",
+          "url": "https://magazine.sebastianraschka.com/p/understanding-reasoning-llms"
+        },
+        {
+          "resource_id": "R.web.tunix-readthedocs-io",
+          "kind": "doc",
+          "title": "Google Tunix JAX Post-Training (Docs)",
+          "url": "https://tunix.readthedocs.io/"
+        },
+        {
+          "resource_id": "R.web.github-com-google-tunix",
+          "kind": "doc",
+          "title": "Google Tunix JAX Post-Training (GitHub)",
+          "url": "https://github.com/google/tunix"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L21",
+      "phase_id": "P6",
+      "status": "roadmap",
+      "title": "High-throughput inference I: KV cache, paged memory, continuous batching and partitioning",
+      "expected_tier": 5,
+      "duration_min": 120,
+      "summary": "Serve the model: cache keys and values, understand why prefill is compute-bound and decode is memory-bound, manage cache memory in pages, batch continuously, and choose a partitioning layout.",
+      "objectives": [
+        "Implement a KV cache and compute its size from layers, heads, dimensions, context and batch.",
+        "Place prefill and decode on the roofline and explain the latency/throughput trade as batch grows.",
+        "Implement a paged KV block table and a continuous-batching scheduler.",
+        "Compare inference partitioning layouts in the style of Pope et al. for latency and cost."
+      ],
+      "teaches": [
+        "inf.kv_cache",
+        "inf.paged_attention_batching",
+        "inf.partitioning_pope"
+      ],
+      "previews": [],
+      "reviews": [
+        "sys.roofline_model",
+        "tfm.self_attention"
+      ],
+      "assumes": [
+        "tfm.self_attention",
+        "sys.roofline_model",
+        "dist.tensor_parallel",
+        "tfm.swiglu_gqa",
+        "sys.mixed_precision"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L20",
+          "L09",
+          "L14"
+        ],
+        "math": "The L01 decode example (intensity ≈ 1 FLOP/byte) generalises to batch B: intensity grows with B until the KV cache dominates memory traffic.",
+        "mental_model": "Inference is the forward pass plus state: the KV cache is a pytree you allocate, page and shard.",
+        "codebase": "Adds `nanolm/serve/kv_cache.py` and `nanolm/serve/batcher.py`; outputs must equal the uncached L02 forward pass."
+      },
+      "lab": {
+        "title": "nanolm/serve/",
+        "deliverable": "Cached decoding that matches uncached logits, plus a throughput-versus-latency curve under continuous batching."
+      },
+      "resources": [
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-inference",
+          "kind": "book",
+          "title": "All About Transformer Inference",
+          "url": "https://jax-ml.github.io/scaling-book/inference/"
+        },
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-applied-inference",
+          "kind": "book",
+          "title": "Serving LLaMA 3-70B on TPUs",
+          "url": "https://jax-ml.github.io/scaling-book/applied-inference/"
+        },
+        {
+          "resource_id": "R.arxiv.2211.05102",
+          "kind": "paper",
+          "title": "Efficiently Scaling Transformer Inference",
+          "url": "https://arxiv.org/abs/2211.05102",
+          "authors": "Pope et al."
+        },
+        {
+          "resource_id": "R.arxiv.2309.06180",
+          "kind": "paper",
+          "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention (vLLM)",
+          "url": "https://arxiv.org/abs/2309.06180",
+          "authors": "Kwon et al."
+        },
+        {
+          "resource_id": "R.yt.xmkSf5IS-zw",
+          "kind": "video",
+          "title": "How GPT, Claude, and Gemini are actually trained and served",
+          "url": "https://www.youtube.com/watch?v=xmkSf5IS-zw",
+          "authors": "Reiner Pope (with Dwarkesh Patel)"
+        },
+        {
+          "resource_id": "R.yt.CKamabikBNs",
+          "kind": "video",
+          "title": "How to Reduce LLM Latency (Prefill/Decode, Speculative Decoding, Disaggregated Serving)",
+          "url": "https://www.youtube.com/watch?v=CKamabikBNs",
+          "authors": "Hamel Husain & guest"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L22",
+      "phase_id": "P6",
+      "status": "roadmap",
+      "title": "High-throughput inference II: speculative decoding and quantization",
+      "expected_tier": 5,
+      "duration_min": 120,
+      "summary": "Cut latency without changing the output distribution using a draft model, and cut memory traffic with low-bit weights, measuring quality against cost.",
+      "objectives": [
+        "Derive the speculative-decoding accept/resample rule and show it preserves the target distribution.",
+        "Implement speculative decoding and measure acceptance rate and speed-up.",
+        "Implement post-training weight quantization (int8, int4) and measure the quality change.",
+        "Build a quality-versus-latency-versus-memory table and recommend a serving configuration."
+      ],
+      "teaches": [
+        "inf.speculative_decoding",
+        "inf.quantization"
+      ],
+      "previews": [],
+      "reviews": [
+        "math.probability_basics",
+        "math.floating_point"
+      ],
+      "assumes": [
+        "inf.kv_cache",
+        "inf.paged_attention_batching",
+        "math.probability_basics",
+        "math.floating_point",
+        "sys.mixed_precision",
+        "math.matrix_norms"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L21"
+        ],
+        "math": "Rejection sampling with acceptance min(1, p/q); quantization error as a norm of the weight perturbation.",
+        "mental_model": "Decode is memory-bound (L21), so the wins are fewer sequential steps and fewer bytes per weight.",
+        "codebase": "Adds `nanolm/serve/speculative.py` and `nanolm/serve/quant.py` on top of the L21 cache and batcher."
+      },
+      "lab": {
+        "title": "nanolm/serve/speculative.py",
+        "deliverable": "A statistical test that speculative samples match the target distribution, and a quality/latency table for int8 and int4."
+      },
+      "resources": [
+        {
+          "resource_id": "R.arxiv.2211.17192",
+          "kind": "paper",
+          "title": "Fast Inference from Transformers via Speculative Decoding",
+          "url": "https://arxiv.org/abs/2211.17192",
+          "authors": "Leviathan et al."
+        },
+        {
+          "resource_id": "R.yt.DvVGkj4zhVU",
+          "kind": "video",
+          "title": "CMU Advanced NLP Fall 2024 (11): Distillation, Quantization, and Pruning",
+          "url": "https://www.youtube.com/watch?v=DvVGkj4zhVU",
+          "authors": "Vijay Viswanathan"
+        },
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-inference",
+          "kind": "book",
+          "title": "All About Transformer Inference",
+          "url": "https://jax-ml.github.io/scaling-book/inference/"
+        },
+        {
+          "resource_id": "R.arxiv.2211.05102",
+          "kind": "paper",
+          "title": "Efficiently Scaling Transformer Inference",
+          "url": "https://arxiv.org/abs/2211.05102",
+          "authors": "Pope et al."
+        },
+        {
+          "resource_id": "R.yt.CKamabikBNs",
+          "kind": "video",
+          "title": "How to Reduce LLM Latency (Prefill/Decode, Speculative Decoding, Disaggregated Serving)",
+          "url": "https://www.youtube.com/watch?v=CKamabikBNs",
+          "authors": "Hamel Husain & guest"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L23",
+      "phase_id": "P6",
+      "status": "roadmap",
+      "title": "Frontier architectures: mixture of experts, multi-head latent attention, long context and multimodal inputs",
+      "expected_tier": 5,
+      "duration_min": 120,
+      "summary": "Study the design moves of DeepSeek-V3-class models and their neighbours: sparse experts, a compressed latent KV cache, long-context techniques, and feeding non-text modalities.",
+      "objectives": [
+        "Implement a mixture-of-experts layer with top-k routing and a load-balancing term, and cost it.",
+        "Implement multi-head latent attention and compare its KV-cache bytes with GQA.",
+        "Evaluate long-context behaviour and the systems techniques that make it affordable.",
+        "Feed image patches through a projector into the token stream and train a small multimodal task."
+      ],
+      "teaches": [
+        "frontier.moe",
+        "frontier.mla",
+        "frontier.long_context",
+        "frontier.multimodal"
+      ],
+      "previews": [],
+      "reviews": [
+        "inf.kv_cache",
+        "math.svd_low_rank"
+      ],
+      "assumes": [
+        "tfm.transformer_block",
+        "dist.pipeline_context_expert",
+        "inf.kv_cache",
+        "math.svd_low_rank",
+        "tfm.rope",
+        "sys.flash_attention",
+        "tfm.embeddings",
+        "tfm.swiglu_gqa"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L22",
+          "L21",
+          "L15",
+          "L07"
+        ],
+        "math": "Low-rank factorisation (SVD) for the latent KV cache; expected routing load for MoE; L² versus L scaling for long context.",
+        "mental_model": "Frontier architectures are answers to the cost models you already own: fewer active parameters, fewer cached bytes, more tokens.",
+        "codebase": "Adds `nanolm/frontier/moe.py`, `mla.py` and a patch projector, each behind a flag in the L07 model and served by the L21 stack."
+      },
+      "lab": {
+        "title": "nanolm/frontier/",
+        "deliverable": "MoE and MLA variants trained at equal FLOPs with a KV-bytes and quality comparison against the L07 baseline."
+      },
+      "resources": [
+        {
+          "resource_id": "R.arxiv.2412.19437",
+          "kind": "paper",
+          "title": "DeepSeek-V3 Technical Report",
+          "url": "https://arxiv.org/abs/2412.19437",
+          "authors": "DeepSeek-AI"
+        },
+        {
+          "resource_id": "R.arxiv.2405.04434",
+          "kind": "paper",
+          "title": "DeepSeek-V2: A Strong, Economical, and Efficient Mixture-of-Experts Language Model (MLA)",
+          "url": "https://arxiv.org/abs/2405.04434",
+          "authors": "DeepSeek-AI"
+        },
+        {
+          "resource_id": "R.arxiv.2101.03961",
+          "kind": "paper",
+          "title": "Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity",
+          "url": "https://arxiv.org/abs/2101.03961",
+          "authors": "Fedus et al."
+        },
+        {
+          "resource_id": "R.arxiv.2401.04088",
+          "kind": "paper",
+          "title": "Mixtral of Experts",
+          "url": "https://arxiv.org/abs/2401.04088",
+          "authors": "Jiang et al."
+        },
+        {
+          "resource_id": "R.yt.TJv50m9n9UE",
+          "kind": "video",
+          "title": "Lecture 4 Stanford CS336 Language Modeling from Scratch Spring 2025 (Mixture of Experts)",
+          "url": "https://www.youtube.com/watch?v=TJv50m9n9UE",
+          "authors": "Tatsunori Hashimoto"
+        },
+        {
+          "resource_id": "R.yt.NlDQUj1olXM",
+          "kind": "video",
+          "title": "Multi-Head Latent Attention (MLA) From Scratch",
+          "url": "https://www.youtube.com/watch?v=NlDQUj1olXM"
+        },
+        {
+          "resource_id": "R.yt.t_FZAGUjbks",
+          "kind": "video",
+          "title": "CMU Advanced NLP Fall 2024 (13): Long Sequence Models",
+          "url": "https://www.youtube.com/watch?v=t_FZAGUjbks",
+          "authors": "Graham Neubig"
+        },
+        {
+          "resource_id": "R.yt.vAmKB7iPkWw",
+          "kind": "video",
+          "title": "Coding a Multimodal (Vision) Language Model from scratch (PaliGemma, SigLIP, Gemma)",
+          "url": "https://www.youtube.com/watch?v=vAmKB7iPkWw",
+          "authors": "Umar Jamil"
+        }
+      ],
+      "pending_references": []
+    },
+    {
+      "schema_version": 1,
+      "lecture_id": "L24",
+      "phase_id": "P6",
+      "status": "roadmap",
+      "title": "Capstone: reproduce a frontier paper at small scale",
+      "expected_tier": 5,
+      "duration_min": 120,
+      "summary": "Choose a recent result, state its claim as a measurement, budget and run a scaled-down reproduction with baselines and seeds, and write up what did and did not replicate.",
+      "objectives": [
+        "Select a paper and write its central claim as a falsifiable measurement with a baseline.",
+        "Budget the experiment with 6·N·D and the roofline, and plan the scale-down.",
+        "Reproduce the baseline, then the method, with ablations and at least three seeds.",
+        "Write a short report with curves, variance, costs and an honest account of discrepancies."
+      ],
+      "teaches": [
+        "frontier.paper_reproduction"
+      ],
+      "previews": [],
+      "reviews": [
+        "train.scaling_laws"
+      ],
+      "assumes": [
+        "train.scaling_laws",
+        "dist.production_stacks",
+        "frontier.moe",
+        "post.grpo_rlvr",
+        "inf.kv_cache"
+      ],
+      "builds_on": {
+        "lecture_ids": [
+          "L23",
+          "L08",
+          "L16"
+        ],
+        "math": "Scaling-law extrapolation (L08) decides what a small-scale result does and does not imply.",
+        "mental_model": "Research engineering is the loop this course has practised: predict, build, measure, explain the gap.",
+        "codebase": "A new experiment directory that composes `nanolm` components from every phase; nothing is rewritten."
+      },
+      "lab": {
+        "title": "capstone/",
+        "deliverable": "A reproducible repository and a four-page report for one reproduced claim."
+      },
+      "resources": [
+        {
+          "resource_id": "R.web.jax-ml-github-io-scaling-book-conclusion",
+          "kind": "book",
+          "title": "Conclusions and Further Reading",
+          "url": "https://jax-ml.github.io/scaling-book/conclusion/"
+        },
+        {
+          "resource_id": "R.arxiv.2412.19437",
+          "kind": "paper",
+          "title": "DeepSeek-V3 Technical Report",
+          "url": "https://arxiv.org/abs/2412.19437",
+          "authors": "DeepSeek-AI"
+        },
+        {
+          "resource_id": "R.arxiv.2501.12948",
+          "kind": "paper",
+          "title": "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning",
+          "url": "https://arxiv.org/abs/2501.12948",
+          "authors": "DeepSeek-AI"
+        },
+        {
+          "resource_id": "R.web.cs336-stanford-edu",
+          "kind": "doc",
+          "title": "Stanford CS336 Canonical Website",
+          "url": "https://cs336.stanford.edu/"
+        },
+        {
+          "resource_id": "R.web.oreilly-com-library-view-ai-engineering-9781098166298",
+          "kind": "book",
+          "title": "AI Engineering: Building Applications with Foundation Models",
+          "url": "https://www.oreilly.com/library/view/ai-engineering/9781098166298/",
+          "authors": "Chip Huyen"
+        }
+      ],
+      "pending_references": []
+    }
+  ]
+}

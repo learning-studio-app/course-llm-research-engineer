@@ -1,0 +1,1310 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L15",
+  "number": 15,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P4",
+  "title": "Pipeline, context and expert parallelism: composing a parallelism plan",
+  "short_title": "PP, CP, EP and 5D planning",
+  "subtitle": "Pipeline bubbles, Ring Attention, sparse MoE AllToAll, and choosing a 5D mesh plan",
+  "expected_tier": 4,
+  "duration_min": 120,
+  "summary": "Complete the toolbox with the three remaining axes and learn to combine all five into a plan for a given model and cluster using the cost model.",
+  "builds_on": {
+    "lecture_ids": [
+      "L14",
+      "L13"
+    ],
+    "math": "The communication-versus-compute inequalities of L13–L14 are evaluated jointly for five strategies.",
+    "mental_model": "A parallelism plan is a factorisation of the device count across axes, chosen by a cost model rather than by habit.",
+    "codebase": "Adds `nanolm/dist/plan.py`, which consumes the L09 roofline numbers and the L13–L14 cost functions."
+  },
+  "feeds_into": {
+    "lecture_id": "L16",
+    "handoff_md": "L16 maps the dense `(dp, fsdp, tp, pp, cp)` tuple from `nanolm/dist/plan.py` into MaxText-style `ici_*` / `dcn_*` flags. Compare predictions with a small compiled model. Expert placement is an optional extension."
+  },
+  "objectives": [
+    {
+      "objective_id": "L15.O1",
+      "bloom": "analyze",
+      "text": "Explain pipeline parallelism (GPipe, 1F1B, interleaved, and Zero-Bubble/DualPipe), derive its bubble fraction and activation memory, and determine when it beats tensor or data parallelism.",
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.tensor_parallel"
+      ]
+    },
+    {
+      "objective_id": "L15.O2",
+      "bloom": "apply",
+      "text": "Explain context (sequence) parallelism and implement exact Ring Attention in `jax.shard_map` using online softmax, `lax.ppermute`, and zig-zag causal load balancing.",
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.gspmd_shard_map",
+        "sys.flash_attention"
+      ]
+    },
+    {
+      "objective_id": "L15.O3",
+      "bloom": "analyze",
+      "text": "Explain expert parallelism for Mixture-of-Experts layers, model its AllToAll dispatch/combine traffic, and compare capacity-factor dropping, dropless grouped GEMM, and load-balancing strategies.",
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.sharding_collectives"
+      ]
+    },
+    {
+      "objective_id": "L15.O4",
+      "bloom": "evaluate",
+      "text": "Choose a dense `(dp, fsdp, tp, pp, cp)` plan by minimizing predicted step time under memory and topology constraints; explain how MoE changes the search.",
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.data_parallel_fsdp",
+        "dist.tensor_parallel"
+      ]
+    }
+  ],
+  "teaches": [
+    "dist.pipeline_context_expert"
+  ],
+  "previews": [
+    "frontier.moe"
+  ],
+  "reviews": [
+    "dist.tensor_parallel",
+    "dist.data_parallel_fsdp"
+  ],
+  "assumes": [
+    "dist.tensor_parallel",
+    "dist.data_parallel_fsdp",
+    "dist.gspmd_shard_map",
+    "sys.flash_attention",
+    "dist.sharding_collectives"
+  ],
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 48,
+    "manim": 2,
+    "paper": 12,
+    "quiz": 10,
+    "reading": 25,
+    "recap": 3,
+    "video": 15
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "segment_id": "L15.S01",
+      "order": 1,
+      "start_min": 0,
+      "duration_min": 2,
+      "kind": "reading",
+      "title": "Orientation: completing the 5D parallelism toolbox",
+      "tier": 4,
+      "objective_ids": [],
+      "concept_ids": [
+        "dist.pipeline_context_expert"
+      ],
+      "content": {
+        "body_md": "**Why two axes are not enough.** By the end of Lecture 14 you can split the batch (`dp`/`fsdp`) and split the hidden width (`tp`). Three frontier regimes break 2D FSDP + TP:\n\n1. **Scaling across slow pods/islands** (e.g. 16,384 GPUs over Ethernet/IB or multiple TPU slices over DCN): TP stops at `tp ≤ 8`, and FSDP hits the global batch-size ceiling → add **Pipeline Parallelism (PP)**.\n2. **Long-context training** (`S = 128K` to `1M` tokens): activations and KV buffers overflow even with `tp = 8` → add **Context Parallelism (CP)**.\n3. **Sparse Mixture-of-Experts** (e.g. 256 experts, top-8 active): replicating all experts or slicing tiny experts `8`-way kills efficiency → add **Expert Parallelism (EP)**.\n\n**Plan.** A · Pipeline parallelism (0:00–0:24) → B · Context parallelism & Ring Attention (0:24–0:52) → C · Expert parallelism (0:52–0:56, break, 0:59–1:30) → D · Composing a 5D plan (1:30–1:57) → recap."
+      },
+      "tutor_context": "Learner is reading the Lecture 15 map explaining why PP, CP, and EP complement FSDP and TP."
+    },
+    {
+      "segment_id": "L15.S02",
+      "order": 2,
+      "start_min": 2,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Training on 16,000 GPUs: FSDP, Tensor, or Pipeline Parallelism?",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O1",
+        "L15.O4"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert"
+      ],
+      "content": {
+        "media_id": "L15.V1",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "At 16,000 GPUs, which communication pattern would you keep inside a node? Contrast per-layer reductions with sending activations across a pipeline boundary."
+      },
+      "tutor_context": "Video excerpt motivating pipeline parallelism alongside FSDP and TP at cluster scale."
+    },
+    {
+      "segment_id": "L15.S03",
+      "order": 3,
+      "start_min": 7,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Pipeline parallelism: schedules, bubbles, and slow links",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O1"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert"
+      ],
+      "content": {
+        "body_md": "**Split the depth, stream micro-batches.** Pipeline parallelism (PP) partitions `L` layers into `p` contiguous stages (`L/p` layers per device), cutting per-device parameter and optimizer memory by `p×` **without** all-gathering weights. To avoid leaving `p − 1` stages idle while one batch walks end to end, slice the per-replica batch into `m` micro-batches.\n\n**Communication volume (why PP loves slow links).** Only activations at the **stage boundary** move from stage `s` to `s + 1` in forward (and `dX` back in backward): `2 · b_micro · T · D` bf16 bytes per micro-batch, sent via **point-to-point** `send`/`recv` (`jax.lax.ppermute`), **independent of `L/p`!** Compare with TP (4 AllReduces *every single layer*) and FSDP (about `6·P` bytes of weights and gradients per step). For a stage holding `L/p = 10` layers, compute per micro-batch is `10×` larger than one layer, so even a slow 25–50 GB/s DCN/IB link stays compute-bound whenever `m` is big enough.\n\n**The four classic pipeline schedules (`p` stages, `m` micro-batches, forward time `t_f`, backward time `t_b ≈ 2·t_f`):**\n\n| Schedule | Bubble ÷ ideal compute | Bubble fraction of wall time | Peak in-flight micro-batches (stage 0) | Key idea |\n|---|---|---|---|---|\n| **GPipe** | `(p − 1) / m` | `(p − 1) / (m + p − 1)` | `m` | All `m` forwards, then all `m` backwards |\n| **1F1B** | `(p − 1) / m` | `(p − 1) / (m + p − 1)` | `p` | Steady state alternates 1 forward, 1 backward; frees activations early |\n| **Interleaved 1F1B** (`v` virtual stages/chip) | `(p − 1) / (v · m)` | `(p − 1) / (v·m + p − 1)` | `p · (1 + (v−1)/v)` (≈ `p`) | Each chip owns `v` non-contiguous chunks; `v×` smaller bubble, `v×` more P2P transfers |\n| **ZB1P / DualPipe** | ZB1P: `(p−1)(t_f+t_b−2t_w)` / `(m(t_f+t_b))`; DualPipe (even `p`): `(p/2−1)(t_{f&b}+t_b−3t_w)` / ideal | reduced, non-zero | ZB1P: `p` (`1×` weights); DualPipe: `p+1` (`2×` weights) | Splits backward into `B_x` and `B_w` (`t_w`); DualPipe overlaps fwd+bwd (`t_{f&b}`) from both ends (DeepSeek-V3 Table 2) |\n\n**Quick sanity check:** with `p = 8` stages and `m = 32` micro-batches, 1F1B has bubble-to-compute ratio `7 / 32 = 21.9%` and bubble fraction `7 / 39 = 17.9%`, while storing only `8` in-flight micro-batches' activations on stage 0 instead of GPipe's `32`. Adding `v = 4` virtual stages cuts the bubble fraction to `7 / 135 = 5.2%`!\n\n**JAX idiom:** in `jax.shard_map`, a GPipe or 1F1B micro-batch loop uses `jax.lax.scan` over `m + p − 1` ticks and `jax.lax.ppermute(act, 'pp', perm=[(i, (i + 1) % p) for i in range(p)])` to shift boundary tensors to the next stage (masking stage 0 to read the input batch). Keeping layer counts balanced is vital — stage 0 pays extra memory for embeddings and stage `p − 1` for the LM head/loss, so production runs often drop 1–2 Transformer layers from the first/last stage.",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-training",
+          "R.web.huggingface-co-spaces-nanotron-ultrascale-playbook"
+        ]
+      },
+      "tutor_context": "Reading covering PP P2P communication, GPipe vs 1F1B vs Interleaved 1F1B vs Zero-Bubble/DualPipe bubbles and activation memory, and JAX ppermute/scan.",
+      "prediction": {
+        "prompt_md": "Before reading: you split a model across p = 8 pipeline stages. What fraction of total time is wasted in the naive pipeline bubble when using m = 8 microbatches versus m = 64 microbatches—and what happens to activation memory if you use naive GPipe vs 1F1B?",
+        "hint_md": "Use the bubble fraction (p − 1) / (p − 1 + m), and check how many microbatches are in flight simultaneously.",
+        "expected_key_idea_md": "At m = 8, bubble = 7/15 ≈ 47% (nearly half the cluster sits idle!). At m = 64, bubble drops to 7/71 ≈ 10%. Naive GPipe must store activations for all m = 64 microbatches, whereas 1F1B alternates one forward and one backward in steady state, capping peak in-flight activations at O(p) = 8 regardless of m."
+      },
+      "proposition_ids": [
+        "P-dist-pipeline-bubble"
+      ]
+    },
+    {
+      "segment_id": "L15.S04",
+      "order": 4,
+      "start_min": 12,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: Pipeline schedules and Ring Attention",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O1"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert"
+      ],
+      "content": {
+        "media_id": "L15.M2",
+        "notes_md": "Study the diagram end-to-end (Pipeline schedules and Ring Attention), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L15: Pipeline schedules and Ring Attention."
+    },
+    {
+      "segment_id": "L15.S05",
+      "order": 5,
+      "start_min": 14,
+      "duration_min": 10,
+      "kind": "exercise",
+      "title": "Exercise 1: Pipeline bubble and activation-memory simulator",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O1"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert"
+      ],
+      "content": {
+        "exercise_id": "L15.EX1"
+      },
+      "tutor_context": "Guide the in-class sketch of pipeline_bubble_fraction. Full implementation: pipeline_bubble_ratio, pipeline_bubble_fraction, pipeline_peak_microbatches, pp_p2p_time."
+    },
+    {
+      "segment_id": "L15.S06",
+      "order": 6,
+      "start_min": 24,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "GPU MODE Lecture 13: Ring Attention",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O2"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "sys.flash_attention"
+      ],
+      "content": {
+        "media_id": "L15.V2",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Sketch one turn of the ring. Which block moves, which query rows stay local, and which two statistics from L10 let you merge the result?"
+      },
+      "tutor_context": "GPU MODE Lecture 13 opening introducing Ring Attention and online softmax over a ring."
+    },
+    {
+      "segment_id": "L15.S07",
+      "order": 7,
+      "start_min": 29,
+      "duration_min": 7,
+      "kind": "reading",
+      "title": "Context parallelism: Ring Attention, causal load balance, and Ulysses",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O2"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.gspmd_shard_map",
+        "sys.flash_attention"
+      ],
+      "content": {
+        "body_md": "**FlashAttention across multiple chips.** At `T = 131,072` tokens (`B = 1`, `D = 8,192`), even a single sequence's activations (across 80 layers, with `tp = 8`) exceed one chip's HBM. **Context parallelism (CP)** shards the sequence length `T` across `cp` devices (`T_loc = T / cp` tokens per chip). Every non-attention op (RMSNorm, RoPE with global positions, QKV/output projections, SwiGLU) is token-independent and needs **zero** CP communication! Only attention connects tokens across chips.\n\n**Ring Attention** keeps each chip's local `Q` (`T_loc` tokens) stationary and circulates `(K, V)` chunks around a ring of `cp` chips in `cp` steps using `jax.lax.ppermute` — running the exact L10 **online softmax** merge after each chunk.\n\nFor clarity, this reference processes one head in fp32. The query and key position vectors have shapes `(Q,)` and `(K,)`. The outputs have shape `(Q, d)` but each log-normalizer is `(Q,)`, so each weight needs a trailing singleton dimension. A fully masked block contributes **zero output and `−∞` log-mass**.\n\n```python\ndef local_attn_lse(q, k, v, q_pos, kv_pos):\n    scores = (q @ k.T) / jnp.sqrt(q.shape[-1])\n    valid = kv_pos[None, :] <= q_pos[:, None]\n    live = jnp.any(valid, axis=-1)\n    masked = jnp.where(valid, scores, -jnp.inf)\n    # Keep even the unused branch finite on empty rows, including its VJP.\n    safe = jnp.where(live[..., None], masked, 0.0)\n    out = jax.nn.softmax(safe, axis=-1) @ v\n    lse = jax.nn.logsumexp(safe, axis=-1)\n    return jnp.where(live[..., None], out, 0.0), jnp.where(live, lse, -jnp.inf)\n\n\ndef online_lse_merge(acc, lse, block_out, block_lse):\n    # Avoid differentiating logaddexp(-inf, -inf) even in a discarded branch.\n    empty = jnp.isneginf(lse) & jnp.isneginf(block_lse)\n    total = jnp.logaddexp(jnp.where(empty, 0.0, lse),\n                          jnp.where(empty, 0.0, block_lse))\n    new_lse = jnp.where(empty, -jnp.inf, total)\n    safe_lse = jnp.where(jnp.isfinite(new_lse), new_lse, 0.0)\n    out = (acc * jnp.exp(lse - safe_lse)[..., None]\n           + block_out * jnp.exp(block_lse - safe_lse)[..., None])\n    return out, new_lse\n\n\ndef ring_step(carry, step_idx, q_loc, q_pos, ring_perm):\n    acc, lse, k, v, kv_pos = carry\n    out, log_mass = local_attn_lse(q_loc, k, v, q_pos, kv_pos)\n    acc, lse = online_lse_merge(acc, lse, out, log_mass)\n    k, v, kv_pos = jax.lax.ppermute((k, v, kv_pos), 'cp', ring_perm)\n    return (acc, lse, k, v, kv_pos), None\n```\n\nStart `acc` at zero and `lse` at `−∞`; close over the stationary queries, their original positions and the cyclic permutation when scanning. Reorder positions with the tokens, then shift `kv_pos` with K and V on every hop. This dense block illustrates correctness, not speed: a tiled implementation can skip wholly masked work. Check overlap in a trace.\n\n**Causal load-balancing: Zig-Zag chunk pairing vs Striped Attention.** If you slice `[0, T)` contiguously across `cp = 4` chips, chip 0 holds tokens `0..T/4 − 1` (tiny top-left triangle: only `0.5` block of causal work) while chip 3 holds `3T/4..T − 1` (full bottom row: `3.5` blocks — **7× more FLOPs!**). **Zig-zag (balanced) CP** splits the sequence into `2·cp` chunks and gives chip `r` chunk `r` *paired with* chunk `2·cp − 1 − r` (e.g. `cp = 4`: chip 0 gets `{0, 7}`, chip 1 gets `{1, 6}`, chip 2 gets `{2, 5}`, chip 3 gets `{3, 4}`). Notice `0 + 7 = 1 + 6 = 2 + 5 = 3 + 4 = 7`: **each rank owns the same number of valid query–key pairs.** (By contrast, **Striped Attention** — Brandon et al., 2023 — assigns tokens round-robin `t mod cp` across ranks rather than pairing outer/inner chunks; both equalize causal FLOPs, while Zig-Zag keeps contiguous half-chunks for cleaner tiling.)\n\n**The Ring Attention overlap roofline.** Each ring step on `T_loc = T / cp` tokens (non-causal) costs:\n- Compute: `4 · B · T_loc² · n_q · d_h / C` (`2` for `Q·Kᵀ` + `2` for `P·V`).\n- Communication (1 chunk of `K` + `V` in bf16): `2 · 2 · B · T_loc · n_kv · d_h / W = 4 · B · T_loc · n_kv · d_h / W`.\n\nSetting `T_math ≥ T_comm`, `4 · B · d_h` cancels and one `T_loc` cancels:\n\n`T / cp ≥ (n_kv / n_q) · (C / W)` (non-causal), and **`T / cp ≥ 2 · (n_kv / n_q) · (C / W)`** for balanced causal attention (half the FLOPs!).\n\nGQA is a massive win here: with `n_q / n_kv = 8` on H100 NVLink (`C/W ≈ 2,198`), `T / cp ≥ 2 × (1/8) × 2,198 ≈ 550` tokens/chip within the eight-GPU node. A cross-node ring must budget the slower hop: at 400 Gb/s InfiniBand, `C/W = 19,780`, so `T/cp ≥ 4,945` tokens/chip. For `T = 131,072`, the largest power-of-two degree meeting this ideal bound is `cp = 16` (`8,192` tokens/chip); `cp = 32` leaves only `4,096`. This is a bandwidth estimate, not proof of overlap.\n\n**Contrast: DeepSpeed Ulysses (AllToAll CP).** Instead of circulating `(K, V)` around a ring, Ulysses runs an `AllToAll` to transpose `(B, T_cp, H, d)` → `(B, T, H_cp, d)`, runs ordinary full-sequence FlashAttention on `H/cp` heads, and runs a second `AllToAll` back. Ulysses needs no ring loop or causal balancing, **but** requires `n_q % cp == 0` (and replicates KV heads whenever `cp > n_kv`). Ring Attention scales to arbitrarily large `cp` regardless of head count.",
+        "resource_ids": [
+          "R.web.huggingface-co-spaces-nanotron-ultrascale-playbook",
+          "R.web.jax-ml-github-io-scaling-book-training"
+        ]
+      },
+      "tutor_context": "Reading deriving Ring Attention with jax.lax.ppermute and online log-sum-exp, zig-zag causal load balancing, the GQA-aware overlap roofline, and Ulysses comparison.",
+      "prediction": {
+        "prompt_md": "Before reading Ring Attention: suppose you shard a 128k-token *causal* sequence contiguously across 4 devices (D0 gets tokens 0..32k, …, D3 gets 96k..128k). Which device does far less unmasked attention work (what fraction of the full T×T matrix and of the causal work?), and how can you reassign sequence chunks to balance the load across all 4 devices?",
+        "hint_md": "In a causal lower-triangular mask, token t only attends to positions ≤ t—count the shaded area of each horizontal strip.",
+        "expected_key_idea_md": "D0 computes only the tiny top-left triangle—1/32 of the full T×T matrix, which is 1/16 of the causal lower-triangular work—while D3 computes a 7× larger trapezoid (7/32 of the full matrix, 7/16 of the causal work), leaving D0–D2 idle waiting for D3. Zig-zag (balanced) assignment splits the sequence into 2·p chunks and pairs each early chunk with a matching late chunk (e.g. D0 gets chunks 0 and 7), giving every device identical unmasked causal FLOPs."
+      },
+      "proposition_ids": [
+        "P-dist-ring-attention"
+      ]
+    },
+    {
+      "segment_id": "L15.S08",
+      "order": 8,
+      "start_min": 36,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: pipeline schedules and Ring Attention",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O1",
+        "L15.O2"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.tensor_parallel"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L15.Q01",
+          "L15.Q02",
+          "L15.Q03"
+        ]
+      },
+      "tutor_context": "Two baseline questions on 1F1B vs GPipe and zig-zag causal Ring Attention, plus a remedial TP cross-node limitation question."
+    },
+    {
+      "segment_id": "L15.S09",
+      "order": 9,
+      "start_min": 39,
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 2: Exact Ring Attention in jax.shard_map",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O2"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.gspmd_shard_map",
+        "sys.flash_attention"
+      ],
+      "content": {
+        "exercise_id": "L15.EX2"
+      },
+      "tutor_context": "Guide the in-class sketch of online_lse_merge. Full implementation: online_lse_merge, zigzag_reorder, zigzag_restore, make_ring_attention. Optional: ring_attention_min_seq_per_chip."
+    },
+    {
+      "segment_id": "L15.S10",
+      "order": 10,
+      "start_min": 52,
+      "duration_min": 4,
+      "kind": "paper",
+      "title": "Paper: Switch Transformers and sparse MoE routing (Fedus et al.)",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O3"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§2.1 *Simplifying Sparse Routing* & §2.2 *Efficient Sparse Routing*):** a Mixture-of-Experts (MoE) layer replaces a single dense FFN with `E` independent expert FFNs and a lightweight router `softmax(x · W_r)`. Each token is dispatched to only its top-`k` experts (`k = 1` in Switch, `k = 2` in Mixtral, `k = 8` in DeepSeek-V3), decoupling **parameter count** (capacity) from **FLOPs per token**.\n\n**Static shapes and capacity factor `C_f`:** because XLA/TPUs compile fixed tensor shapes, each expert is given a fixed buffer of `capacity = ceil(C_f · (T_total · k / E))` tokens (typically `C_f ∈ [1.0, 1.5]`). If a popular expert overflows, excess tokens are **dropped** and pass straight through the residual connection; underfilled buffers are padded with zeros. A differentiable **load-balancing auxiliary loss** `α · E · ∑ᵢ fᵢ · Pᵢ` nudges router fraction `fᵢ` and mean probability `Pᵢ` toward uniform `1/E`.",
+        "attribution": "Fedus, Zoph & Shazeer, Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity, arXiv:2101.03961, §2.1–§2.2. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2101.03961",
+        "section": "§2.1 Simplifying Sparse Routing & §2.2 Efficient Sparse Routing"
+      },
+      "tutor_context": "Paraphrased excerpt of Switch Transformers §2 covering top-k routing, capacity factor, token dropping, and auxiliary load-balancing loss.",
+      "proposition_ids": [
+        "P-dist-ep-alltoall",
+        "P-frontier-moe-routing"
+      ]
+    },
+    {
+      "segment_id": "L15.S11",
+      "order": 11,
+      "start_min": 56,
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: three minutes before Expert Parallelism and 5D planning",
+      "tier": 4,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes off-screen. Notice a pattern: PP moves activations with `ppermute` between stages; CP moves K/V with `ppermute` around a ring. After the break, EP moves *tokens* with `all_to_all` — and then we put all five axes into one cost-model planner."
+      },
+      "tutor_context": "Mid-lecture break before Expert Parallelism and 5D composition."
+    },
+    {
+      "segment_id": "L15.S12",
+      "order": 12,
+      "start_min": 59,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Distributing experts: follow the token",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O3"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert"
+      ],
+      "content": {
+        "media_id": "L15.V3",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Draw the route of one token to two experts on different devices. Which data must cross the network, and what happens if most tokens pick the same expert?"
+      },
+      "tutor_context": "Distributing experts: follow the token. Draw the route of one token to two experts on different devices. Which data must cross the network, and what happens if most tokens pick the same expert?"
+    },
+    {
+      "segment_id": "L15.S13",
+      "order": 13,
+      "start_min": 64,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Expert parallelism: AllToAll dispatch, combine, and stragglers",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O3"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.sharding_collectives"
+      ],
+      "content": {
+        "body_md": "**Move the tokens, not the weights.** A frontier MoE layer can hold `E = 256` experts (each a SwiGLU MLP) while activating only `k = 8` per token. With **Expert Parallelism (EP)** across `ep` devices, each device permanently holds `E / ep` complete experts (`P('ep', None, None)` on stacked expert weights `(E, D, F_exp)`). Notice the inversion from FSDP: in FSDP weights stay static in shards and get AllGathered; in EP **weights never move** — instead, tokens are routed to the device owning their chosen expert via **AllToAll**!\n\n**Four-step forward pass per MoE layer (per-chip `T_loc` tokens, hidden dim `D`, top-`k`):**\n1. **Gate & sort (local):** router selects top-`k` expert IDs per token and packs tokens into `ep` contiguous destination buckets (size `T_loc · k` total token-slots per chip, padded by capacity factor `C_f` — or unpadded with ragged **grouped GEMM** `jax.lax.ragged_dot` / MegaBlocks).\n2. **Dispatch (`jax.lax.all_to_all`):** each chip sends `((ep − 1)/ep) · T_loc · k` remote token vectors (`2·D` bf16 bytes each) to peer chips.\n3. **Expert MLP (local):** each chip runs its `E / ep` experts on the arrived tokens (`3 · 2 · T_arrived · D · F_exp` FLOPs for SwiGLU).\n4. **Combine (`jax.lax.all_to_all`):** returns the `k` expert outputs back to each originating chip, which multiplies by router weights and sums.\n\nThe backward pass executes the exact reverse pair (2 more AllToAlls) — **4 AllToAlls per MoE layer**.\n\n**Why EP loves fine-grained balanced routing and hates skew.** Because `AllToAll` is a synchronous barrier, **step time is set by the single hottest device** (`max_r T_arrived[r]`), not the average `T_loc · k`! If one device receives `2×` the average tokens, every other chip sits idle for half the expert MLP. Modern MoEs prevent skew without hurting language-modeling quality via:\n- **Auxiliary-loss-free balancing (DeepSeek-V3):** add a per-expert bias `bᵢ` to router scores *only for top-k selection* (not for the combine weights), nudging `bᵢ` down when expert `i` is overloaded and up when underloaded — zero gradient conflict with cross-entropy.\n- **Node-limited routing (`M`-node cap):** restrict each token's `k` experts to at most `M` physical nodes (e.g. `M = 4` out of `8` EP nodes), bounding cross-node InfiniBand fan-out and enabling fast intra-node NVLink forwarding.\n- **Dropless grouped GEMM (`ragged_dot`):** eliminates `C_f` token-dropping and padding waste by running one batched kernel over variable-length per-expert slices.",
+        "resource_ids": [
+          "R.arxiv.2101.03961",
+          "R.arxiv.2412.19437",
+          "R.web.jax-ml-github-io-scaling-book-training"
+        ]
+      },
+      "tutor_context": "Reading deriving the 4-step EP forward pass (gate, AllToAll dispatch, local expert MLP, AllToAll combine), skew/straggler latency, aux-loss-free balancing, node-limited routing, and ragged_dot.",
+      "prediction": {
+        "prompt_md": "Before reading: in Expert Parallelism (EP) with top-1 routing, suppose 8 chips hold 8 different experts and an unbalanced router sends 50% of all token assignments in the batch to Expert 0 (instead of 1/8 = 12.5%). What happens to the step time of all 8 chips?",
+        "hint_md": "AllToAll dispatch and combine are synchronous barriers across the EP group.",
+        "expected_key_idea_md": "Expert 0 receives 50% ÷ 12.5% = 4× the average top-1 token assignments and becomes a straggler taking ~4× the average expert time, while all 7 other chips sit idle at the AllToAll combine barrier (plus Expert 0 risks OOM or token dropping if capped by a capacity factor). Balanced routing directly governs EP throughput and MFU."
+      },
+      "proposition_ids": [
+        "P-dist-ep-alltoall",
+        "P-dist-collective-cost"
+      ]
+    },
+    {
+      "segment_id": "L15.S14",
+      "order": 14,
+      "start_min": 69,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: 1F1B, DualPipe, and Ring Attention schedules",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O3"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.sharding_collectives"
+      ],
+      "content": {
+        "media_id": "L15.M1",
+        "notes_md": "Watch this narrated animation (36s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L15: 1F1B, DualPipe, and Ring Attention schedules."
+    },
+    {
+      "segment_id": "L15.S15",
+      "order": 15,
+      "start_min": 71,
+      "duration_min": 4,
+      "kind": "paper",
+      "title": "Paper: DeepSeek-V3 DualPipe and cross-node EP co-design",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O1",
+        "L15.O3"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§3.2, *Infrastructures — Parallelism & DualPipe*):** DeepSeek-V3 (671B total / 37B active parameters, 256 routed experts, top-8) trained on 2,048 H800 GPUs using **16-way PP, 64-way EP (spanning 8 nodes), and ZeRO-1 DP — with `TP = 1`!** *(Course engineering interpretation — §3.2 reports the `TP = 1` setup alongside DualPipe and memory efficiency rather than stating this exact causal phrasing verbatim:)* with fine-grained MoE and MLA (L23), keeping `TP = 1` avoids intra-node AllReduce contention while DualPipe focuses communication overlap on cross-node EP AllToAll and PP transfers.\n\n**DualPipe bidirectional scheduling:** each micro-batch chunk is broken into attention, dispatch AllToAll, MoE MLP, and combine AllToAll. DualPipe injects two opposite pipeline streams (from stage `0 → p−1` and `p−1 → 0`) and pairs a forward chunk from one stream with a backward chunk from the other, hiding **nearly all** cross-node EP AllToAll and PP P2P latency behind active attention/MLP compute — at the cost of holding two copies of the parameters. The report credits the **large expert-parallel group** for making this affordable (§3.2.1): each device holds a small fraction of the experts. Node-limited routing separately bounds the number of destination nodes per token.",
+        "attribution": "DeepSeek-AI, DeepSeek-V3 Technical Report, arXiv:2412.19437, §3.2. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2412.19437",
+        "section": "§3.2 Training Framework"
+      },
+      "tutor_context": "Paraphrased excerpt of DeepSeek-V3 §3.2 illustrating PP=16, EP=64, TP=1, and DualPipe bidirectional overlap.",
+      "proposition_ids": [
+        "P-dist-pipeline-bubble",
+        "P-dist-ep-alltoall",
+        "P-frontier-moe-routing"
+      ]
+    },
+    {
+      "segment_id": "L15.S16",
+      "order": 16,
+      "start_min": 75,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: expert parallelism, AllToAll, and load balance",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O3"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.data_parallel_fsdp"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L15.Q04",
+          "L15.Q05",
+          "L15.Q06"
+        ]
+      },
+      "tutor_context": "Two baseline questions on EP AllToAll count and Switch capacity factor, plus a remedial FSDP vs EP contrast question."
+    },
+    {
+      "segment_id": "L15.S17",
+      "order": 17,
+      "start_min": 78,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 3: MoE router dispatch and AllToAll traffic simulator",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O3"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.sharding_collectives"
+      ],
+      "content": {
+        "exercise_id": "L15.EX3"
+      },
+      "tutor_context": "Guide the in-class sketch of expert_capacity. Full implementation: expert_capacity, aux_load_balance_loss, routing_skew_stats, ep_layer_comm_time."
+    },
+    {
+      "segment_id": "L15.S18",
+      "order": 18,
+      "start_min": 90,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Composing a 5D parallelism plan onto physical topology",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O4"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.data_parallel_fsdp",
+        "dist.tensor_parallel"
+      ],
+      "content": {
+        "body_md": "**A parallelism plan is a constrained factorization of `N_devices`.** For a dense model, pick `(dp, fsdp, tp, pp, cp)` such that `dp · fsdp · tp · pp · cp = N_devices` (for MoE, `ep` typically replaces part of `fsdp · dp` for the expert weights while keeping `ep` as extra data parallelism for the dense attention layers!).\n\n**Four-step recipe — map innermost (fastest) links to hungriest collectives:**\n\n1. **Place TP / CP / EP innermost** (NVLink inside an 8-GPU node, or a fast TPU ICI axis). Every layer synchronizes on TP/CP/EP, so latency and bandwidth dominate.\n   - Pick `tp` only as large as needed (≤ `min(8, n_kv, max_tp_degree)`), because `tp > 1` pays un-batch-hideable activation AllReduces.\n   - Pick `cp > 1` only when `S` is long enough (e.g. `S ≥ 32K`) that activations don't fit or exceed `T/cp ≥ 2·(n_kv/n_q)·(C/W)`.\n2. **Place FSDP next** (across the rest of the fast scale-up pod/ICI, or within a few IB-connected nodes). Per-device model state drops to **`16·P / (fsdp · tp · pp)`** bytes! Check `b_local = B_global_tokens / (dp · fsdp · cp)` stays `≥ C / W_fsdp` (and watch `B_global_tokens` against the statistical critical batch size).\n3. **Place PP across slower boundaries** (cross-node IB or TPU multi-slice DCN) whenever `16·P / (fsdp · tp)` still exceeds HBM or `b_local` would fall below `C / W_fsdp` without reducing `fsdp`. Verify `m = B_global_seqs / (dp · fsdp · b_micro) ≥ 4·(p − 1)` (or use interleaved 1F1B) to keep the bubble small.\n4. **Spend remaining devices on pure `dp`** (replicated HSDP across the outermost, slowest links), hiding the single per-step gradient AllReduce behind micro-batch accumulation.\n\n**Real-world check — Llama-3-405B on 16,384 H100s** (8-GPU NVLink nodes, IB across nodes): `TP = 8` (1 full NVLink node) × `CP = 1` (8K pretrain) to `16` (128K long-context) × `PP = 16` × `DP/FSDP = 128` (8 × 1 × 16 × 128 = 16,384; or `FSDP = 8` when `CP = 16`). Every single choice falls straight out of the four steps above!",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-training",
+          "R.web.huggingface-co-spaces-nanotron-ultrascale-playbook"
+        ]
+      },
+      "tutor_context": "Reading giving the 4-step topology-ordered recipe for choosing (dp, fsdp, tp, pp, cp, ep), illustrated with Llama-3-405B on 16,384 H100s."
+    },
+    {
+      "segment_id": "L15.S19",
+      "order": 19,
+      "start_min": 96,
+      "duration_min": 4,
+      "kind": "paper",
+      "title": "Reading and worked example: training on TPU slices",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O4"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.data_parallel_fsdp",
+        "dist.tensor_parallel"
+      ],
+      "content": {
+        "excerpt_md": "**Reading question.** In the Scaling Book’s applied training chapter, identify where memory, batch size and interconnect bandwidth constrain the choice of model sharding. Which constraint would change across a slower slice boundary?\n\n**Course calculation.** Assume 512 chips on one TPU v5p slice and a batch of 4,194,304 tokens. Pure FSDP assigns `8,192` tokens/chip, above L13’s conservative 1-axis working anchor (`C/W = 4,590` at `W = 100e9` B/s, and well above the Scaling Book’s peak `2,550` at `1.8e11` B/s). At `FSDP = 256, TP = 2` each data shard instead has `16,384` tokens shared by two tensor-parallel chips. Check TP traffic and peak memory separately before dropping pipeline parallelism. Across slower links, compare an outer DP reduction after accumulation with PP stage-boundary transfers.",
+        "attribution": "Austin et al., How to Scale Your Model: A Systems View of LLMs on TPUs, applied training chapter. Questions and numerical example by the course authors.",
+        "resource_id": "R.web.jax-ml-github-io-scaling-book-applied-training",
+        "section": "Part 6: Training LLaMA 3 on TPUs — How to shard LLaMA 3-70B for training"
+      },
+      "tutor_context": "Use the Scaling Book as context for a course-derived comparison of single-slice and cross-slice bandwidth."
+    },
+    {
+      "segment_id": "L15.S20",
+      "order": 20,
+      "start_min": 100,
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 4: Build nanolm/dist/plan.py for three cluster scenarios",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O4"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.data_parallel_fsdp",
+        "dist.tensor_parallel"
+      ],
+      "content": {
+        "exercise_id": "L15.EX4"
+      },
+      "tutor_context": "Guide the in-class sketch of enumerate_5d_plans. Full implementation: enumerate_5d_plans, estimate_plan_memory_gb, estimate_plan_step_time_s, choose_best_plan. Optional: choose_best_moe_plan."
+    },
+    {
+      "segment_id": "L15.S21",
+      "order": 21,
+      "start_min": 113,
+      "duration_min": 4,
+      "kind": "quiz",
+      "title": "Exit check: 5D planning, topology mapping, and overlap math",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O2",
+        "L15.O4"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.data_parallel_fsdp"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L15.Q07",
+          "L15.Q08",
+          "L15.Q09",
+          "L15.Q10"
+        ]
+      },
+      "tutor_context": "Check dense plan memory, head-count limits in Ulysses, the causal ring bound and deferrable weight gradients."
+    },
+    {
+      "segment_id": "L15.S22",
+      "order": 22,
+      "start_min": 117,
+      "duration_min": 3,
+      "kind": "recap",
+      "title": "Recap and the bridge to Lecture 16",
+      "tier": 4,
+      "objective_ids": [
+        "L15.O1",
+        "L15.O2",
+        "L15.O3",
+        "L15.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**What you can now do.**\n\n- Compare GPipe, 1F1B, Interleaved 1F1B, and Zero-Bubble/DualPipe by bubble fraction `(p−1)/(v·m + p−1)`, peak in-flight activations (`m` vs `p`), and P2P stage-boundary traffic.\n- Implement exact causal Ring Attention in `jax.shard_map` with online log-sum-exp, `lax.ppermute`, and zig-zag chunk pairing, and compute `T/cp ≥ 2·(n_kv/n_q)·(C/W)`.\n- Budget MoE Expert Parallelism (4 AllToAlls/layer, capacity factor, skew, aux-loss-free balancing, and node-limited routing).\n- Factorize any cluster into `(dp, fsdp, tp, pp, cp)` with `nanolm/dist/plan.py`, mapping fastest links to TP/CP/EP and slowest links to PP/DP.\n\n**Before Lecture 16.** Finish the MoE scenario stretch in EX4 and skim Ch. 6 of the JAX Scaling Book.\n\n**Next: Lecture 16.** Compare the abstractions in MaxText and Levanter with your own small CPU-mesh model, then test recovery and interpret a performance report."
+      },
+      "tutor_context": "Recap of Lecture 15 and handoff to Lecture 16 (MaxText, Levanter, Orbax, and profiling)."
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L15.M1",
+      "kind": "manim",
+      "title": "1F1B, DualPipe, and Ring Attention schedules",
+      "file": "lecture_15/l15_pipeline_ring_attention.mp4",
+      "duration_s": 36,
+      "alt": "Narrated Manim animation: 1F1B, DualPipe, and Ring Attention schedules.",
+      "bytes": 1051903,
+      "transcript_md": "In Act 1, a 1F1B pipeline schedule across P = 4 stages and M = 4 microbatches shows the warm-up and cool-down idle bubble fraction (P - 1) / (M + P - 1) = 3/7 ≈ 43%. In Act 2, DeepSeek-V3’s DualPipe injects bidirectional waves from both ends of the pipeline and overlaps forward and backward chunks, shrinking the idle bubble dramatically while hiding cross-node communication. In Act 3, Ring Attention shards long sequences across devices and circulates (K, V) chunks around a ring with peer-to-peer transfers, overlapping P2P KV hops with local FlashAttention compute."
+    },
+    {
+      "media_id": "L15.M2",
+      "kind": "diagram",
+      "title": "Pipeline schedules and Ring Attention",
+      "file": "lecture_15/l15_1f1b_dualpipe_ring_attention.png",
+      "alt": "Technical architecture diagram: Pipeline schedules and Ring Attention.",
+      "bytes": 891925
+    },
+    {
+      "media_id": "L15.V1",
+      "kind": "youtube",
+      "title": "AI Interview Q37: Training an LLM on 16,000 GPUs: FSDP, tensor or pipeline? (full video)",
+      "youtube_id": "YG_ixA_ZuHI",
+      "url": "https://www.youtube.com/watch?v=YG_ixA_ZuHI",
+      "resource_id": "R.yt.YG_ixA_ZuHI",
+      "start_s": 0,
+      "end_s": 300,
+      "window_verified": false,
+      "chapters": [],
+      "alt": "Explainer comparing FSDP, tensor parallelism, and pipeline parallelism when training an LLM on 16,000 GPUs."
+    },
+    {
+      "media_id": "L15.V2",
+      "kind": "youtube",
+      "title": "Lecture 13: Ring Attention",
+      "youtube_id": "ws7angQYIxI",
+      "url": "https://www.youtube.com/watch?v=ws7angQYIxI",
+      "resource_id": "R.yt.ws7angQYIxI",
+      "start_s": 0,
+      "end_s": 300,
+      "speaker": "Andreas Köpf (GPU MODE)",
+      "window_verified": false,
+      "chapters": [],
+      "alt": "GPU MODE Lecture 13 on Ring Attention and distributed long-context self-attention."
+    },
+    {
+      "media_id": "L15.V3",
+      "kind": "youtube",
+      "title": "CMU Advanced NLP Fall 2024 (14): Ensembling and Mixture of Experts",
+      "youtube_id": "E4Rg4qTw4xw",
+      "url": "https://www.youtube.com/watch?v=E4Rg4qTw4xw",
+      "resource_id": "R.yt.E4Rg4qTw4xw",
+      "start_s": 0,
+      "end_s": 300,
+      "speaker": "Graham Neubig",
+      "window_verified": false,
+      "chapters": [],
+      "alt": "CMU lecture on ensembling and sparse mixture-of-experts models."
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-training",
+      "kind": "book",
+      "title": "Training (How to Parallelize a Transformer for Training)",
+      "url": "https://jax-ml.github.io/scaling-book/training/",
+      "verified": true,
+      "note": "Pipeline schedules, zero-bubble/interleaved derivations, and combining DP/FSDP/TP/PP."
+    },
+    {
+      "resource_id": "R.web.huggingface-co-spaces-nanotron-ultrascale-playbook",
+      "kind": "doc",
+      "title": "The Ultra-Scale Playbook: Training LLMs on GPU Clusters (Hugging Face)",
+      "url": "https://huggingface.co/spaces/nanotron/ultrascale-playbook",
+      "verified": true,
+      "authors": "Nouamane Tazi, Ferdinand Mom, Haojun Zhao, Phuc Nguyen, Mohamed Mekkouri, Leandro von Werra, Thomas Wolf",
+      "note": "Visualizations of 1F1B, zig-zag Ring Attention, EP AllToAll, and the 5D summary."
+    },
+    {
+      "resource_id": "R.yt.ws7angQYIxI",
+      "kind": "video",
+      "title": "Lecture 13: Ring Attention",
+      "url": "https://www.youtube.com/watch?v=ws7angQYIxI",
+      "verified": true,
+      "authors": "Andreas Köpf (GPU MODE)",
+      "year": 2024,
+      "youtube_id": "ws7angQYIxI",
+      "note": "Full Ring Attention derivation and implementation walkthrough."
+    },
+    {
+      "resource_id": "R.yt.Mpg1YJfAEH0",
+      "kind": "video",
+      "title": "CMU Advanced NLP Spring 2025 (16): Parallelism and Scaling",
+      "url": "https://www.youtube.com/watch?v=Mpg1YJfAEH0",
+      "verified": true,
+      "authors": "CMU LTI",
+      "year": 2025,
+      "youtube_id": "Mpg1YJfAEH0",
+      "note": "Overview of parallelism dimensions and distributed scaling."
+    },
+    {
+      "resource_id": "R.web.maven-com-rajat-dandekar-distributed-training-and-inference",
+      "kind": "doc",
+      "title": "Maven: Distributed Training and Inference — The 5D Parallelism Workshop",
+      "url": "https://maven.com/rajat-dandekar/distributed-training-and-inference",
+      "verified": true,
+      "authors": "Dr. Rajat Dandekar, Vizuara team",
+      "note": "External workshop syllabus covering 5D parallelism intuition."
+    },
+    {
+      "resource_id": "R.yt.YG_ixA_ZuHI",
+      "kind": "video",
+      "title": "AI Interview Q37: Training an LLM on 16,000 GPUs: FSDP, tensor or pipeline? (full video)",
+      "url": "https://www.youtube.com/watch?v=YG_ixA_ZuHI",
+      "verified": true,
+      "year": 2026,
+      "youtube_id": "YG_ixA_ZuHI",
+      "note": "Explainer on 16K-GPU parallelism choices."
+    },
+    {
+      "resource_id": "R.yt.E4Rg4qTw4xw",
+      "kind": "video",
+      "title": "CMU Advanced NLP Fall 2024 (14): Ensembling and Mixture of Experts",
+      "url": "https://www.youtube.com/watch?v=E4Rg4qTw4xw",
+      "verified": true,
+      "authors": "Graham Neubig",
+      "youtube_id": "E4Rg4qTw4xw",
+      "note": "CMU lecture on ensembling and sparse mixture-of-experts models."
+    },
+    {
+      "resource_id": "R.arxiv.2101.03961",
+      "kind": "paper",
+      "title": "Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity",
+      "url": "https://arxiv.org/abs/2101.03961",
+      "verified": true,
+      "authors": "Fedus et al.",
+      "year": 2021,
+      "note": "§2 defines capacity factor, token dropping, and auxiliary load-balancing loss.",
+      "snippet_md": "Paraphrase: each expert receives a fixed buffer capacity C_f·(T·k/E) for static compilation; overflow tokens skip the expert via the residual connection while an auxiliary loss balances routing."
+    },
+    {
+      "resource_id": "R.arxiv.2412.19437",
+      "kind": "paper",
+      "title": "DeepSeek-V3 Technical Report",
+      "url": "https://arxiv.org/abs/2412.19437",
+      "verified": true,
+      "authors": "DeepSeek-AI",
+      "year": 2024,
+      "note": "§3.2 details PP=16, EP=64, TP=1, DualPipe, aux-loss-free balancing, and node-limited routing.",
+      "snippet_md": "Paraphrase: DeepSeek-V3 pairs DualPipe bidirectional overlap with node-limited routing (at most 4 nodes per token) and aux-loss-free bias balancing to hide cross-node EP AllToAll without tensor parallelism."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-applied-training",
+      "kind": "book",
+      "title": "Training LLaMA 3 on TPUs",
+      "url": "https://jax-ml.github.io/scaling-book/applied-training/",
+      "verified": true,
+      "note": "Use this applied training chapter as background for the course’s own worked examples and experiments."
+    },
+    {
+      "resource_id": "R.yt.og8Y6z2xC0I",
+      "kind": "video",
+      "title": "The Ultra-Scale Playbook: Training LLMs on GPU Clusters",
+      "url": "https://www.youtube.com/watch?v=og8Y6z2xC0I",
+      "verified": true,
+      "year": 2025,
+      "youtube_id": "og8Y6z2xC0I",
+      "note": "Optional focused explainer on zig-zag causal load balancing in Ring Attention."
+    },
+    {
+      "resource_id": "R.yt.Yba-Q3jDHE8",
+      "kind": "video",
+      "title": "Architecting 10-Million-Token Contexts: Ring Attention & Distributed AI Systems",
+      "url": "https://www.youtube.com/watch?v=Yba-Q3jDHE8",
+      "verified": true,
+      "year": 2026,
+      "youtube_id": "Yba-Q3jDHE8",
+      "note": "Optional explainer on striped context parallelism."
+    },
+    {
+      "resource_id": "R.web.cs336-playlist",
+      "kind": "doc",
+      "title": "Stanford CS336 Spring 2025 Official YouTube Playlist (Stanford Online)",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_",
+      "verified": true,
+      "note": "Optional companion: the official Stanford CS336 lecture series."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L15.EX1",
+      "title": "Pipeline bubble and activation-memory simulator",
+      "objective_ids": [
+        "L15.O1"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert"
+      ],
+      "est_min": 10,
+      "homework_min": 0,
+      "difficulty": "warm-up",
+      "test_class": "PipelineTest",
+      "functions": [
+        "pipeline_bubble_ratio",
+        "pipeline_bubble_fraction",
+        "pipeline_peak_microbatches",
+        "pp_p2p_time"
+      ],
+      "stretch_functions": [],
+      "brief_md": "**In class (10 min):** sketch `pipeline_bubble_fraction` and trace one example. **Independent implementation:** allow another 25–40 min for the full specification and checks below; this is outside the lecture. No homework block is reserved.\n\nStart `nanolm/dist/plan.py` with the pipeline-parallel cost primitives.\n\n- `pipeline_bubble_ratio(p, m, virtual_stages=1)`: return bubble time divided by ideal compute time `(p - 1) / (virtual_stages * m)` (or `0.0` when `p == 1`).\n- `pipeline_bubble_fraction(p, m, virtual_stages=1)`: return bubble time divided by total step wall time `(p - 1) / (virtual_stages * m + p - 1)`.\n- `pipeline_peak_microbatches(p, m, schedule='1f1b')`: return `m` for `'gpipe'` and `min(p, m)` for `'1f1b'` (raise `ValueError` for unknown schedule).\n- `pp_p2p_time(micro_tokens, d_model, p, bw_bps, latency_s=0.0, act_bytes=2, virtual_stages=1)`: point-to-point time for one boundary transfer (`0.0` if `p == 1`), `max(latency_s, micro_tokens * d_model * act_bytes / bw_bps)` multiplied by `virtual_stages` (per forward or backward micro-batch hop).",
+      "hints_md": "- Sanity check: `p=8, m=32, v=1` → `bubble_ratio = 0.21875`, `bubble_fraction = 7/39 ≈ 0.1795`.\n- With `v=4`: `bubble_fraction = 7/135 ≈ 0.0519`.\n- Always guard `p == 1` → `0.0` bubble and `0.0` P2P time.",
+      "done_when_md": "`PipelineTest` passes against your code (`LAB_STARTER=1`): Self-check: At `p=8, m=32`, get `7/39` for 1F1B and `7/135` with four virtual stages. At `p=1`, both bubble and boundary time vanish.",
+      "starter_file": "labs/lecture_15/exercises.py",
+      "test_file": "labs/lecture_15/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::PipelineTest",
+      "test_command_cwd": "labs/lecture_15",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "PipelineTest",
+      "target_module": "nanolm/dist/plan.py"
+    },
+    {
+      "exercise_id": "L15.EX2",
+      "title": "Exact causal Ring Attention in jax.shard_map",
+      "objective_ids": [
+        "L15.O2"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.gspmd_shard_map",
+        "sys.flash_attention"
+      ],
+      "est_min": 13,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "RingAttentionTest",
+      "functions": [
+        "online_lse_merge",
+        "zigzag_reorder",
+        "zigzag_restore",
+        "make_ring_attention"
+      ],
+      "stretch_functions": [
+        "ring_attention_min_seq_per_chip"
+      ],
+      "brief_md": "**In class (13 min):** sketch `online_lse_merge` and trace one example. **Independent implementation:** allow another 75–120 min for the full specification and checks below; this is outside the lecture. The 15 min homework block starts the optional extension.\n\nCombine L10's online softmax with L14's `jax.shard_map` to write exact distributed Ring Attention on a `'cp'` mesh of size 4 or 8.\n\n- `online_lse_merge(acc, lse, block_out, block_lse)`: stably combine two `(output, logsumexp)` pairs using the guarded log-addition in the reading. For `(Q, d)` outputs and `(Q,)` normalizers, use `safe_lse = jnp.where(jnp.isfinite(new_lse), new_lse, 0.0)` and weights `jnp.exp(lse - safe_lse)[..., None]` and `jnp.exp(block_lse - safe_lse)[..., None]`. Two empty rows merge to `(0, −∞)`; do not feed NaNs into this merge.\n- `zigzag_reorder(x, cp)` / `zigzag_restore(x, cp)`: split sequence axis 1 into `2·cp` equal chunks and pair `(r, 2·cp − 1 − r)` onto contiguous positions for rank `r`; `zigzag_restore` is the exact inverse.\n- `make_ring_attention(mesh, causal=True)`: return a `shard_map` function over `(q, k, v, q_pos, kv_pos)` (sharded along `S` on `'cp'`), where `q_pos` and `kv_pos` carry each token's original global position (so zig-zag causal masking `kv_pos <= q_pos` works trivially!). Use `jax.lax.scan` over `cp` steps and `jax.lax.ppermute` to shift `(k, v, kv_pos)` around the ring.\n- Use `(B, T, H, d)` inputs and `(B, T)` original positions. Apply the reference per head and batch; disable the mask when `causal=False`. Check the output and the gradients of its dot product with a fixed random cotangent against dense attention. For empty query rows define the reference output and gradients to be zero.\n- After class: `ring_attention_min_seq_per_chip(n_q, n_kv, peak_flops, bw_bps, causal=True)` returns the ideal bf16 bound in tokens, as a float.",
+      "hints_md": "- Before the local softmax and log-sum-exp, replace a wholly masked row with finite scores. Afterwards select zero output and `−∞` log-mass for that row. Multiplying NaN by zero is not safe.\n- Substitute finite inputs before log-addition on doubly empty rows, then restore their `−∞` result. Test VJPs as well as values.\n- Reorder `q_pos` and `kv_pos` with the sequence, retain `q_pos` locally, and rotate `(k, v, kv_pos)` together. Undo the query permutation before comparing outputs.",
+      "done_when_md": "`RingAttentionTest` passes against your code (`LAB_STARTER=1`): Self-check: For `cp=4, S=16, d=3` compare contiguous and restored zig-zag outputs and Q/K/V gradients to the fp32 dense reference within `1e-5`. An empty block must not change a live row. Two empty blocks must give zero output, `−∞` log-mass and finite, zero output gradients.",
+      "starter_file": "labs/lecture_15/exercises.py",
+      "test_file": "labs/lecture_15/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::RingAttentionTest",
+      "test_command_cwd": "labs/lecture_15",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "RingAttentionTest",
+      "target_module": "nanolm/dist/plan.py"
+    },
+    {
+      "exercise_id": "L15.EX3",
+      "title": "MoE router dispatch, load-balance loss, and AllToAll cost",
+      "objective_ids": [
+        "L15.O3"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.sharding_collectives"
+      ],
+      "est_min": 12,
+      "homework_min": 0,
+      "difficulty": "core",
+      "test_class": "ExpertParallelTest",
+      "functions": [
+        "expert_capacity",
+        "aux_load_balance_loss",
+        "routing_skew_stats",
+        "ep_layer_comm_time"
+      ],
+      "stretch_functions": [],
+      "brief_md": "**In class (12 min):** sketch `expert_capacity` and trace one example. **Independent implementation:** allow another 35–50 min for the full specification and checks below; this is outside the lecture. No homework block is reserved.\n\nModel sparse MoE routing imbalance and EP AllToAll traffic inside `nanolm/dist/plan.py`.\n\n- `expert_capacity(n_tokens, top_k, n_experts, capacity_factor=1.25)`: return `math.ceil(capacity_factor * n_tokens * top_k / n_experts)` (at least 1).\n- `aux_load_balance_loss(router_logits, top_k)`: compute Switch's `E · ∑ᵢ fᵢ · Pᵢ` where `Pᵢ` is mean `softmax(router_logits)` probability for expert `i` and `fᵢ` is fraction of top-`k` assignments going to expert `i` (so `∑ᵢ fᵢ = 1`, and perfectly uniform routing gives loss `1.0`).\n- `routing_skew_stats(expert_indices, n_experts, ep, capacity)`: given integer array `expert_indices` of shape `(n_tokens, top_k)` with `ep` dividing `n_experts`, compute `(drop_fraction, max_to_mean_device_load)` across the `ep` devices.\n- `ep_layer_comm_time(local_tokens, d_model, top_k, ep, bw_bps, topology='ring', act_bytes=2, latency_s=0.0)`: total step (4 AllToAlls: fwd dispatch/combine + bwd) using L13's `all_to_all_time` on `total_bytes = ep * local_tokens * top_k * d_model * act_bytes`.",
+      "hints_md": "- Note the normalization of `fᵢ`: divide each expert's assignment count by `n_tokens * top_k` so uniform routing gives `E · ∑ (1/E)·(1/E) = 1.0`.\n- Device `r` owns experts `[r * (E//ep), (r+1) * (E//ep))`; sum expert counts within each device to compute `max_to_mean_device_load`.\n- Verify that collapsed top-1 routing (probability near one on expert 0) yields `aux_load_balance_loss ≈ E` and `max_to_mean_device_load == ep`.",
+      "done_when_md": "`ExpertParallelTest` passes against your code (`LAB_STARTER=1`): Self-check: With 4,096 tokens, top-2 and 64 experts, get 160 slots at factor 1.25. Uniform routing gives auxiliary loss 1; near-one-hot collapse at top-1 approaches 64. Verify skew before dropping and zero network cost at `ep=1`.",
+      "starter_file": "labs/lecture_15/exercises.py",
+      "test_file": "labs/lecture_15/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::ExpertParallelTest",
+      "test_command_cwd": "labs/lecture_15",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "ExpertParallelTest",
+      "target_module": "nanolm/dist/plan.py"
+    },
+    {
+      "exercise_id": "L15.EX4",
+      "title": "Build nanolm/dist/plan.py: the 5D parallelism planner",
+      "objective_ids": [
+        "L15.O4"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert",
+        "dist.data_parallel_fsdp",
+        "dist.tensor_parallel"
+      ],
+      "est_min": 13,
+      "homework_min": 20,
+      "difficulty": "core",
+      "test_class": "PlannerTest",
+      "functions": [
+        "enumerate_5d_plans",
+        "estimate_plan_memory_gb",
+        "estimate_plan_step_time_s",
+        "choose_best_plan"
+      ],
+      "stretch_functions": [
+        "choose_best_moe_plan"
+      ],
+      "brief_md": "**In class (13 min):** sketch `enumerate_5d_plans` and trace one example. **Independent implementation:** allow another 60–90 min for the full specification and checks below; this is outside the lecture. The 20 min homework block starts the optional extension.\n\nTie L13, L14, and L15 together into `nanolm/dist/plan.py` to select `(dp, fsdp, tp, pp, cp)` for any dense model and hierarchical cluster.\n\n- `enumerate_5d_plans(n_devices, n_layers, n_kv_heads, seq_len, global_batch_seqs, max_tp=8)`: yield valid power-of-2 tuples `(dp, fsdp, tp, pp, cp)` with `dp*fsdp*tp*pp*cp == n_devices`, `n_layers % pp == 0`, `n_kv_heads % tp == 0`, `seq_len % (2 * cp) == 0` (when `cp > 1`), `global_batch_seqs % (dp * fsdp) == 0`, and `tp <= max_tp`.\n- `estimate_plan_memory_gb(model, plan, global_batch_seqs, micro_batch_seqs, remat=True)`: set `m = global_batch_seqs / (dp * fsdp * micro_batch_seqs)` and reject nonintegral or zero `m`. Compute per-device model-state bytes `16·P / (fsdp * tp * pp)` plus per-device activation bytes (scaled by `1 / (tp * cp)` with SP, multiplied by `pipeline_peak_microbatches(pp, m, '1f1b')`, and by `n_layers / pp` for full per-layer remat keeping boundary residual `micro_batch_seqs * T * D * 2` bytes).\n- `estimate_plan_step_time_s(model, cluster, plan, global_batch_seqs, micro_batch_seqs)`: combine per-chip compute `6·B_global·P / (N · C)` scaled by `1 / (1 − bubble_fraction)` with overlapped FSDP, TP, PP P2P, and CP Ring Attention bottlenecks (selecting `bw_fast` inside a node/slice and `bw_slow` across nodes/slices when `tp*cp` or `tp*cp*fsdp` exceeds `cluster.fast_domain_size`).\n- `choose_best_plan(model, cluster, global_batch_seqs, micro_batch_seqs)`: filter plans fitting under `0.85 * cluster.hbm_gb` and return the lowest `estimate_plan_step_time_s` plan across three test scenarios: (1) 8B on 8×H100 (1 node), (2) 70B on 256×H100 (32 nodes), and (3) 70B on 256×TPU v5p (1 slice).\n- After class: `choose_best_moe_plan` adding `ep` and `ragged_dot` EP AllToAll cost.",
+      "hints_md": "- Check the physical domain rule carefully: if `tp * cp > cluster.fast_domain_size`, TP/CP spills onto `bw_slow` (penalizing step time sharply so the planner naturally prefers `pp` or `dp` across the slow boundary!).\n- For scenario (3) (single TPU v5p slice), `cluster.fast_domain_size == 256`, so the planner should prefer FSDP+TP over large PP.\n- Return `(best_plan, report_dict)` with `memory_gb`, `step_time_s`, `mfu_est`, and `bottleneck`.",
+      "done_when_md": "`PlannerTest` passes against your code (`LAB_STARTER=1`): Self-check: For each scenario, record the assumed shapes and link speeds. Check the chosen degrees multiply to the device count, memory stays under 85% of HBM, and no feasible candidate is faster. Report infeasibility explicitly.",
+      "starter_file": "labs/lecture_15/exercises.py",
+      "test_file": "labs/lecture_15/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::PlannerTest",
+      "test_command_cwd": "labs/lecture_15",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "PlannerTest",
+      "target_module": "nanolm/dist/plan.py"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L15.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L15.S08",
+      "objective_ids": [
+        "L15.O1"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert"
+      ],
+      "prompt": "A pipeline has `p = 8` stages and `m = 32` micro-batches. What is the **bubble fraction of total step wall time** for 1F1B (with 1 virtual stage per chip), and how does its bubble compare to GPipe?",
+      "choices": [
+        "`7 / 39 ≈ 17.9%`; same bubble fraction as GPipe",
+        "`7 / 39 ≈ 17.9%`; half the bubble of GPipe",
+        "`8 / 32 = 25.0%`; same bubble and same activations as GPipe",
+        "`7 / 32 ≈ 21.9%`; 1F1B stores 4× more activations than GPipe"
+      ],
+      "answer_index": 0,
+      "explanation": "Bubble is `(p−1) = 7` slots out of `m + p − 1 = 39` total (`17.9%`). 1F1B has the exact same bubble as GPipe but frees activations early (`O(p)` vs `O(m)`).",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L15.Q02",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L15.S08",
+      "objective_ids": [
+        "L15.O2"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert"
+      ],
+      "prompt": "In causal Ring Attention across `cp = 4` devices, why does zig-zag ordering give device 0 chunks `{0, 7}`, device 1 `{1, 6}`, device 2 `{2, 5}`, and device 3 `{3, 4}` (out of 8 chunks)?",
+      "choices": [
+        "To eliminate `lax.ppermute` communication between devices",
+        "To convert causal attention into bidirectional attention",
+        "To reduce the total number of attention FLOPs across the whole sequence by 4×",
+        "To balance cheap early queries with costly late queries"
+      ],
+      "answer_index": 3,
+      "explanation": "Contiguous slicing starves rank 0 (tiny causal prefix) and overloads rank 3 (full suffix). Pairing `r` with `2·cp − 1 − r` equalizes causal work on every rank.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L15.Q03",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L15.S08",
+      "objective_ids": [
+        "L15.O1"
+      ],
+      "concept_ids": [
+        "dist.tensor_parallel"
+      ],
+      "prompt": "Why does pipeline parallelism (PP) tolerate slower cross-node links far better than tensor parallelism (TP)?",
+      "choices": [
+        "PP overlaps layer transfers by replicating the model",
+        "PP transfers at stage boundaries; TP reduces per layer",
+        "PP shifts all gradient traffic to a final optimizer step",
+        "PP keeps every activation local by replicating stages"
+      ],
+      "answer_index": 1,
+      "explanation": "If a stage holds `L/p` layers, PP amortizes one boundary send/recv across all `L/p` layers, whereas TP synchronizes inside every layer.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L15.Q01"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "dist.tensor_parallel"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "dist.tensor_parallel",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L15.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L15.S16",
+      "objective_ids": [
+        "L15.O3"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert"
+      ],
+      "prompt": "In Expert Parallelism (EP), how many `AllToAll` collectives execute per MoE layer across one full forward + backward pass?",
+      "choices": [
+        "1 (only dispatch)",
+        "2 (forward only)",
+        "4 (two each way)",
+        "0 (no AllToAll)"
+      ],
+      "answer_index": 2,
+      "explanation": "Forward runs AllToAll dispatch (send tokens to experts) and combine (return outputs); backward runs the reverse two AllToAlls for gradients.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L15.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L15.S16",
+      "objective_ids": [
+        "L15.O3"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert"
+      ],
+      "prompt": "A batch has `T = 4,096` tokens, `E = 64` experts, top-`k = 2`, and capacity factor `C_f = 1.25`. What is each expert's fixed token buffer capacity?",
+      "choices": [
+        "128",
+        "160",
+        "80",
+        "256"
+      ],
+      "answer_index": 1,
+      "explanation": "Mean tokens per expert is `4096 × 2 / 64 = 128`. Multiplying by `C_f = 1.25` gives `ceil(160) = 160` slots.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L15.Q06",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L15.S16",
+      "objective_ids": [
+        "L15.O3"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp"
+      ],
+      "prompt": "What is the key data-movement difference between FSDP and Expert Parallelism (EP)?",
+      "choices": [
+        "FSDP gathers weights; EP routes tokens",
+        "FSDP routes tokens; EP gathers weights",
+        "Both gather expert weights for each token",
+        "Both scatter activations to all experts"
+      ],
+      "answer_index": 0,
+      "explanation": "FSDP keeps each chip's tokens fixed and gathers sharded weights per layer; EP keeps each chip's experts fixed and routes tokens to them via AllToAll.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L15.Q04"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "dist.data_parallel_fsdp"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "dist.data_parallel_fsdp",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L15.Q07",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L15.S21",
+      "objective_ids": [
+        "L15.O4"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert"
+      ],
+      "prompt": "A dense 100B-parameter model (`16·P = 1,600 GB` total mixed-precision AdamW state) is placed with `(dp=4, fsdp=8, tp=4, pp=2, cp=1)` on 256 chips. How much model state sits on each chip (excluding activations)?",
+      "choices": [
+        "6.25 GB",
+        "12.5 GB",
+        "50 GB",
+        "25 GB"
+      ],
+      "answer_index": 3,
+      "explanation": "Only `fsdp · tp · pp = 8 × 4 × 2 = 64` shards model state (`dp` and `cp` replicate it). `1,600 ÷ 64 = 25 GB` per chip.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L15.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L15.S21",
+      "objective_ids": [
+        "L15.O2"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert"
+      ],
+      "prompt": "Compared with Ring Attention, what is the main scaling constraint of DeepSpeed Ulysses (AllToAll context parallelism)?",
+      "choices": [
+        "Ulysses cannot support causal masking",
+        "Sequence shards become head shards, limiting the degree",
+        "Ulysses requires storing the full `T×T` attention matrix in HBM",
+        "Ulysses only works with `pp = 1`"
+      ],
+      "answer_index": 1,
+      "explanation": "Ulysses swaps `(S_cp, H)` to `(S, H_cp)`, so `cp` cannot exceed `n_q` (and replicates KV heads beyond `n_kv`). Ring Attention scales independently of head count.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L15.Q09",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L15.S21",
+      "objective_ids": [
+        "L15.O2"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert"
+      ],
+      "prompt": "With balanced causal Ring Attention and GQA (`n_q = 64, n_kv = 8`), using `T/cp ≥ 2·(n_kv/n_q)·(C/W)` under our L13 TPU v5p 1-axis working anchor (`W = 100e9` B/s ⇒ `C/W = 4,590`), what is the largest power-of-2 `cp` that hides K/V communication for `T = 65,536`?",
+      "choices": [
+        "`cp = 8`",
+        "`cp = 16`",
+        "`cp = 32`",
+        "`cp = 64`"
+      ],
+      "answer_index": 2,
+      "explanation": "Minimum `T/cp = 2 × (8/64) × 4,590 = 1,147.5` tokens/chip. `65,536 / 1,147.5 ≈ 57.1`, so the largest power of 2 under the `W = 100e9` B/s working anchor is `cp = 32` (`2,048` tokens/chip). (At the Scaling Book’s peak `1.8e11` B/s per axis, `C/W ≈ 2,550`, which would allow `cp = 64`.)",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L15.Q07"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L15.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L15.S21",
+      "objective_ids": [
+        "L15.O1"
+      ],
+      "concept_ids": [
+        "dist.pipeline_context_expert"
+      ],
+      "prompt": "How do Zero-Bubble pipeline schedules eliminate most of the 1F1B bubble without needing `v×` more P2P activation transfers?",
+      "choices": [
+        "Defer weight gradients to fill idle slots",
+        "Defer activation gradients to fill idle slots",
+        "Start backward only after the last forward pass",
+        "Interleave more stages on each pipeline device"
+      ],
+      "answer_index": 0,
+      "explanation": "Upstream stages only wait for `B_x` (`dX`), not `B_w` (`dW`). Deferring `B_w` into idle slots hides the bubble at the cost of holding slightly more activations until `B_w` runs.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L15.Q08"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for Lecture 15, verified against course.json gap_policy at the mastery prior (0.3).",
+    "contrasts": [
+      {
+        "segment_id": "L15.S06",
+        "question": "What is FlashAttention?",
+        "primary_concept_id": "sys.flash_attention",
+        "probe": "definitional",
+        "t_lec": 4,
+        "t_q": 4,
+        "contrast_delta": 0,
+        "relation": "assumed",
+        "gap_score": 0.35,
+        "severity": "minor",
+        "response": "Minor same-tier gap: briefly recap tiled attention + online softmax (never materializing the T×T score matrix) before extending it across chips as Ring Attention; add one pop check."
+      },
+      {
+        "segment_id": "L15.S06",
+        "question": "What is softmax?",
+        "primary_concept_id": "math.softmax_logsumexp",
+        "probe": "definitional",
+        "t_lec": 4,
+        "t_q": 1,
+        "contrast_delta": 3,
+        "relation": "ancestor",
+        "gap_score": 2.1,
+        "severity": "severe",
+        "response": "Severe gap (3 tiers below): insert a bridge card on shift-invariant softmax and log-sum-exp, probe its prerequisites (probability basics), and schedule a gate before `online_lse_merge`."
+      },
+      {
+        "segment_id": "L15.S06",
+        "question": "What is self-attention?",
+        "primary_concept_id": "tfm.self_attention",
+        "probe": "definitional",
+        "t_lec": 4,
+        "t_q": 3,
+        "contrast_delta": 1,
+        "relation": "ancestor",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate gap (1 tier below): insert a bridge card on scaled dot-product self-attention softmax(Q·Kᵀ/√d)·V and two pop checks before distributing K/V blocks across a Ring Attention mesh."
+      },
+      {
+        "segment_id": "L15.S03",
+        "question": "Why does pipeline parallelism shrink the pipeline bubble when we add micro-batches?",
+        "primary_concept_id": "dist.pipeline_context_expert",
+        "probe": "conceptual",
+        "t_lec": 4,
+        "t_q": 4,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: show that warmup/cooldown stay fixed at (p − 1) slots while useful compute grows as m slots, so the bubble fraction (p − 1)/(m + p − 1) falls; inject nothing."
+      },
+      {
+        "segment_id": "L15.S12",
+        "question": "How does multi-head latent attention affect KV size in DeepSeek-V3?",
+        "primary_concept_id": "frontier.mla",
+        "probe": "conceptual",
+        "t_lec": 4,
+        "t_q": 5,
+        "contrast_delta": -1,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: explain in two sentences that MLA projects K and V into a single low-rank latent vector to slash KV cache bytes, add a stretch card pointing to L23, and continue."
+      }
+    ]
+  },
+  "lab": {
+    "title": "labs/lecture_15 (nanolm/dist/plan.py)",
+    "starter_status": "bundled_runnable",
+    "deliverable": "The four core test classes (`PipelineTest`, `RingAttentionTest`, `ExpertParallelTest`, `PlannerTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`RingAttentionStretchTest`, `PlannerStretchTest`) verify after-class functions."
+  }
+}

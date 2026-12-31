@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "lecture_id": "L04",
+  "base_version": "roadmap",
+  "base_sha256": "",
+  "revision": 1,
+  "updated_at": "2027-01-11T18:36:50Z",
+  "time_budget": {
+    "base_min": 120,
+    "added_min": 3,
+    "cap_min": 30,
+    "overflow_op_ids": []
+  },
+  "ops": [
+    {
+      "op_id": "OP-000004",
+      "seq": 4,
+      "created_at": "2027-01-11T18:36:50Z",
+      "origin": {
+        "gap_id": "G-000001",
+        "question_id": "Q-000001",
+        "source_lecture_id": "L01",
+        "concept_id": "math.jacobian",
+        "severity": "moderate"
+      },
+      "type": "add_warmup_review",
+      "anchor": {
+        "segment_id": null,
+        "position": "start"
+      },
+      "status": "active",
+      "est_min": 3,
+      "payload": {
+        "concept_id": "math.jacobian",
+        "title": "Warm-up: Jacobian matrix",
+        "body_md": "You asked about this in L01. Two-minute refresher before it is used here:\n\nFor f: ℝⁿ → ℝᵐ the Jacobian J(x) is the m×n matrix with entries Jᵢⱼ = ∂fᵢ/∂xⱼ: row i is the gradient of output i, column j says how every output responds to input j. It is the best linear approximation of f near x: f(x + δ) ≈ f(x) + J(x)·δ. Example: f(x, y) = [x·y, x + y] has J = [[y, x], [1, 1]]. Deep-learning Jacobians are far too large to store (m·n entries), so autodiff only ever multiplies by them: J·v (a JVP) or uᵀ·J (a VJP).",
+        "quiz_ids": [
+          "math.jacobian.RQ1",
+          "math.jacobian.RQ2"
+        ],
+        "resources": [
+          {
+            "title": "The Jacobian matrix | Multivariable Calculus",
+            "url": "https://www.youtube.com/watch?v=bohL918kXQk",
+            "kind": "video"
+          },
+          {
+            "title": "Local linearity for a multivariable function",
+            "url": "https://www.youtube.com/watch?v=Vnga_psnCAo",
+            "kind": "video"
+          },
+          {
+            "title": "Jacobian prerequisite knowledge | Multivariable Calculus",
+            "url": "https://www.youtube.com/watch?v=VmfTXVG9S0U",
+            "kind": "video"
+          }
+        ]
+      }
+    }
+  ]
+}

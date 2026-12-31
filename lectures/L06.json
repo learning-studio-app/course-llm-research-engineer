@@ -1,0 +1,1422 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L06",
+  "number": 6,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P2",
+  "title": "Optimizers from SGD to AdamW, Shampoo and Muon",
+  "short_title": "Optimizers: SGD, AdamW, Shampoo and Muon",
+  "subtitle": "From diagonal adaptive scaling to Kronecker preconditioning and orthogonalized matrix updates",
+  "expected_tier": 3,
+  "duration_min": 120,
+  "summary": "Implement the optimizer family as pure gradient transformations: momentum, Adam and decoupled weight decay, then Kronecker-factored preconditioning (Shampoo, SOAP) and orthogonalized updates (Muon).",
+  "builds_on": {
+    "lecture_ids": [
+      "L05"
+    ],
+    "math": "Curvature (Hessian, Taylor expansion) and the SVD turn the update-size diagnostics of L05 into update rules.",
+    "mental_model": "An optimizer is a pure function from (gradients, state) to (updates, state): a pytree transformation like any other.",
+    "codebase": "Adds `nanolm/optim.py`; every optimizer plugs into the unchanged `train_step` and is judged with the L05 instruments."
+  },
+  "feeds_into": {
+    "lecture_id": "L07",
+    "math": "Orthogonal matrix updates from Muon (`U·Vᵀ`, preserving norms) connect directly to RoPE's block-diagonal orthogonal rotation matrices in L07.",
+    "mental_model": "Architecture ablations in L07 hold the optimizer and schedule fixed so differences come from the block, not tuning noise.",
+    "codebase": "L07 upgrades `nanolm/model.py` to v2 (RMSNorm, RoPE, SwiGLU, GQA) and trains every ablation using `nanolm/optim.py` (EX1/EX4) and `nanolm/diagnostics.py` (L05).",
+    "handoff_md": "L07 upgrades `nanolm/model.py` behind config flags (RMSNorm, RoPE, SwiGLU, GQA) and runs controlled equal-parameter ablations driven by your `nanolm/optim.py` AdamW/hybrid optimizer and the L05 diagnostics."
+  },
+  "objectives": [
+    {
+      "objective_id": "L06.O1",
+      "bloom": "apply",
+      "text": "Implement SGD with momentum, Adam and AdamW as pure `(init, update)` pairs over pytrees, paired with warmup and decay schedules.",
+      "concept_ids": [
+        "train.adamw",
+        "train.training_loop"
+      ]
+    },
+    {
+      "objective_id": "L06.O2",
+      "bloom": "analyze",
+      "text": "Explain preconditioning from a second-order Taylor model, distinguish coupled L2 from decoupled weight decay, and show why Adam is a diagonal approximation.",
+      "concept_ids": [
+        "train.adamw",
+        "math.taylor_hessian",
+        "math.matrix_norms"
+      ]
+    },
+    {
+      "objective_id": "L06.O3",
+      "bloom": "apply",
+      "text": "Implement a Shampoo-style Kronecker-factored preconditioner and relate SOAP to running Adam in Shampoo's eigenbasis.",
+      "concept_ids": [
+        "train.muon_shampoo",
+        "math.svd_low_rank",
+        "math.taylor_hessian"
+      ]
+    },
+    {
+      "objective_id": "L06.O4",
+      "bloom": "apply",
+      "text": "Implement Muon's Newton–Schulz orthogonalization of momentum for 2D matrix parameters, partition other parameters to AdamW, and compare at equal steps and wall-clock time.",
+      "concept_ids": [
+        "train.muon_shampoo",
+        "math.svd_low_rank",
+        "math.matrix_norms"
+      ]
+    }
+  ],
+  "teaches": [
+    "train.adamw",
+    "train.muon_shampoo"
+  ],
+  "previews": [],
+  "reviews": [
+    "math.taylor_hessian",
+    "math.svd_low_rank"
+  ],
+  "assumes": [
+    "train.init_stability",
+    "train.training_loop",
+    "math.taylor_hessian",
+    "math.svd_low_rank",
+    "math.matrix_norms"
+  ],
+  "lab": {
+    "title": "labs/lecture_06 (nanolm/optim.py)",
+    "deliverable": "The four core test classes (`AdamWTest`, `ShampooSoapTest`, `MuonTest`, `HybridOptimTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`AdamWStretchTest`, `ShampooSoapStretchTest`, `MuonStretchTest`, `HybridOptimStretchTest`) verify after-class functions.",
+    "starter_status": "bundled_runnable"
+  },
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 52,
+    "manim": 2,
+    "paper": 9,
+    "quiz": 9,
+    "reading": 26,
+    "recap": 2,
+    "video": 15
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "segment_id": "L06.S01",
+      "order": 1,
+      "start_min": 0,
+      "duration_min": 2,
+      "kind": "reading",
+      "title": "Orientation: optimizers as pure pytree gradient transformations",
+      "tier": 3,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**One interface, the entire optimizer ladder.** In JAX, an optimizer is never a mutable class holding hidden tensors. It is two pure functions (Optax's `GradientTransformation` protocol):\n\n- `init(params) -> opt_state`\n- `update(grads, opt_state, params=None) -> (updates, new_opt_state)`\n- `params = tree_map(lambda p, u: p + u, params, updates)`\n\n**Four blocks, two hours:**\n1. **A · Curvature, momentum & AdamW** (0:00–0:38) — quadratic Taylor models, preconditioning, bias correction, decoupled weight decay, matching Optax step for step.\n2. **B · Kronecker preconditioning: Shampoo & SOAP** (0:38–0:53) — why full-matrix second order explodes, `L⁻¹/⁴ G R⁻¹/⁴`, and running Adam inside Shampoo's eigenbasis.\n3. **Break** (0:53–0:56).\n4. **C · Building Shampoo/SOAP & Muon** (0:56–1:43) — Newton–Schulz polar orthogonalization `U·Vᵀ`, why Muon skips embeddings and norm gains/biases, and why it halves optimizer memory.\n5. **D · Hybrid partitioning & benchmarking** (1:43–1:58) — `optax.partition`, cosine vs WSD schedules, and comparing steps vs wall-clock time → **Recap** (1:58–2:00)."
+      },
+      "tutor_context": "Learner is reading the L06 orientation and the Optax (init, update) protocol."
+    },
+    {
+      "segment_id": "L06.S02",
+      "order": 2,
+      "start_min": 2,
+      "duration_min": 4,
+      "kind": "video",
+      "title": "Review: gradient descent and navigating curved valleys (3Blue1Brown)",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O2"
+      ],
+      "concept_ids": [
+        "math.taylor_hessian"
+      ],
+      "content": {
+        "media_id": "L06.V1",
+        "start_s": 0,
+        "end_s": 240,
+        "notes_md": "Watch the opening four minutes for geometric intuition of steepest descent on a loss surface. As you watch, ask: what happens when the valley is 1,000× steeper across the canyon than along it?"
+      },
+      "tutor_context": "Quick visual review of gradient descent before introducing the second-order Taylor model and Hessian conditioning."
+    },
+    {
+      "segment_id": "L06.S03",
+      "order": 3,
+      "start_min": 6,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "From Taylor expansion to preconditioning and momentum",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O2",
+        "L06.O1"
+      ],
+      "concept_ids": [
+        "math.taylor_hessian",
+        "math.matrix_norms",
+        "train.adamw"
+      ],
+      "content": {
+        "body_md": "**The quadratic model.** Near current parameters `θ`, expand the scalar loss `L` to second order:\n\n`L(θ + δ) ≈ L(θ) + gᵀ·δ + ½·δᵀ·H·δ`,\n\nwhere `g = ∇L(θ) ∈ ℝⁿ` and `H = ∇²L(θ) ∈ ℝ^(n×n)` is the symmetric **Hessian** of second partial derivatives.\n\n- **Plain SGD** replaces `H` with `(1/η)·I`, minimizing `gᵀ·δ + (1/(2η))·‖δ‖₂²` to give `δ = −η·g`. In the eigenbasis of `H` (eigenvalues `0 < λ_min ≤ … ≤ λ_max`), coordinate `i` multiplies by `(1 − η·λ_i)` each step. Stability requires `|1 − η·λ_max| < 1`, i.e. **`η < 2 / λ_max`**. At that `η`, the flattest direction `λ_min` crawls at rate `1 − 2/κ`, where **`κ = λ_max / λ_min`** is the **condition number**.\n- **Newton's step** uses the exact inverse Hessian `δ = −H⁻¹·g`, making every direction converge in one step on a quadratic — but storing `H` costs `n²` numbers (`10¹⁸` floats for a 1B model).\n- **Preconditioning** picks a cheap positive-definite approximation `P ≈ H` (or `H^(1/2)`) and takes `δ = −η·P⁻¹·g`, shrinking the effective condition number of `P⁻¹·H`.\n  - **SGD:** `P = I` (isotropic).\n  - **Adam:** `P = diag(√v̂ + ε)` (diagonal — captures axis-aligned scale differences, ignores cross-coordinate tilt).\n  - **Shampoo / SOAP:** `P = R^(1/4) ⊗ L^(1/4)` (Kronecker-factored — captures row and column correlations of 2D matrices).\n  - **Muon:** `δ = −η·U·Vᵀ` (polar factor of momentum — exact steepest descent under the spectral norm).\n\n**Momentum (Polyak vs Nesterov).** Keeping an exponential velocity `m_t = β·m_{t-1} + g_t` cancels oscillations across steep directions and accelerates along consistent flat valleys:\n\n```python\nfrom typing import NamedTuple, Callable\nimport jax\nimport jax.numpy as jnp\n\nclass Transform(NamedTuple):\n    init: Callable\n    update: Callable\n\ndef sgd_momentum(lr: float, beta: float = 0.9, nesterov: bool = False) -> Transform:\n    def init(params):\n        return jax.tree_util.tree_map(jnp.zeros_like, params)\n    def update(grads, state, params=None):\n        new_m = jax.tree_util.tree_map(lambda m, g: beta * m + g, state, grads)\n        if nesterov:\n            direction = jax.tree_util.tree_map(lambda g, m: g + beta * m, grads, new_m)\n        else:\n            direction = new_m\n        updates = jax.tree_util.tree_map(lambda d: -lr * d, direction)\n        return updates, new_m\n    return Transform(init, update)\n```",
+        "resource_ids": [
+          "R.web.optax-readthedocs-io",
+          "R.web.deep-learning-alchemy-github-io"
+        ]
+      },
+      "tutor_context": "Reading deriving SGD stability (eta < 2/lambda_max), condition number kappa, preconditioning hierarchy (SGD -> Adam -> Shampoo/SOAP -> Muon), and Polyak/Nesterov momentum in JAX."
+    },
+    {
+      "segment_id": "L06.S04",
+      "order": 4,
+      "start_min": 10,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: Optimizer geometry: AdamW vs. Shampoo vs. Muon",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O2",
+        "L06.O1"
+      ],
+      "concept_ids": [
+        "math.taylor_hessian",
+        "math.matrix_norms",
+        "train.adamw"
+      ],
+      "content": {
+        "media_id": "L06.M2",
+        "notes_md": "Study the diagram end-to-end (Optimizer geometry: AdamW vs. Shampoo vs. Muon), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L06: Optimizer geometry: AdamW vs. Shampoo vs. Muon."
+    },
+    {
+      "segment_id": "L06.S05",
+      "order": 5,
+      "start_min": 12,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Adam, bias correction, and decoupled weight decay (AdamW)",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O1",
+        "L06.O2"
+      ],
+      "concept_ids": [
+        "train.adamw",
+        "math.taylor_hessian"
+      ],
+      "content": {
+        "body_md": "**Adam is diagonal preconditioning with an exponential moving average of gradients and squared gradients.** Starting from `m_0 = 0`, `v_0 = 0`, at step `t = 1, 2, …`:\n\n1. `m_t = β₁ · m_{t-1} + (1 − β₁) · g_t`\n2. `v_t = β₂ · v_{t-1} + (1 − β₂) · g_t²`   (elementwise square)\n3. `m̂_t = m_t / (1 − β₁ᵗ)`,   `v̂_t = v_t / (1 − β₂ᵗ)`   (bias correction)\n4. `u_adam = −η_t · m̂_t / (√v̂_t + ε)`\n\nNotice step 3: without bias correction, `m_1 = (1 − β₁)·g_1` and `v_1 = (1 − β₂)·g_1²` are heavily biased toward zero. With it, at `t = 1`, `m̂_1 = g_1` and `v̂_1 = g_1²`, so `|u_adam| ≈ η_1 · |sign(g_1)|` — Adam behaves like **sign-SGD** with smoothed momentum and RMS normalization. That is why every coordinate moves by roughly `η_t` even when raw gradients differ by 1,000× (and why Lecture 5's `η` controls the update-to-weight ratio directly).\n\n**Coupled L2 vs decoupled weight decay (AdamW; Loshchilov & Hutter, 2019).**\n- **Adam + L2:** adds `λ·θ` to the gradient *before* step 1: `g'_t = g_t + λ·θ`. Then step 4 divides `λ·θ` by `√v̂_t + ε`. Weights with large historical gradients get shrunk *less*; weights with tiny gradients get shrunk *more*, and changing `λ` also changes the optimal `η`.\n- **AdamW (decoupled):** computes `u_adam` from the raw gradient `g_t`, then decays the parameter directly:\n\n`θ_t = θ_{t-1} + u_adam − η_t · λ · θ_{t-1} = (1 − η_t · λ) · θ_{t-1} + u_adam`.\n\n**Two practical LLM details:**\n1. **Decay the projection matrices only, and pick them by key.** Never decay LayerNorm/RMSNorm gains (`γ`) or biases (`b`). The common shortcut `mask = tree_map(lambda p: p.ndim >= 2, params)` is wrong for `nanolm`: L02 stacks every block leaf along a layer axis, so gains and biases are 2D `(L, D)` and would be decayed. Build the boolean mask from parameter keys (`decay_mask` below) and pass it to `optax.adamw(..., mask=...)`. Embeddings are left undecayed too, so one key set serves both this mask and the Muon partition later today.\n2. **Standard LLM defaults:** `β₁ = 0.9`, **`β₂ = 0.95`** (not `0.999` — faster adaptation to sudden batch/regime shifts, fewer loss spikes; see L05), `ε = 1e-8`, `λ = 0.1`.\n\n```python\nMATRIX_KEYS = frozenset({\"wq\", \"wk\", \"wv\", \"wo\", \"w_up\", \"w_down\", \"w_gate\"})\n\ndef decay_mask(params):\n    # True only for projection matrices. Every nanolm leaf lives in a dict,\n    # so the last path entry is a DictKey with a string `.key`.\n    return jax.tree_util.tree_map_with_path(\n        lambda path, leaf: path[-1].key in MATRIX_KEYS, params)\n\ndef adamw_step(g, m, v, p, t, lr, decay_on, b1=0.9, b2=0.95, eps=1e-8, wd=0.1):\n    # decay_on: this leaf's Python bool from decay_mask(params).\n    g32, p32 = g.astype(jnp.float32), p.astype(jnp.float32)\n    m_new = b1 * m + (1.0 - b1) * g32\n    v_new = b2 * v + (1.0 - b2) * (g32 * g32)\n    m_hat = m_new / (1.0 - b1 ** t)\n    v_hat = v_new / (1.0 - b2 ** t)\n    decay = wd if decay_on else 0.0\n    upd = -lr * (m_hat / (jnp.sqrt(v_hat) + eps) + decay * p32)\n    return upd.astype(p.dtype), m_new, v_new\n```\n\n`w_gate` does not exist yet: L07's SwiGLU block adds it, and listing it now keeps the mask correct after that upgrade.",
+        "resource_ids": [
+          "R.web.optax-readthedocs-io",
+          "R.web.docs-jax-dev-en-latest-101-pytrees-html",
+          "R.arxiv.1711.05101"
+        ]
+      },
+      "tutor_context": "Reading covering Adam equations, bias correction, why coupled L2 fails in Adam vs decoupled weight decay in AdamW, the key-based decay_mask (MATRIX_KEYS; a rank test fails because nanolm stacks gains and biases to (L, D)), and standard LLM defaults (b1=0.9, b2=0.95, eps=1e-8, wd=0.1).",
+      "prediction": {
+        "prompt_md": "Before reading: in classic Adam with L2 regularization (adding (λ/2)·‖w‖² to the loss), two weights have equal value w = 1.0, but weight A has a 100× larger historical gradient RMS √v_t than weight B. Which weight shrinks faster under L2 vs decoupled AdamW?",
+        "hint_md": "In Adam + L2, the penalty gradient λ·w gets divided by √v_t together with the data gradient.",
+        "expected_key_idea_md": "Under Adam + L2 (assuming data gradients dominate v_t and √v_t ≫ ε), weight A shrinks ~100× LESS than weight B because λ·w is divided by √v_t—so L2 interacts unpredictably with gradient scale. Under AdamW, weight decay is decoupled (w ← (1 − η·λ)·w), shrinking both A and B by the exact same fraction η·λ."
+      },
+      "proposition_ids": [
+        "P-train-adamw-decay"
+      ]
+    },
+    {
+      "segment_id": "L06.S06",
+      "order": 6,
+      "start_min": 18,
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: Transformer Adam hyperparameters and β₂ = 0.98 (Vaswani et al.)",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O1",
+        "L06.O2"
+      ],
+      "concept_ids": [
+        "train.adamw"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§5.3):** the original Transformer departed from the textbook vision defaults (`β₂ = 0.999, ε = 10⁻⁸`) and trained with Adam using `β₁ = 0.9`, `β₂ = 0.98`, and `ε = 10⁻⁹`. Lowering `β₂` shortens the second-moment memory window from `1 / (1 − 0.999) = 1,000` steps to `50` steps, allowing the preconditioner to track rapidly changing token/attention gradients.\n\n**Modern continuation:** GPT-3, LLaMA and modern frontier runs tighten `β₂` further to `0.95` (20-step window) and switch from Adam to AdamW (`wd = 0.1`), because shorter `v_t` memory catches rare gradient spikes immediately without freezing the preconditioner for 1,000 steps.",
+        "attribution": "Vaswani et al., Attention Is All You Need, arXiv:1706.03762, §5.3. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.1706.03762",
+        "section": "§5.3 Optimizer"
+      },
+      "tutor_context": "Paraphrased excerpt of Vaswani et al. §5.3 on lowering beta2 from 0.999 to 0.98, and the modern move to beta2=0.95."
+    },
+    {
+      "segment_id": "L06.S07",
+      "order": 7,
+      "start_min": 21,
+      "duration_min": 14,
+      "kind": "exercise",
+      "title": "Exercise 1: SGD-momentum and AdamW matching Optax",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O1",
+        "L06.O2"
+      ],
+      "concept_ids": [
+        "train.adamw",
+        "train.training_loop"
+      ],
+      "content": {
+        "exercise_id": "L06.EX1"
+      },
+      "tutor_context": "Implementing sgd_momentum, adamw, chain_transforms and apply_updates as pure (init, update) pairs with float32 moments, bias correction and key-masked decoupled weight decay, checked step for step against Optax under the same explicit mask and hyperparameters (stretch: compare_l2_vs_decoupled_decay)."
+    },
+    {
+      "segment_id": "L06.S08",
+      "order": 8,
+      "start_min": 35,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: curvature, Adam and decoupled weight decay",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O1",
+        "L06.O2"
+      ],
+      "concept_ids": [
+        "math.taylor_hessian",
+        "train.adamw"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L06.Q01",
+          "L06.Q02",
+          "L06.Q03",
+          "L06.Q04"
+        ]
+      },
+      "tutor_context": "Quiz on quadratic stability bound, Hessian size (remedial), coupled L2 vs decoupled AdamW, and step-1 bias correction."
+    },
+    {
+      "segment_id": "L06.S09",
+      "order": 9,
+      "start_min": 38,
+      "duration_min": 6,
+      "kind": "video",
+      "title": "Review: eigenvectors and eigenvalues — rotating to the natural axes (3Blue1Brown)",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O3"
+      ],
+      "concept_ids": [
+        "math.svd_low_rank"
+      ],
+      "content": {
+        "media_id": "L06.V2",
+        "start_s": 0,
+        "end_s": 360,
+        "notes_md": "Watch the first six minutes for the geometric picture of eigenvectors (directions a matrix only stretches, never rotates). For symmetric matrices like `G·Gᵀ` and the Hessian, eigenvectors are orthogonal — making `L = Q·Λ·Qᵀ` and `L^(−1/4) = Q·Λ^(−1/4)·Qᵀ` immediate."
+      },
+      "tutor_context": "Visual review of eigenvectors and eigenvalues (3Blue1Brown) immediately before Shampoo and SOAP."
+    },
+    {
+      "segment_id": "L06.S10",
+      "order": 10,
+      "start_min": 44,
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: Why full-matrix preconditioning cannot fit, and the structure-aware fix (Shampoo)",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O2",
+        "L06.O3"
+      ],
+      "concept_ids": [
+        "train.adamw",
+        "train.muon_shampoo"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (abstract):** preconditioning is one of the strongest general tools in optimization, but a preconditioner for a large model is a matrix far too big to store or apply. Shampoo is a structure-aware alternative for tensor-shaped parameters: it keeps one preconditioning matrix per tensor dimension (two for a weight matrix), each built by contracting over the remaining dimensions. The update rule is more involved than Adam's, yet the authors report a per-step runtime comparable to SGD, AdaGrad and Adam, and faster convergence on the deep models they tested.\n\n**Why it matters here:** the next reading quantifies the exact memory gap between full-matrix preconditioning, Shampoo’s two Kronecker factors, and diagonal AdamW, then derives the Shampoo and SOAP updates.",
+        "attribution": "Gupta, Koren & Singer, Shampoo: Preconditioned Stochastic Tensor Optimization, arXiv:1802.09568, abstract. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.1802.09568",
+        "section": "Abstract & §1.1 Shampoo for matrices"
+      },
+      "tutor_context": "Paraphrased abstract of the Shampoo paper (a full preconditioner is too large to store; keep one preconditioner per tensor dimension), followed by the course's own byte arithmetic for a 4096 x 16384 matrix: 18 PB full-matrix vs about 1.1 GB for the two Kronecker factors."
+    },
+    {
+      "segment_id": "L06.S11",
+      "order": 11,
+      "start_min": 47,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Kronecker-factored preconditioning: Shampoo and SOAP",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O3"
+      ],
+      "concept_ids": [
+        "train.muon_shampoo",
+        "math.svd_low_rank",
+        "math.taylor_hessian"
+      ],
+      "content": {
+        "body_md": "**Why diagonal Adam misses tilted valleys.** Every Transformer weight is a 2D matrix `W ∈ ℝ^(m×n)` whose gradient `G_t = ∂L/∂W` correlates strongly across rows (output neurons) and columns (input features). Full-matrix AdaGrad preconditions `vec(G_t)` by `H_full^(−1/2)` where `H_full = Σ vec(G_τ)·vec(G_τ)ᵀ`.\n\n**Shampoo (Gupta, Koren & Singer, 2018; arXiv:1802.09568)** replaces `H_full` with two compact symmetric positive-definite (SPD) factor matrices:\n\n- Left factor: `L_t = β₂ · L_{t-1} + (1 − β₂) · G_t · G_tᵀ`   (shape `m × m`)\n- Right factor: `R_t = β₂ · R_{t-1} + (1 − β₂) · G_tᵀ · G_t`   (shape `n × n`)\n- Preconditioned update: **`U_t = −η_t · (L_t + ε·I)^(−1/4) · M_t · (R_t + ε·I)^(−1/4)`**\n\nWhy the **`−1/4`** exponent instead of `−1/2`? Because both `L_t` and `R_t` scale as `G²`, so `L_t^(−1/4) · G · R_t^(−1/4)` has net exponent `−1/2 − 1/2 = −1` in `G` — matching Adam's `G / √(G²)` scale invariance. By the Kronecker identity `vec(A·M·Bᵀ) = (B ⊗ A)·vec(M)`, this is equivalent to an `(m·n) × (m·n)` preconditioner `R_t^(−1/4) ⊗ L_t^(−1/4)` without ever forming it.\n\nBecause `L_t + ε·I` is symmetric positive-definite, its inverse fourth root comes directly from `jnp.linalg.eigh`:\n\n```python\ndef inv_fourth_root(mat: jax.Array, eps: float = 1e-6) -> jax.Array:\n    # mat is symmetric PSD (m, m) in float32\n    eigvals, eigvecs = jnp.linalg.eigh(mat + eps * jnp.eye(mat.shape[0]))\n    inv_4 = jnp.power(jnp.maximum(eigvals, eps), -0.25)\n    return (eigvecs * inv_4) @ eigvecs.T\n```\n\n**Amortizing the `O(m³ + n³)` eigendecomposition.** Running `eigh` every step would be slow, so distributed Shampoo recomputes `L^(−1/4)` and `R^(−1/4)` every `T_freq` steps (e.g. 50–100) and splits huge layers into `b × b` blocks.\n\n**SOAP (Vyas et al., 2024; arXiv:2409.11321): Shampoo's eigenbasis + Adam.** A surprising connection: applying `(Q_L Λ_L^(−1/4) Q_Lᵀ) G (Q_R Λ_R^(−1/4) Q_Rᵀ)` is simply rotating `G` into the eigenbasis `G' = Q_Lᵀ G Q_R`, rescaling by a *rank-1* outer product of eigenvalues, and rotating back. SOAP upgrades that rank-1 diagonal to **full per-entry Adam** inside the eigenbasis:\n\n1. Periodically refresh orthonormal bases `Q_L, Q_R` via `eigh(L_t)` and `eigh(R_t)`.\n2. Every step: project gradient `G' = Q_Lᵀ · G_t · Q_R` and run Adam's `m, v` updates elementwise on `G'` (yielding `U'`).\n3. Project back: `U_t = Q_L · U' · Q_Rᵀ`.\n\nIntuition: Shampoo picks a better coordinate system for each matrix; SOAP runs Adam where Adam is actually accurate (in that un-tilted basis) and automatically recovers exact Adam when `Q_L = I, Q_R = I`.",
+        "resource_ids": [
+          "R.arxiv.1802.09568",
+          "R.arxiv.2409.11321",
+          "R.web.deep-learning-alchemy-github-io",
+          "R.web.optax-readthedocs-io"
+        ]
+      },
+      "tutor_context": "Reading deriving Shampoo's L and R Kronecker factors, the -1/4 exponent, eigh inverse fourth root, periodic amortization, and SOAP (Adam in Shampoo's eigenbasis).",
+      "prediction": {
+        "prompt_md": "Before reading: for a single 4096×4096 weight matrix W (16.7M params), compare the number of entries in (a) a full-matrix preconditioner, (b) Shampoo's two Kronecker factors L and R, and (c) AdamW's diagonal second moment v.",
+        "hint_md": "Full preconditioner is (mn)×(mn); Shampoo stores m×m plus n×n; AdamW stores m×n.",
+        "expected_key_idea_md": "Full preconditioner: (16.7M)² ≈ 2.8×10¹⁴ entries (~1 PB, impossible). Shampoo's L and R: 2 × 4096² = 33.5M entries (just 2× the weight matrix!). AdamW's v: 16.7M entries (1×). Kronecker factoring captures cross-row/cross-column curvature at Adam-scale memory."
+      },
+      "proposition_ids": [
+        "P-train-shampoo-soap"
+      ]
+    },
+    {
+      "segment_id": "L06.S12",
+      "order": 12,
+      "start_min": 53,
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: stand up, then check one matrix identity",
+      "tier": 3,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. Before diving into code, sanity-check the scaling of Shampoo's update: if you multiply `G` by `10`, how does `L^(−1/4) · G · R^(−1/4)` change?"
+      },
+      "tutor_context": "Mid-lecture break. Scaling puzzle: L scales as 10^2, so L^(-1/4) scales as 10^(-1/2); times 10 times 10^(-1/2) = 1 (scale-invariant)."
+    },
+    {
+      "segment_id": "L06.S13",
+      "order": 13,
+      "start_min": 56,
+      "duration_min": 15,
+      "kind": "exercise",
+      "title": "Exercise 2: Shampoo-lite and SOAP eigenbasis rotation",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O3"
+      ],
+      "concept_ids": [
+        "train.muon_shampoo",
+        "math.svd_low_rank"
+      ],
+      "content": {
+        "exercise_id": "L06.EX2"
+      },
+      "tutor_context": "Implementing matrix_inv_fourth_root, shampoo_2d (factors updated first, cached roots refreshed periodically) and soap_2d (Adam in the rotated eigenbasis); stretch: shampoo_state_bytes."
+    },
+    {
+      "segment_id": "L06.S14",
+      "order": 14,
+      "start_min": 71,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: eigenvalues, Kronecker factors and SOAP",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O3"
+      ],
+      "concept_ids": [
+        "train.muon_shampoo",
+        "math.svd_low_rank"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L06.Q05",
+          "L06.Q06",
+          "L06.Q07"
+        ]
+      },
+      "tutor_context": "Quiz on Shampoo factor entry count vs full preconditioner, eigh inverse fourth root (remedial), and SOAP vs Shampoo (stretch)."
+    },
+    {
+      "segment_id": "L06.S15",
+      "order": 15,
+      "start_min": 74,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "Muon: orthogonalizing momentum with Newton–Schulz",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O4"
+      ],
+      "concept_ids": [
+        "train.muon_shampoo",
+        "math.svd_low_rank",
+        "math.matrix_norms"
+      ],
+      "content": {
+        "body_md": "**What happens if you take Shampoo with `β₂ = 0` (instantaneous `L = B·Bᵀ`, `R = Bᵀ·B`) and no `ε`?** Write the SVD of the momentum matrix `B = U · Σ · Vᵀ`. Then `L = U · Σ² · Uᵀ` and `R = V · Σ² · Vᵀ`, so:\n\n`L^(−1/4) · B · R^(−1/4) = U · (Σ^(−1/2) · Σ · Σ^(−1/2)) · Vᵀ = U · I · Vᵀ = U · Vᵀ`.\n\nThat matrix **`O = U · Vᵀ`** is the **polar factor** of `B`: it keeps `B`'s singular directions and snaps *every* nonzero singular value to `1`. Geometrically, `−η · U · Vᵀ` is the exact solution to steepest descent under the **spectral-norm** trust region `argmin_{‖Δ‖₂ ≤ η} ⟨B, Δ⟩` — preventing a few dominant singular directions of `B` from hogging the entire update while lifting weak, informative directions.\n\n**Muon (MomentUm Orthogonalized by Newton–Schulz; Jordan et al., 2024 blog post)** computes `U · Vᵀ` **without ever calling `svd` or `eigh`**, using 5 Newton–Schulz iterations (15 fast tensor-core/MXU matmuls — 3 per step: `X·Xᵀ`, `A·A`, and `B·X`).\n\n1. Accumulate Nesterov momentum `M_t = β · M_{t-1} + G_t`, `B_t = G_t + β · M_t` (only **one** buffer — `4·N` bytes in `fp32`, half of AdamW's `8·N`).\n2. Normalize so all singular values lie in `[0, 1]`: `X_0 = B_t / (‖B_t‖_F + ε)` (since `σ_max ≤ ‖B_t‖_F`). If `m > n`, transpose `X_0` so the Gram matrix `A = X_k · X_kᵀ` is the smaller square `min(m, n) × min(m, n)`.\n3. Iterate an odd polynomial `p(X) = a·X + b·(X·Xᵀ)·X + c·(X·Xᵀ)²·X` for 5 steps (works cleanly in `bfloat16`):\n   - Classical cubic Newton–Schulz (`a = 1.5, b = −0.5, c = 0`) converges every `σ ∈ (0, √3)` to `1.0`, but slowly for tiny `σ`.\n   - Jordan et al.'s tuned quintic coefficients **`(a, b, c) = (3.4445, −4.7750, 2.0315)`** lift small singular values into roughly `[0.68, 1.13]` in just **5 steps** (for normalized singular values above about `0.01`) — trading exact `1.0` convergence for steep slope at `0` (empirically matching or beating exact SVD in LLM training).\n4. Transpose back if you transposed, then apply the aspect-ratio factor `√(max(1, d_out / d_in))` so rectangular layers keep a consistent RMS-to-RMS update size (derived in the Tensor Programs note below). `nanolm` stores weights as `(d_in, d_out)` and applies `x @ W`, so in code the factor is `sqrt(max(1.0, n_cols / m_rows))`: `w_up` `(D, 4·D)` gets `×2` and `w_down` `(4·D, D)` gets `×1`. PyTorch stores `nn.Linear` weights as `(fan_out, fan_in)`, so the same factor is written `max(1, rows / cols) ** 0.5` there; copied unchanged into `nanolm`, that line would be inverted.\n\n```python\ndef newton_schulz_5(g: jax.Array, steps: int = 5, eps: float = 1e-7) -> jax.Array:\n    a, b, c = 3.4445, -4.7750, 2.0315\n    x = g.astype(jnp.bfloat16)\n    transposed = x.shape[0] > x.shape[1]\n    if transposed:\n        x = x.T\n    x = x / (jnp.linalg.norm(x.astype(jnp.float32)).astype(x.dtype) + eps)\n    for _ in range(steps):\n        a_mat = x @ x.T\n        b_mat = b * a_mat + c * (a_mat @ a_mat)\n        x = a * x + b_mat @ x\n    return x.T if transposed else x\n```\n\n**Stacked leaves.** `nanolm` keeps each block weight as one leaf of shape `(L, d_in, d_out)` (L02 builds them with `vmap`). Orthogonalize every layer separately with `jax.vmap(newton_schulz_5)(b)` over axis 0; never reshape the stack into one big matrix.\n\n**Where Muon should NOT be used:** embeddings (`wte`, `wpe`: sparse row lookups, not dense linear maps), `lm_head` (output logit readout with vastly imbalanced token frequencies), and normalization gains/biases (per-feature vectors, even when stacked to `(L, D)`). Always route those to AdamW.",
+        "resource_ids": [
+          "R.web.kellerjordan-github-io-posts-muon",
+          "R.web.deep-learning-alchemy-github-io",
+          "R.web.optax-readthedocs-io"
+        ]
+      },
+      "tutor_context": "Reading deriving Muon as instantaneous Shampoo (U*V^T polar factor / spectral-norm steepest descent), quintic Newton-Schulz coefficients (3.4445, -4.7750, 2.0315), Frobenius normalization, transpose optimization, aspect factor sqrt(max(1, d_out/d_in)) for nanolm's (d_in, d_out) layout, per-layer vmap over stacked (L, d_in, d_out) leaves, 4 bytes/param state, and exclusions (embeddings, lm_head, norm gains/biases).",
+      "prediction": {
+        "prompt_md": "Before reading Muon: if a 2D momentum matrix M has singular values [100, 1, 0.01, 0.01], what are its singular values after exact polar orthogonalization U·Vᵀ (which Muon approximates with Newton–Schulz iterations)—and why does that help optimization?",
+        "hint_md": "In SVD, M = U·Σ·Vᵀ, and replacing Σ by the identity matrix I yields U·Vᵀ.",
+        "expected_key_idea_md": "Under exact polar orthogonalization U·Vᵀ, every nonzero singular value becomes 1: [1, 1, 1, 1]. Instead of stepping almost solely along the dominant direction (100) and starving weaker directions (0.01), the update spreads speed across active directions. Caveat: Muon’s ~5 bf16 Newton–Schulz iterations are an approximation—tiny singular values at 10⁻⁴ of the largest (0.01 vs 100) rise only to ~0.05 rather than 1."
+      }
+    },
+    {
+      "segment_id": "L06.S16",
+      "order": 16,
+      "start_min": 78,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: Muon and Newton-Schulz orthogonalization",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O4"
+      ],
+      "concept_ids": [
+        "train.muon_shampoo",
+        "math.svd_low_rank",
+        "math.matrix_norms"
+      ],
+      "content": {
+        "media_id": "L06.M1",
+        "notes_md": "Watch this narrated animation (43s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L06: Muon and Newton-Schulz orthogonalization.",
+      "proposition_ids": [
+        "P-train-muon-ortho"
+      ]
+    },
+    {
+      "segment_id": "L06.S17",
+      "order": 17,
+      "start_min": 80,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "AdamW parameter groups and schedules in a real GPT-2 run (Karpathy)",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O1",
+        "L06.O4"
+      ],
+      "concept_ids": [
+        "train.adamw",
+        "train.muon_shampoo"
+      ],
+      "content": {
+        "media_id": "L06.V3",
+        "start_s": 9249,
+        "end_s": 9549,
+        "notes_md": "Watch 2:34:09–2:39:09 ('Batch size schedule, weight decay, FusedAdamW'; AdamW/clipping starts at 2:21:06 and warmup+cosine at 2:26:21). Compare how Karpathy decides which tensors get weight decay with the key-based `decay_mask` you used today, and ask why a rank test is safe for unstacked per-layer modules but not for `nanolm`'s stacked leaves."
+      },
+      "tutor_context": "Karpathy's 'Let's reproduce GPT-2 (124M)', used for its optimizer set-up (AdamW parameter groups, weight decay, learning-rate schedule). The learner finds that part through the video's chapter list on YouTube; contrast its rank-based weight-decay grouping with nanolm's key-based mask."
+    },
+    {
+      "segment_id": "L06.S18",
+      "order": 18,
+      "start_min": 85,
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: Why the update's matrix norm governs scaling across width (Yang et al.)",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O2",
+        "L06.O4"
+      ],
+      "concept_ids": [
+        "train.adamw",
+        "train.muon_shampoo"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (Table 3 & §4):** different optimizers demand different width-scaling rules precisely because their updates carry different entry magnitudes. For an `n × n` hidden matrix, Adam produces updates whose entries are `Θ(η)` — so it needs `η ∝ 1/n` to keep `‖ΔW·x‖_RMS = Θ(1)`. By contrast, SGD's gradient entries are already `Θ(1/n)`, so SGD keeps `η = Θ(1)`.\n\n**Connection to Muon:** an orthogonalized update `U·Vᵀ` has spectral norm `1` and maps a vector of RMS `1` (Euclidean norm `√d_in`) to Euclidean norm `√d_in`, i.e. RMS `√(d_in / d_out)`. Multiplying by `√(d_out / d_in)` (or `√(max(1, d_out/d_in))`) automatically keeps `‖ΔW·x‖_RMS = Θ(η)` — a built-in step toward width-transferable μP (Lecture 8).",
+        "attribution": "Yang et al., Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer, arXiv:2203.03466, §4 & Table 3. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2203.03466",
+        "section": "§4 Unlocking Zero-Shot Hyperparameter Transfer with μP (Table 3)"
+      },
+      "tutor_context": "Paraphrased excerpt of Yang et al. (2022) §3 comparing Adam vs SGD scaling and connecting RMS-to-RMS operator norm to Muon's aspect-ratio factor."
+    },
+    {
+      "segment_id": "L06.S19",
+      "order": 19,
+      "start_min": 88,
+      "duration_min": 15,
+      "kind": "exercise",
+      "title": "Exercise 3: Newton–Schulz orthogonalization and Muon",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O4"
+      ],
+      "concept_ids": [
+        "train.muon_shampoo",
+        "math.svd_low_rank",
+        "math.matrix_norms"
+      ],
+      "content": {
+        "exercise_id": "L06.EX3"
+      },
+      "tutor_context": "Implementing exact_polar_factor (SVD reference), newton_schulz_5 (transpose trick, quintic coefficients) and muon_2d (Nesterov momentum, per-layer orthogonalization of stacked leaves, aspect factor for nanolm's input-by-output weight layout, decoupled weight decay); stretch: cubic_vs_quintic_spectrum."
+    },
+    {
+      "segment_id": "L06.S20",
+      "order": 20,
+      "start_min": 103,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "Hybrid `optax.partition`, schedules, and fair benchmarking",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O4",
+        "L06.O1"
+      ],
+      "concept_ids": [
+        "train.adamw",
+        "train.muon_shampoo"
+      ],
+      "content": {
+        "body_md": "**Partitioning parameters in Optax.** Route the hidden projection matrices to Muon and everything else (embeddings, `lm_head`, norm gains/biases) to AdamW with a label pytree. **Label by key, not by rank.** In `nanolm` every block leaf is stacked along a leading layer axis, so the hidden matrices `wq … w_down` are 3D `(L, d_in, d_out)`, the norm gains and biases `ln1_g … ln2_b` are 2D `(L, D)`, and `wte`/`wpe` are 2D tables. A rule such as `leaf.ndim == 2` would send embeddings and norm gains to Muon and every real matrix to AdamW: the reverse of the experiment. Reuse `MATRIX_KEYS` from the AdamW reading:\n\n```python\ndef partition_param_labels(params):\n    # Same key set as decay_mask: MATRIX_KEYS = {wq, wk, wv, wo, w_up, w_down, w_gate}.\n    return jax.tree_util.tree_map_with_path(\n        lambda path, leaf: \"muon\" if path[-1].key in MATRIX_KEYS else \"adamw\",\n        params)\n\n# optax.partition is the canonical name (aliased as optax.multi_transform for backwards compatibility).\nhybrid = optax.partition(\n    {\"muon\": muon_tx, \"adamw\": adamw_tx}, partition_param_labels)\n```\n\nOn the L02 tree this gives `blocks/{wq, wk, wv, wo, w_up, w_down}` → `muon`, and `wte`, `wpe`, `blocks/{ln1_g, ln1_b, ln2_g, ln2_b}`, `ln_f_g`, `ln_f_b` and `lm_head` (when untied) → `adamw`. Inside `muon_tx`, Newton–Schulz runs per layer with `jax.vmap` over axis 0 of each `(L, d_in, d_out)` leaf. In the hybrid, the AdamW group holds no matrix keys and so gets no weight decay; the Muon group decays through `muon_2d(weight_decay=...)`. For a pure-AdamW baseline, pass `mask=decay_mask`.\n\n**Schedules: cosine decay vs WSD (Warmup–Stable–Decay).** Cosine decay forces you to declare `total_steps` upfront (if you stop early, you never annealed; if you continue training, you must restart the LR). **WSD** ramps linearly, holds a flat `peak_lr` indefinitely (so you can checkpoint and branch experiments), and runs a short cooldown (linear or `1 − √t`, ~10–20% of tokens) whenever you want a final model.\n\n**The optimizer comparison table (per `m × n` hidden layer, `N = m·n`):**\n\n| Optimizer | State bytes (`fp32`) | Extra compute vs forward/back | Typical advantage |\n| :--- | :--- | :--- | :--- |\n| SGD + mom | `4·N` | Negligible | Strong on vision; lags AdamW badly on Transformers |\n| AdamW | `8·N` | Elementwise (memory-bound) | Rock-solid baseline; handles sparse embeddings & norm gains/biases |\n| Shampoo / SOAP | `4·(m² + n²)` (+ `4–8·N`) | Periodic `O(m³ + n³)` `eigh` | Fewer steps to target loss; higher engineering/sharding cost |\n| Muon (2D) + AdamW | `4·N` (hidden) | 5 NS iterations = 15 matmuls (`~1–2%` at large batch) | Fewer steps *and* low memory; needs tuned LR (often `~0.02` vs `3e-4`) |\n\n**Benchmarking discipline:** always report **both** loss-vs-step and loss-vs-wall-clock time, with each optimizer's *own* tuned learning rate (never judge Muon at AdamW's `3e-4`), and log `nanolm/diagnostics.py` update-to-weight ratios to verify parity.",
+        "resource_ids": [
+          "R.web.optax-readthedocs-io",
+          "R.web.oreilly-com-library-view-deep-learning-with-9781633438880"
+        ]
+      },
+      "tutor_context": "Reading covering optax.partition routing by parameter key (partition_param_labels with MATRIX_KEYS via tree_map_with_path; a rank test reverses the split on nanolm's stacked leaves), cosine vs WSD schedules, comparison table of SGD/AdamW/Shampoo-SOAP/Muon, and fair step-vs-wall-clock benchmarking rules."
+    },
+    {
+      "segment_id": "L06.S21",
+      "order": 21,
+      "start_min": 107,
+      "duration_min": 8,
+      "kind": "exercise",
+      "title": "Exercise 4: hybrid optimizer partitioning and fair benchmark",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O4",
+        "L06.O1"
+      ],
+      "concept_ids": [
+        "train.muon_shampoo",
+        "train.adamw"
+      ],
+      "content": {
+        "exercise_id": "L06.EX4"
+      },
+      "tutor_context": "Writing partition_param_labels (by parameter key, not rank), wsd_schedule and make_hybrid_muon_adamw; stretch: benchmark_optimizers comparing loss per step, loss per second and optimizer-state bytes."
+    },
+    {
+      "segment_id": "L06.S22",
+      "order": 22,
+      "start_min": 115,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Exit check: Muon, partitioning and optimizer memory",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O4",
+        "L06.O1"
+      ],
+      "concept_ids": [
+        "train.muon_shampoo",
+        "train.adamw",
+        "math.svd_low_rank"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L06.Q08",
+          "L06.Q09",
+          "L06.Q10"
+        ]
+      },
+      "tutor_context": "Exit quiz on polar factor singular values, which params stay on AdamW, and Muon vs AdamW optimizer-state bytes (stretch)."
+    },
+    {
+      "segment_id": "L06.S23",
+      "order": 23,
+      "start_min": 118,
+      "duration_min": 2,
+      "kind": "recap",
+      "title": "Recap and the bridge to Lecture 7",
+      "tier": 3,
+      "objective_ids": [
+        "L06.O1",
+        "L06.O2",
+        "L06.O3",
+        "L06.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**What you can now do.**\n\n- Implement SGD with momentum (Polyak & Nesterov) and AdamW as pure `(init, update)` pytree transforms, matching Optax step for step.\n- Derive preconditioning from the second-order Taylor model (`η < 2/λ_max`, `κ = λ_max/λ_min`) and explain why decoupled weight decay beats L2 in Adam.\n- Build Shampoo's Kronecker factors (`L⁻¹/⁴ G R⁻¹/⁴`) and SOAP (Adam inside Shampoo's rotated eigenbasis).\n- Build Muon via 5-step quintic Newton–Schulz orthogonalization (`≈ U·Vᵀ`), partition embeddings, `lm_head` and norm gains/biases to AdamW by key, and compare optimizers fairly on steps, wall-clock time, and memory.\n\n**Before Lecture 7.** Run the after-class wall-clock comparison on a tiny `nanolm` model and record optimizer-state bytes from your L01 `tree_bytes` helper.\n\n**Next: Lecture 7** upgrades the `nanolm/model.py` block from L02's vanilla GPT to the modern frontier block — **RMSNorm, RoPE, SwiGLU and grouped-query attention** — and ablates each change at equal parameter count using today's optimizer and L05's diagnostics."
+      },
+      "tutor_context": "Recap of L06 and handoff to L07 (modern Transformer block)."
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L06.M1",
+      "kind": "manim",
+      "title": "Muon and Newton-Schulz orthogonalization",
+      "file": "lecture_06/l06_muon_newton_schulz.mp4",
+      "duration_s": 43,
+      "alt": "Narrated Manim animation: Muon and Newton-Schulz orthogonalization.",
+      "bytes": 1024101,
+      "transcript_md": "In Act 1, we inspect the singular values of normalized momentum M / ||M||_F = U Sigma V^T: one dominant singular value hogs the step while tail directions barely move, and AdamW’s diagonal 1/sqrt(v) misses coupled matrix axes. In Act 2, five quintic Newton-Schulz iterations X_{k+1} = a X_k + (b A_k + c A_k^2) X_k with A_k = X_k X_k^T and (a, b, c) = (3.4445, -4.7750, 2.0315) push active singular values into the [0.68, 1.13] band, approximating the polar factor U V^T in 15 bf16 matmuls. In Act 3, optax.multi_transform routes 2D hidden matrices (W_Q, W_K, W_V, W_O, W_up, W_gate, W_down) to Muon (1x momentum state, scaled by sqrt(max(1, n_cols/m_rows))) while keeping embeddings, lm_head, norms, and biases on AdamW."
+    },
+    {
+      "media_id": "L06.M2",
+      "kind": "diagram",
+      "title": "Optimizer geometry: AdamW vs. Shampoo vs. Muon",
+      "file": "lecture_06/l06_adamw_vs_muon_landscape.png",
+      "alt": "Technical architecture diagram: Optimizer geometry: AdamW vs. Shampoo vs. Muon.",
+      "bytes": 1092136
+    },
+    {
+      "media_id": "L06.V1",
+      "kind": "youtube",
+      "title": "Gradient descent, how neural networks learn | Deep Learning Chapter 2",
+      "youtube_id": "IHZwWFHWa-w",
+      "url": "https://www.youtube.com/watch?v=IHZwWFHWa-w",
+      "resource_id": "R.yt.IHZwWFHWa-w",
+      "start_s": 0,
+      "end_s": 240,
+      "duration_s": 1260,
+      "speaker": "Grant Sanderson (3Blue1Brown)",
+      "window_verified": false,
+      "chapters": [],
+      "alt": "3Blue1Brown: visual introduction to gradient descent and navigating curved cost landscapes.",
+      "channel": "3Blue1Brown"
+    },
+    {
+      "media_id": "L06.V2",
+      "kind": "youtube",
+      "title": "Eigenvectors and eigenvalues | Chapter 14, Essence of linear algebra",
+      "youtube_id": "PFDu9oVAE-g",
+      "url": "https://www.youtube.com/watch?v=PFDu9oVAE-g",
+      "resource_id": "R.yt.PFDu9oVAE-g",
+      "start_s": 0,
+      "end_s": 360,
+      "duration_s": 1020,
+      "speaker": "Grant Sanderson",
+      "window_verified": false,
+      "chapters": [],
+      "alt": "3Blue1Brown: geometric meaning of eigenvectors and eigenvalues, underlying Hessian conditioning, Shampoo and SOAP.",
+      "channel": "3Blue1Brown"
+    },
+    {
+      "media_id": "L06.V3",
+      "kind": "youtube",
+      "title": "Let's reproduce GPT-2 (124M)",
+      "youtube_id": "l8pRSuU81PU",
+      "url": "https://www.youtube.com/watch?v=l8pRSuU81PU",
+      "resource_id": "R.yt.l8pRSuU81PU",
+      "start_s": 9249,
+      "end_s": 9549,
+      "duration_s": 14400,
+      "speaker": "Andrej Karpathy",
+      "window_verified": true,
+      "chapters": [
+        {
+          "t_s": 8466,
+          "title": "SECTION 3: Hyperparameters, AdamW, gradient clipping"
+        },
+        {
+          "t_s": 8781,
+          "title": "Learning rate scheduler (warmup + cosine decay)"
+        },
+        {
+          "t_s": 9249,
+          "title": "Batch size schedule, weight decay, FusedAdamW"
+        }
+      ],
+      "alt": "Andrej Karpathy: Let's reproduce GPT-2 (124M); used here for its AdamW parameter groups, weight decay and learning-rate schedule.",
+      "channel": "Andrej Karpathy"
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.web.optax-readthedocs-io",
+      "kind": "doc",
+      "title": "Optax Official Documentation",
+      "url": "https://optax.readthedocs.io/",
+      "verified": true,
+      "note": "Primary API reference for `GradientTransformation`, `adamw`, `chain`, `partition`, and schedules."
+    },
+    {
+      "resource_id": "R.web.deep-learning-alchemy-github-io",
+      "kind": "doc",
+      "title": "Stanford CS 312: Deep Learning Alchemy (Official Course Website & Syllabus)",
+      "url": "https://deep-learning-alchemy.github.io/",
+      "verified": true,
+      "authors": "Tatsunori Hashimoto & Suhas Kotha",
+      "note": "Covers chaotic optimizer dynamics, edge of stability, and second-order / spectral-norm optimizers."
+    },
+    {
+      "resource_id": "R.yt.PFDu9oVAE-g",
+      "kind": "video",
+      "title": "Eigenvectors and eigenvalues | Chapter 14, Essence of linear algebra",
+      "url": "https://www.youtube.com/watch?v=PFDu9oVAE-g",
+      "verified": true,
+      "authors": "Grant Sanderson",
+      "youtube_id": "PFDu9oVAE-g",
+      "approx_minutes": 17,
+      "note": "Essential visual review for `eigh`, Hessian eigenbases, Shampoo and SOAP.",
+      "channel": "3Blue1Brown"
+    },
+    {
+      "resource_id": "R.yt.IHZwWFHWa-w",
+      "kind": "video",
+      "title": "Gradient descent, how neural networks learn | Deep Learning Chapter 2",
+      "url": "https://www.youtube.com/watch?v=IHZwWFHWa-w",
+      "verified": true,
+      "authors": "Grant Sanderson (3Blue1Brown)",
+      "year": 2017,
+      "youtube_id": "IHZwWFHWa-w",
+      "approx_minutes": 21,
+      "note": "Quick refresher on gradient descent before quadratic preconditioning.",
+      "channel": "3Blue1Brown"
+    },
+    {
+      "resource_id": "R.arxiv.1706.03762",
+      "kind": "paper",
+      "title": "Attention Is All You Need",
+      "url": "https://arxiv.org/abs/1706.03762",
+      "verified": true,
+      "authors": "Vaswani et al.",
+      "year": 2017,
+      "note": "§5.3 documents Adam with β₁=0.9, β₂=0.98, ε=10⁻⁹ for Transformer training.",
+      "snippet_md": "Paraphrase: Transformer training lowers Adam's beta2 from 0.999 to 0.98 (and modern runs to 0.95) so the second moment adapts faster."
+    },
+    {
+      "resource_id": "R.arxiv.1910.02054",
+      "kind": "paper",
+      "title": "ZeRO: Memory Optimizations Toward Training Trillion Parameter Models",
+      "url": "https://arxiv.org/abs/1910.02054",
+      "verified": true,
+      "authors": "Rajbhandari et al.",
+      "year": 2019,
+      "note": "§3.1 analyzes Adam optimizer-state memory (8·Ψ bytes for m and v in fp32).",
+      "snippet_md": "Paraphrase: diagonal Adam stores 8 bytes per parameter for fp32 first and second moments, making optimizer state larger than the bf16 weights themselves."
+    },
+    {
+      "resource_id": "R.arxiv.2203.03466",
+      "kind": "paper",
+      "title": "Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer (muP)",
+      "url": "https://arxiv.org/abs/2203.03466",
+      "verified": true,
+      "authors": "Yang et al.",
+      "year": 2022,
+      "note": "§3 compares Adam vs SGD update magnitudes across width.",
+      "snippet_md": "Paraphrase: Adam normalizes gradients to O(1) entries while SGD preserves O(1/n) scaling, dictating how each optimizer scales learning rate with width."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-101-pytrees-html",
+      "kind": "doc",
+      "title": "JAX Pytrees",
+      "url": "https://docs.jax.dev/en/latest/101/pytrees.html",
+      "verified": true,
+      "note": "Reference for `tree_map_with_path` used in parameter partitioning."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-deep-learning-with-9781633438880",
+      "kind": "book",
+      "title": "Deep Learning with JAX",
+      "url": "https://www.oreilly.com/library/view/deep-learning-with/9781633438880/",
+      "verified": true,
+      "authors": "Grigory Sapunov",
+      "note": "Ch 10 (pytrees) and Ch 12 (Optax and JAX ecosystem)."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-build-a-large-9781633437166",
+      "kind": "book",
+      "title": "Build a Large Language Model (From Scratch) — O'Reilly Online Learning",
+      "url": "https://www.oreilly.com/library/view/build-a-large/9781633437166/",
+      "verified": true,
+      "authors": "Sebastian Raschka",
+      "note": "Ch 5: practical AdamW pretraining loop and weight decay notes."
+    },
+    {
+      "resource_id": "R.yt.l8pRSuU81PU",
+      "kind": "video",
+      "title": "Let's reproduce GPT-2 (124M)",
+      "url": "https://www.youtube.com/watch?v=l8pRSuU81PU",
+      "verified": true,
+      "authors": "Andrej Karpathy",
+      "youtube_id": "l8pRSuU81PU",
+      "approx_minutes": 240,
+      "note": "Shows AdamW parameter groups for weight decay and a warmup-plus-cosine learning-rate schedule in a real GPT-2 training script.",
+      "channel": "Andrej Karpathy"
+    },
+    {
+      "resource_id": "R.arxiv.1711.05101",
+      "kind": "paper",
+      "title": "Decoupled Weight Decay Regularization",
+      "url": "https://arxiv.org/abs/1711.05101",
+      "verified": true,
+      "authors": "Loshchilov & Hutter",
+      "year": 2019,
+      "note": "The AdamW paper (ICLR 2019; first posted to arXiv in 2017): why L2 regularization and weight decay differ under adaptive optimizers."
+    },
+    {
+      "resource_id": "R.arxiv.1802.09568",
+      "kind": "paper",
+      "title": "Shampoo: Preconditioned Stochastic Tensor Optimization",
+      "url": "https://arxiv.org/abs/1802.09568",
+      "verified": true,
+      "authors": "Gupta, Koren & Singer",
+      "year": 2018,
+      "note": "Structure-aware preconditioning with one matrix per tensor dimension.",
+      "snippet_md": "Paraphrase: a full preconditioner is too large to store, so Shampoo keeps one preconditioner per tensor dimension, at a per-step runtime comparable to SGD, AdaGrad and Adam."
+    },
+    {
+      "resource_id": "R.arxiv.2409.11321",
+      "kind": "paper",
+      "title": "SOAP: Improving and Stabilizing Shampoo using Adam",
+      "url": "https://arxiv.org/abs/2409.11321",
+      "verified": true,
+      "authors": "Vyas et al.",
+      "year": 2024,
+      "note": "Runs Adam in the eigenbasis of Shampoo's preconditioner; one extra hyperparameter, the preconditioning frequency."
+    },
+    {
+      "resource_id": "R.web.kellerjordan-github-io-posts-muon",
+      "kind": "doc",
+      "title": "Muon: An optimizer for hidden layers in neural networks",
+      "url": "https://kellerjordan.github.io/posts/muon/",
+      "verified": true,
+      "authors": "Keller Jordan",
+      "year": 2024,
+      "note": "Blog post introducing Muon, including the quintic Newton–Schulz coefficients used in this lecture."
+    },
+    {
+      "resource_id": "R.web.cs336-playlist",
+      "kind": "doc",
+      "title": "Stanford CS336 Spring 2025 Official YouTube Playlist (Stanford Online)",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_",
+      "verified": true,
+      "note": "Official course playlist, supplemental. Opens on YouTube and is not playable in the in-app player. It includes a lecture on architectures and hyperparameters."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L06.EX1",
+      "title": "SGD-momentum and AdamW matching Optax step for step",
+      "objective_ids": [
+        "L06.O1",
+        "L06.O2"
+      ],
+      "concept_ids": [
+        "train.adamw",
+        "train.training_loop"
+      ],
+      "est_min": 14,
+      "homework_min": 10,
+      "difficulty": "warm-up",
+      "test_class": "AdamWTest",
+      "functions": [
+        "sgd_momentum",
+        "adamw",
+        "chain_transforms",
+        "apply_updates"
+      ],
+      "stretch_functions": [
+        "compare_l2_vs_decoupled_decay"
+      ],
+      "brief_md": "Implement the core first-order optimizers of `nanolm/optim.py` as pure `(init, update)` pairs.\n\n**In class (14 min):** `adamw` and `apply_updates`. **Homework (planned 10 min; a first implementation often takes longer):** `sgd_momentum` (start from the reading's code) and `chain_transforms`, then the stretch `compare_l2_vs_decoupled_decay`.\n\n- `sgd_momentum(lr, beta=0.9, nesterov=False)`: return a `Transform(init, update)` matching `optax.sgd(lr, momentum=beta, nesterov=nesterov)`.\n- `adamw(learning_rate, b1=0.9, b2=0.95, eps=1e-8, weight_decay=0.1, mask=None)`: accept either a float or a callable schedule `learning_rate(step)`. Keep `m` and `v` in `float32`, track integer `count`, apply bias correction (`count` starts at 0 and increments to 1 on the first update), and apply **decoupled** weight decay only where `mask` is `True`. `mask` is a boolean pytree or a callable `mask(params)`; `None` decays every leaf, exactly as Optax does. In this course always pass the key-based `decay_mask`.\n- **Parity target.** Optax's own defaults differ (`b2=0.999`, `weight_decay=1e-4`, and `mask=None` decays gains and biases too). Compare against `optax.adamw(learning_rate=schedule, b1=0.9, b2=0.95, eps=1e-8, weight_decay=0.1, mask=decay_mask)` with the same schedule, the same explicit mask and `float32` parameters on both sides; your updates should then match to `1e-6` over 20 steps.\n- `chain_transforms(*transforms)`: compose a tuple of `Transform`s in sequence, matching `optax.chain`.\n- `apply_updates(params, updates)`: return `tree_map(lambda p, u: (p + u).astype(p.dtype), params, updates)`.\n- After class: `compare_l2_vs_decoupled_decay(lr, wd, steps)`: on an anisotropic 2-parameter loss, return both weight trajectories for AdamW and for Adam with coupled L2, and verify that AdamW shrinks both weights at the same rate `1 − η·λ` while coupled L2 does not.",
+      "hints_md": "- Note the sign convention: Optax `updates` are *added* to `params`, so `adamw` returns negative updates `-lr * (m_hat / (sqrt(v_hat) + eps) + decay * p)`.\n- In `adamw`, compute the schedule with the *pre-increment* `count` (`lr = learning_rate(count)` if callable else `learning_rate`), then use `t = count + 1` for bias correction — matching Optax.\n- If `mask` is passed as a callable `mask(params)`, call it inside `update` to produce the boolean pytree.\n- Test on a tree with the real key names, including stacked leaves: `ln1_g` of shape `(L, D)` must stay undecayed even though it is 2D.",
+      "done_when_md": "`AdamWTest` passes against your code (`LAB_STARTER=1`): Check your own work on a small tree with the real key names, for example `{'wte': (16, 8), 'blocks': {'wq': (2, 8, 8), 'ln1_g': (2, 8)}, 'ln_f_b': (8,)}`:\n\n- Over 20 steps your `adamw` updates match `optax.adamw` called with the same schedule, `b1=0.9`, `b2=0.95`, `eps=1e-8`, `weight_decay=0.1` and the same explicit mask, max abs difference below `1e-6`.\n- With zero gradients and a mask that is true only for `wq`, one step multiplies `wq` by `1 − lr·0.1` (to `1e-6`) and leaves `ln1_g`, `wte` and `ln_f_b` unchanged.\n- `sgd_momentum` matches `optax.sgd(lr, momentum=0.9)` to `1e-6`, with and without `nesterov=True`.\n- `m` and `v` are `float32`, and `apply_updates` returns every leaf in its original dtype.",
+      "starter_file": "labs/lecture_06/exercises.py",
+      "test_file": "labs/lecture_06/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::AdamWTest",
+      "test_command_cwd": "labs/lecture_06",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "AdamWTest",
+      "target_module": "nanolm/optim.py"
+    },
+    {
+      "exercise_id": "L06.EX2",
+      "title": "Shampoo-lite and SOAP eigenbasis rotation",
+      "objective_ids": [
+        "L06.O3"
+      ],
+      "concept_ids": [
+        "train.muon_shampoo",
+        "math.svd_low_rank"
+      ],
+      "est_min": 15,
+      "homework_min": 20,
+      "difficulty": "core",
+      "test_class": "ShampooSoapTest",
+      "functions": [
+        "matrix_inv_fourth_root",
+        "shampoo_2d",
+        "soap_2d"
+      ],
+      "stretch_functions": [
+        "shampoo_state_bytes"
+      ],
+      "brief_md": "Build Kronecker-factored preconditioning for 2D weight matrices.\n\n**In class (15 min):** `matrix_inv_fourth_root` and `shampoo_2d`. **Homework (planned 20 min; a stateful `soap_2d` usually takes longer):** `soap_2d`, then the stretch `shampoo_state_bytes`.\n\n- `matrix_inv_fourth_root(mat, eps=1e-6)`: using `jnp.linalg.eigh` in `float32`, return `(mat + eps * I)^(-1/4)`. Symmetrize first via `0.5 * (mat + mat.T)` to avoid floating-point asymmetry.\n- `shampoo_2d(lr, b1=0.9, b2=0.95, eps=1e-6, update_freq=10)`: `Transform(init, update)` operating on a pytree of 2D arrays. Maintain EMA `m`, left factor `L` (`m × m`), right factor `R` (`n × n`), and cached `L_inv4`, `R_inv4`. Each step, update `L` and `R` with the new gradient first; then, whenever `count % update_freq == 0`, refresh the cached inverse fourth roots from the updated factors with `jax.lax.cond`. Return `-lr * (L_inv4 @ m @ R_inv4)`.\n- `soap_2d(lr, b1=0.9, b2=0.95, eps=1e-8, update_freq=10)`: maintain `L, R` and their cached eigenvector bases `Q_L, Q_R` (refreshed every `update_freq` steps), plus Adam moments `m_rot, v_rot` in the rotated basis. Each step: `g_rot = Q_L.T @ g @ Q_R`, run bias-corrected Adam on `g_rot` to get `u_rot`, and return `-lr * (Q_L @ u_rot @ Q_R.T)`.\n- After class: `shampoo_state_bytes(m, n)`: return the `fp32` bytes held for one `m × n` leaf as a dict: `'factors'` = `4·(m² + n²)`, `'cached_roots'` = `4·(m² + n²)`, `'momentum'` = `4·m·n`. Also verify that applying `matrix_inv_fourth_root(A)` four times to `A` gives the identity, and that `soap_2d` equals Adam when `Q_L = I, Q_R = I`.",
+      "hints_md": "- Initialize `L` and `R` to `eps * jnp.eye(dim)` (or zeros with `eps` added inside `eigh`) so step 0 is strictly positive-definite.\n- This exercise's `soap_2d` is simplified: it keeps both `m_rot` and `v_rot` in the rotated basis and does not re-rotate them when the bases refresh. The published SOAP keeps the first moment in the original basis and projects it every step. Say which variant you built when you report results.\n- Use `jnp.linalg.eigh` (not `eig`) so eigenvalues are guaranteed real and sorted, and gradients/jits stay fast.",
+      "done_when_md": "`ShampooSoapTest` passes against your code (`LAB_STARTER=1`): Check your own work:\n\n- For a random SPD matrix `A = B @ B.T + I` (`8 × 8`), `R = matrix_inv_fourth_root(A)` satisfies `R @ R @ R @ R @ A ≈ I` to `1e-3` in `float32`.\n- `matrix_inv_fourth_root(Q @ diag(16, 1) @ Q.T)` equals `Q @ diag(0.5, 1) @ Q.T` to `1e-4`.\n- Scale invariance: on the first step with `b1 = 0`, `eps = 1e-12` and a well-conditioned square gradient such as `G = jnp.eye(8) + 0.1 * noise`, the `shampoo_2d` updates for `G` and for `10·G` agree to within 1%.\n- If you force `Q_L = I` and `Q_R = I` (for example by skipping the basis refresh), `soap_2d` reproduces your `adamw` (no weight decay, same `b1`, `b2`, `eps`) to `1e-5`.\n- Both transforms run under `jax.jit` and keep all state in `float32`.",
+      "starter_file": "labs/lecture_06/exercises.py",
+      "test_file": "labs/lecture_06/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::ShampooSoapTest",
+      "test_command_cwd": "labs/lecture_06",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "ShampooSoapTest",
+      "target_module": "nanolm/optim.py"
+    },
+    {
+      "exercise_id": "L06.EX3",
+      "title": "Newton–Schulz orthogonalization and Muon",
+      "objective_ids": [
+        "L06.O4"
+      ],
+      "concept_ids": [
+        "train.muon_shampoo",
+        "math.svd_low_rank",
+        "math.matrix_norms"
+      ],
+      "est_min": 15,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "MuonTest",
+      "functions": [
+        "exact_polar_factor",
+        "newton_schulz_5",
+        "muon_2d"
+      ],
+      "stretch_functions": [
+        "cubic_vs_quintic_spectrum"
+      ],
+      "brief_md": "Implement Muon's SVD-free orthogonalization and verify its singular-value spectrum.\n\n**In class (15 min):** `newton_schulz_5`, checked against the two-line oracle `exact_polar_factor`. **Homework (planned 15 min; a first implementation often takes longer):** `muon_2d`, then the stretch `cubic_vs_quintic_spectrum`.\n\n- `exact_polar_factor(g)`: compute `U, _, Vt = jnp.linalg.svd(g.astype(jnp.float32), full_matrices=False)` and return `U @ Vt` as the reference oracle.\n- `newton_schulz_5(g, steps=5, eps=1e-7)`: implement Jordan et al.'s quintic iteration with `(a, b, c) = (3.4445, -4.7750, 2.0315)`. Transpose whenever `g.shape[0] > g.shape[1]` so the Gram matrix is the smaller dimension, normalize by `||x||_F + eps` in `float32`, run `steps` iterations, and transpose back.\n- `muon_2d(learning_rate, beta=0.95, nesterov=True, ns_steps=5, weight_decay=0.0, scale_by_aspect=True)`: `Transform(init, update)` maintaining a single `float32` momentum buffer `m` and integer `count`. Orthogonalize `b_t` (`g + beta * m_new` if Nesterov else `m_new`) with `newton_schulz_5`. A leaf is either one matrix `(d_in, d_out)` or a stack `(L, d_in, d_out)`; for a stack, apply `jax.vmap(newton_schulz_5)` over axis 0 so each layer is orthogonalized on its own. When `scale_by_aspect=True`, multiply by `sqrt(max(1.0, n_cols / m_rows))`, taken from the last two axes: `nanolm` weights are `(d_in, d_out)`, so this is `√max(1, d_out / d_in)`. (PyTorch code writes `max(1, rows / cols)` because its weights are `(fan_out, fan_in)`.) Then apply decoupled weight decay.\n- After class: `cubic_vs_quintic_spectrum(g)`: return the singular values after 5 steps of `newton_schulz_5` and of the classical cubic `(1.5, -0.5, 0.0)` on an ill-conditioned matrix (`κ = 100`).",
+      "hints_md": "- Transpose check is on the *static* Python shape `g.shape[0] > g.shape[1]`, so a plain Python `if` is completely `jit`-safe, and it stays valid under `jax.vmap` over the layer axis.\n- Beware: the tuned quintic coefficients map singular values into roughly `[0.68, 1.13]` in exact arithmetic (allow some slack in `bfloat16`), NOT identically `1.0` — so `O @ O.T` is only approximately `I`, unlike `exact_polar_factor` where `O @ O.T == I` to `1e-5`.\n- Confirm `muon_2d` works on both wide `(64, 256)` and tall `(256, 64)` matrices: with the aspect factor on, the wide one (`d_out > d_in`) is scaled by `2` and the tall one by `1`.",
+      "done_when_md": "`MuonTest` passes against your code (`LAB_STARTER=1`): Check your own work on random Gaussian matrices:\n\n- `exact_polar_factor(g)` for a wide `(64, 256)` input satisfies `O @ O.T ≈ I` to `1e-5`.\n- `newton_schulz_5(g)` returns the input shape for `(64, 256)` and for `(256, 64)`, and all 64 of its singular values lie between `0.6` and `1.25`.\n- The `muon_2d` state is one `float32` buffer per leaf plus a scalar `count`: `4·N` bytes for `N` matrix entries.\n- With `scale_by_aspect=True` and `weight_decay=0`, the first update of a `(64, 256)` leaf has singular values between `0.6·2·lr` and `1.25·2·lr`; for a `(256, 64)` leaf the band is `0.6·lr` to `1.25·lr`.\n- A stacked `(3, 64, 256)` leaf gives the same update as three separate `(64, 256)` calls.",
+      "starter_file": "labs/lecture_06/exercises.py",
+      "test_file": "labs/lecture_06/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::MuonTest",
+      "test_command_cwd": "labs/lecture_06",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "MuonTest",
+      "target_module": "nanolm/optim.py"
+    },
+    {
+      "exercise_id": "L06.EX4",
+      "title": "Hybrid optimizer partitioning and fair benchmark",
+      "objective_ids": [
+        "L06.O4",
+        "L06.O1"
+      ],
+      "concept_ids": [
+        "train.muon_shampoo",
+        "train.adamw"
+      ],
+      "est_min": 8,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "HybridOptimTest",
+      "functions": [
+        "partition_param_labels",
+        "wsd_schedule",
+        "make_hybrid_muon_adamw"
+      ],
+      "stretch_functions": [
+        "benchmark_optimizers"
+      ],
+      "brief_md": "Wire Muon and AdamW together for the real `nanolm` pytree and implement a Warmup–Stable–Decay schedule.\n\n**In class (8 min):** `partition_param_labels`. **Homework (planned 15 min; a first implementation often takes longer):** `wsd_schedule` and `make_hybrid_muon_adamw`, then the stretch `benchmark_optimizers`.\n\n- `partition_param_labels(params)`: using `jax.tree_util.tree_map_with_path`, label a leaf `'muon'` iff its last path key is in `MATRIX_KEYS = {'wq', 'wk', 'wv', 'wo', 'w_up', 'w_down', 'w_gate'}` (`path[-1].key in MATRIX_KEYS`); otherwise `'adamw'`. Do not test `leaf.ndim`: stacked gains are 2D and stacked matrices are 3D.\n- `wsd_schedule(step, peak_lr, warmup_steps, stable_steps, decay_steps, min_lr=0.0)`: pure `jit`-safe linear warmup → flat `peak_lr` → linear decay to `min_lr`.\n- `make_hybrid_muon_adamw(muon_lr, adamw_lr, weight_decay=0.1)`: return an `optax.partition` combining your `muon_2d` (wrapped for Optax, orthogonalizing stacked leaves per layer) and `adamw` using `partition_param_labels`.\n- After class: run `benchmark_optimizers` on a small `nanolm` batch/corpus and report loss-vs-step, loss-vs-wall-clock, and state bytes for AdamW, Shampoo-lite, and hybrid Muon+AdamW.",
+      "hints_md": "- To wrap your `Transform(init, update)` for `optax.partition`, return `optax.GradientTransformation(init, update)`.\n- Test `partition_param_labels` on the real tree from L02's `init_params(key, cfg)` with `tie_weights=False`: `blocks/wq, wk, wv, wo, w_up, w_down` (each `(n_layers, d_in, d_out)`) must be `'muon'`; `wte`, `wpe`, `blocks/ln1_g, ln1_b, ln2_g, ln2_b` (each `(n_layers, D)`), `ln_f_g`, `ln_f_b` and `lm_head` must be `'adamw'`.\n- `w_gate` is not in the L02 tree; it appears with L07's SwiGLU block. Keeping it in `MATRIX_KEYS` now means the labels stay right after that upgrade.\n- Check `wsd_schedule` at the exact boundary steps `0`, `warmup_steps`, `warmup_steps + stable_steps`, and beyond `total_steps`.",
+      "done_when_md": "`HybridOptimTest` passes against your code (`LAB_STARTER=1`): Check your own work:\n\n- On L02's `init_params(key, cfg)` with `n_layers = 2` and `tie_weights=False` (15 leaves), exactly the six leaves `blocks/{wq, wk, wv, wo, w_up, w_down}` are labelled `'muon'` and the other nine (`wte`, `wpe`, `blocks/{ln1_g, ln1_b, ln2_g, ln2_b}`, `ln_f_g`, `ln_f_b`, `lm_head`) are `'adamw'`.\n- `wsd_schedule(step, 1e-3, 100, 800, 100)` returns `0` at step 0, `5e-4` at step 50, `1e-3` at steps 100 and 900, `5e-4` at step 950, and `0` at steps 1000 and 5000.\n- One `update` of the hybrid optimizer on that tree runs under `jax.jit` and returns updates with the same structure and shapes as `params`.\n- Counting array leaves in the optimizer state and ignoring step counters, you find 6 momentum buffers for the Muon group and 18 (`m` and `v`) for the AdamW group.",
+      "starter_file": "labs/lecture_06/exercises.py",
+      "test_file": "labs/lecture_06/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::HybridOptimTest",
+      "test_command_cwd": "labs/lecture_06",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "HybridOptimTest",
+      "target_module": "nanolm/optim.py"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L06.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L06.S08",
+      "objective_ids": [
+        "L06.O2"
+      ],
+      "concept_ids": [
+        "math.taylor_hessian"
+      ],
+      "prompt": "Plain gradient descent minimizes `f(x) = 5x²` (so `f'(x) = 10x`, curvature `H = 10`). What is the largest exact interval of learning rates `η > 0` for which it converges from any starting point?",
+      "choices": [
+        "η < 0.05",
+        "η < 0.1",
+        "η < 0.2",
+        "η < 0.5"
+      ],
+      "answer_index": 2,
+      "explanation": "Each step maps `x` to `(1 − 10η)·x`. Convergence needs `|1 − 10η| < 1`, giving `η < 2 / 10 = 0.2` (`2 / λ_max`).",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L06.Q02",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L06.S08",
+      "objective_ids": [
+        "L06.O2"
+      ],
+      "concept_ids": [
+        "math.taylor_hessian"
+      ],
+      "prompt": "A small language model has `n = 10⁷` parameters. How many entries are in its full Hessian matrix `H = ∇²L(θ)`?",
+      "choices": [
+        "10¹⁴ entries (~400 TB in fp32)",
+        "10⁷ entries (~40 MB in fp32)",
+        "2 × 10⁷ entries (~80 MB in fp32)",
+        "10¹⁰ entries (~40 GB in fp32)"
+      ],
+      "answer_index": 0,
+      "explanation": "The Hessian is `n × n = (10⁷)² = 10¹⁴` second partial derivatives, impossible to store or invert directly even for a tiny 10M model.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L06.Q01"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.taylor_hessian"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.taylor_hessian",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L06.Q03",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L06.S08",
+      "objective_ids": [
+        "L06.O1",
+        "L06.O2"
+      ],
+      "concept_ids": [
+        "train.adamw"
+      ],
+      "prompt": "What distinguishes AdamW's decoupled weight decay from adding an L2 penalty `½λ‖θ‖₂²` to the loss inside Adam?",
+      "choices": [
+        "AdamW drops the first-moment buffer `m` and keeps only `v` for scaling.",
+        "AdamW replaces `√v̂_t` with `v̂_t²` in the denominator of the update.",
+        "AdamW multiplies weights by `(1 + η·λ)` instead of shrinking them.",
+        "AdamW subtracts `η·λ·θ` directly, never dividing it by `√v̂_t + ε`."
+      ],
+      "answer_index": 3,
+      "explanation": "Coupled L2 injects `λ·θ` into `g_t`, so Adam scales the decay inversely by `√v̂_t`. AdamW applies `−η·λ·θ` directly, decaying every decayed weight uniformly.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L06.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L06.S08",
+      "objective_ids": [
+        "L06.O1"
+      ],
+      "concept_ids": [
+        "train.adamw"
+      ],
+      "prompt": "In Adam with `m_0 = 0` and `β₁ = 0.9`, step `t = 1` observes gradient `g₁`. What is the bias-corrected first moment `m̂₁`?",
+      "choices": [
+        "0.1 · g₁",
+        "1.0 · g₁",
+        "0.9 · g₁",
+        "10 · g₁"
+      ],
+      "answer_index": 1,
+      "explanation": "`m₁ = 0.9·0 + 0.1·g₁ = 0.1·g₁`. Dividing by `1 − 0.9¹ = 0.1` recovers `m̂₁ = g₁` exactly, removing initialization bias toward zero.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L06.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L06.S14",
+      "objective_ids": [
+        "L06.O3"
+      ],
+      "concept_ids": [
+        "train.muon_shampoo"
+      ],
+      "prompt": "For a single 2D weight matrix `W ∈ ℝ^(4096×16384)`, roughly how many entries do Shampoo's two factor matrices `L` and `R` store compared to a full `(m·n)×(m·n)` preconditioner?",
+      "choices": [
+        "4096² + 16384² ≈ 2.85×10⁸ vs (4096·16384)² ≈ 4.5×10¹⁵",
+        "4096 + 16384 = 20,480 vs 4096·16384 ≈ 6.7×10⁷ in total",
+        "4096·16384 ≈ 6.7×10⁷ vs 4096² + 16384² ≈ 2.85×10⁸",
+        "2·(4096·16384) ≈ 1.3×10⁸ vs (4096·16384)² ≈ 4.5×10¹⁵"
+      ],
+      "answer_index": 0,
+      "explanation": "`L` is `4096 × 4096` and `R` is `16384 × 16384`, summing to `≈ 2.85×10⁸` entries — roughly `1.6×10⁷×` smaller than the full preconditioner.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L06.Q06",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L06.S14",
+      "objective_ids": [
+        "L06.O3"
+      ],
+      "concept_ids": [
+        "math.svd_low_rank"
+      ],
+      "prompt": "A symmetric positive-definite matrix has eigendecomposition `L = Q · diag(16, 1) · Qᵀ`. What is `L^(−1/4)`?",
+      "choices": [
+        "Q · diag(2, 1) · Qᵀ",
+        "Q · diag(0.25, 1) · Qᵀ",
+        "Q · diag(0.5, 1) · Qᵀ",
+        "Q · diag(−4, −1) · Qᵀ"
+      ],
+      "answer_index": 2,
+      "explanation": "Apply the scalar power to each eigenvalue: `16^(−1/4) = 1 / 2 = 0.5` and `1^(−1/4) = 1`, while keeping `Q` and `Qᵀ` unchanged.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L06.Q05"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.svd_low_rank"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.svd_low_rank",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L06.Q07",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L06.S14",
+      "objective_ids": [
+        "L06.O3"
+      ],
+      "concept_ids": [
+        "train.muon_shampoo"
+      ],
+      "prompt": "How does SOAP extend classical Shampoo?",
+      "choices": [
+        "It replaces the Kronecker factors with one global scalar step size per layer.",
+        "It runs elementwise Adam on the gradient rotated into Shampoo's eigenbasis.",
+        "It computes the exact full-model Hessian every step using `jax.hessian`.",
+        "It removes momentum and weight decay and keeps only the preconditioner."
+      ],
+      "answer_index": 1,
+      "explanation": "SOAP refreshes Shampoo's orthogonal bases `Q_L, Q_R` periodically, applies Adam's per-entry `m, v` to the rotated gradient `Q_Lᵀ G Q_R`, and rotates the update back.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L06.Q05"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L06.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L06.S22",
+      "objective_ids": [
+        "L06.O4"
+      ],
+      "concept_ids": [
+        "train.muon_shampoo",
+        "math.svd_low_rank"
+      ],
+      "prompt": "Suppose a 2D momentum matrix `B = U · Σ · Vᵀ` has singular values `[10, 2, 0.1]`. What are the singular values of the exact polar factor `U · Vᵀ` that Muon's Newton–Schulz iteration approximates?",
+      "choices": [
+        "[100, 4, 0.01]",
+        "[10, 0, 0]",
+        "[1, 0.2, 0.01]",
+        "[1, 1, 1]"
+      ],
+      "answer_index": 3,
+      "explanation": "Replacing `Σ` with `I` sets every nonzero singular value to `1`, giving `U·Vᵀ` — equalizing step size across all orthogonal directions of the matrix.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L06.Q09",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L06.S22",
+      "objective_ids": [
+        "L06.O4"
+      ],
+      "concept_ids": [
+        "train.muon_shampoo",
+        "train.adamw"
+      ],
+      "prompt": "In a hybrid Muon + AdamW setup for a Transformer, which parameters are routed to AdamW rather than Muon?",
+      "choices": [
+        "Only the MLP `W_down` projections, because they write to the residual stream.",
+        "Token embeddings, `lm_head`, and the normalization gains and biases.",
+        "Every attention `W_Q`, `W_K`, `W_V`, `W_O` matrix, because they are square.",
+        "None: Muon must update every tensor, including gains and biases."
+      ],
+      "answer_index": 1,
+      "explanation": "Embeddings are sparse lookups, `lm_head` reads out logits across skewed token frequencies, and norm gains/biases are per-feature vectors (stacked to `(L, D)` in `nanolm`), not linear maps. All three stay on AdamW.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L06.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L06.S22",
+      "objective_ids": [
+        "L06.O4",
+        "L06.O1"
+      ],
+      "concept_ids": [
+        "train.muon_shampoo",
+        "train.adamw"
+      ],
+      "prompt": "For a hidden 2D weight matrix with `N` parameters (excluding master weights), how many bytes of `fp32` optimizer state does Muon store compared with AdamW?",
+      "choices": [
+        "`4·N` bytes vs `8·N` bytes",
+        "`8·N` bytes vs `4·N` bytes",
+        "`12·N` bytes vs `8·N` bytes",
+        "`0` bytes vs `8·N` bytes"
+      ],
+      "answer_index": 0,
+      "explanation": "Muon stores only one `fp32` momentum buffer (`4·N` bytes) and computes Newton–Schulz on the fly; AdamW stores both `m` and `v` (`8·N` bytes).",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L06.Q03"
+          },
+          {
+            "type": "correct",
+            "quiz_id": "L06.Q08"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for L06, computed with course.json gap_policy at mastery_prior = 0.3.",
+    "contrasts": [
+      {
+        "segment_id": "L06.S03",
+        "question": "What is a Hessian matrix?",
+        "primary_concept_id": "math.taylor_hessian",
+        "probe": "definitional",
+        "t_lec": 3,
+        "t_q": 1,
+        "contrast_delta": 2,
+        "relation": "reviewed",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe: probe gradient/partial-derivative prerequisites (frontier), inject the Taylor/Hessian bridge card and two check questions here."
+      },
+      {
+        "segment_id": "L06.S14",
+        "question": "What is singular value decomposition?",
+        "primary_concept_id": "math.svd_low_rank",
+        "probe": "definitional",
+        "t_lec": 3,
+        "t_q": 1,
+        "contrast_delta": 2,
+        "relation": "reviewed",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe: probe vectors/matrices first, inject the SVD bridge card and two check questions here, and place a prerequisite gate at the start of L17 (LoRA)."
+      },
+      {
+        "segment_id": "L06.S14",
+        "question": "Why does an orthogonal matrix preserve vector norms?",
+        "primary_concept_id": "math.matrix_norms",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 1,
+        "contrast_delta": 2,
+        "relation": "assumed",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate: show `‖Q·x‖₂² = xᵀ·Qᵀ·Q·x = xᵀ·x = ‖x‖₂²`, inject the matrix-norms bridge card and two checks, and schedule a warm-up in L22."
+      },
+      {
+        "segment_id": "L06.S04",
+        "question": "What is weight initialization?",
+        "primary_concept_id": "train.init_stability",
+        "probe": "definitional",
+        "t_lec": 3,
+        "t_q": 3,
+        "contrast_delta": 0,
+        "relation": "assumed",
+        "gap_score": 0.35,
+        "severity": "minor",
+        "response": "Minor: recap fan-in scaling from L05 and how Adam's bias correction handles step-1 gradients, then insert one check question."
+      },
+      {
+        "segment_id": "L06.S14",
+        "question": "Why does Muon orthogonalize the momentum buffer?",
+        "primary_concept_id": "train.muon_shampoo",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 3,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: explain that orthogonalizing amplifies small singular values; smoothing with momentum first prevents amplifying pure minibatch noise. Inject nothing."
+      },
+      {
+        "segment_id": "L06.S10",
+        "question": "When should I use supervised fine-tuning with LoRA?",
+        "primary_concept_id": "post.sft_lora",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 5,
+        "contrast_delta": -2,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: give a two-sentence preview (LoRA constrains the fine-tuning update `ΔW = B·A` to rank `r ≪ d`, keeping `W` frozen) and attach a stretch card pointing to L17."
+      }
+    ]
+  }
+}

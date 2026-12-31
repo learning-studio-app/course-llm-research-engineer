@@ -1,0 +1,1367 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L19",
+  "number": 19,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P5",
+  "title": "Policy gradients for language models: REINFORCE, PPO and GRPO with verifiable rewards",
+  "short_title": "REINFORCE, PPO and GRPO",
+  "subtitle": "Score-function gradients, variance-reducing baselines, clipped importance ratios, and group-relative RLVR in JAX",
+  "expected_tier": 5,
+  "duration_min": 120,
+  "summary": "Treat generation as a policy: derive the policy gradient, stabilise it with baselines and clipping, and implement GRPO on tasks whose answers a program can check.",
+  "builds_on": {
+    "lecture_ids": [
+      "L18"
+    ],
+    "math": "The score-function identity ∇E[R] = E[R · ∇log π] plus the KL regularizer KL(π_θ ‖ π_ref) already used in DPO.",
+    "mental_model": "Sampling is part of the training loop now: rollouts, rewards, and updates are all pure functions threaded with explicit JAX PRNG keys.",
+    "codebase": "Add `nanolm/post/grpo.py`. Reuse the sampler pattern and L17 adapter path. Adapt L18’s `sequence_logprobs` to keep each sampled token’s log-probability before the time-axis sum."
+  },
+  "feeds_into": {
+    "lecture_id": "L20",
+    "handoff_md": "Next, test the arithmetic verifier against malformed answers and audit a reward trace. L20 maps the GRPO inputs to Tunix and checks fixed-batch parity offline before any optional library run."
+  },
+  "lab": {
+    "title": "labs/lecture_19 (nanolm/post/grpo.py)",
+    "deliverable": "The four core test classes (`ReinforceTest`, `PpoClipTest`, `GrpoLossTest`, `GrpoLoopTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`ReinforceStretchTest`, `PpoClipStretchTest`, `GrpoLossStretchTest`, `GrpoLoopStretchTest`) verify after-class functions.",
+    "starter_status": "bundled_runnable"
+  },
+  "objectives": [
+    {
+      "objective_id": "L19.O1",
+      "bloom": "analyze",
+      "text": "Derive the REINFORCE estimator and explain why a baseline reduces variance without bias.",
+      "concept_ids": [
+        "post.policy_gradient",
+        "math.probability_basics",
+        "jax.grad"
+      ]
+    },
+    {
+      "objective_id": "L19.O2",
+      "bloom": "analyze",
+      "text": "Explain PPO's clipped surrogate and KL control.",
+      "concept_ids": [
+        "post.policy_gradient",
+        "math.entropy_kl"
+      ]
+    },
+    {
+      "objective_id": "L19.O3",
+      "bloom": "apply",
+      "text": "Implement GRPO: sample a group per prompt, normalise rewards within the group, and update with a clipped objective.",
+      "concept_ids": [
+        "post.grpo_rlvr",
+        "post.policy_gradient",
+        "math.entropy_kl"
+      ]
+    },
+    {
+      "objective_id": "L19.O4",
+      "bloom": "apply",
+      "text": "Train on a verifiable task (for example arithmetic) and track reward, KL and sample length.",
+      "concept_ids": [
+        "post.grpo_rlvr",
+        "post.sft_lora",
+        "jax.prng_keys"
+      ]
+    }
+  ],
+  "teaches": [
+    "post.policy_gradient",
+    "post.grpo_rlvr"
+  ],
+  "previews": [
+    "post.verifiers_reward_design"
+  ],
+  "reviews": [
+    "math.probability_basics",
+    "math.entropy_kl"
+  ],
+  "assumes": [
+    "math.probability_basics",
+    "math.entropy_kl",
+    "jax.grad",
+    "post.sft_lora",
+    "post.dpo",
+    "jax.prng_keys"
+  ],
+  "segments": [
+    {
+      "segment_id": "L19.S01",
+      "order": 1,
+      "start_min": 0,
+      "duration_min": 2,
+      "kind": "reading",
+      "title": "Orientation: putting sampling back inside the training loop",
+      "tier": 5,
+      "objective_ids": [],
+      "concept_ids": [
+        "post.policy_gradient",
+        "post.grpo_rlvr"
+      ],
+      "content": {
+        "body_md": "**Today you build the engine behind modern reasoning models.** In L18, DPO stayed offline on a fixed set of pairs. Now the model generates its *own* answers—including discrete, non-differentiable chain-of-thought tokens—and a program grades whether the final answer is right.\n\n**How do you differentiate through a discrete sample and a black-box unit test?** That single puzzle traces a straight line from 1992 to 2025:\n\n1. *REINFORCE:* the log-derivative trick and unbiased variance-reducing baselines.\n2. *PPO:* importance sampling, the clipped surrogate, and the RLHF memory budget.\n3. *GRPO:* critic-free advantage estimation for verifiable reasoning.\n4. *RLVR diagnostics:* reward curves, Schulman's `k3` KL estimator, zero-variance groups, and length bias.\n\n**Plan.** A · REINFORCE & baselines (0:00–0:32) → B · PPO & clipping (0:32–0:59) → break → C · GRPO equations & JAX (1:02–1:32) → D · Verifiable arithmetic RLVR & length bias (1:32–1:58) → recap."
+      },
+      "tutor_context": "Lecture 19 orientation: moving from offline DPO to on-policy policy gradients (REINFORCE -> PPO -> GRPO/RLVR)."
+    },
+    {
+      "segment_id": "L19.S02",
+      "order": 2,
+      "start_min": 2,
+      "duration_min": 6,
+      "kind": "video",
+      "title": "Policy gradients for sequence generation (CMU 11-711)",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O1"
+      ],
+      "concept_ids": [
+        "post.policy_gradient"
+      ],
+      "content": {
+        "media_id": "L19.V1",
+        "start_s": 0,
+        "end_s": 360,
+        "notes_md": "Map generation to a sequence of decisions: identify the state, the action, and when the reward becomes known. Which part cannot be differentiated directly?"
+      },
+      "tutor_context": "Opening clip of CMU 11-711 lecture on RL for structured prediction: policy gradients and bias-variance trade-offs."
+    },
+    {
+      "segment_id": "L19.S03",
+      "order": 3,
+      "start_min": 8,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "REINFORCE, unbiased baselines, and the `stop_gradient` contract",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O1"
+      ],
+      "concept_ids": [
+        "post.policy_gradient",
+        "math.probability_basics",
+        "jax.grad"
+      ],
+      "content": {
+        "body_md": "**We want to maximize `J(θ) = E_{y ~ π_θ(·|x)} [R(x, y)] = ∑_y π_θ(y|x) · R(x, y)`.** We cannot push `∇_θ` into `R(x, y)` (it may execute a Python test or exact-match string check), nor through `jax.random.categorical`. Instead, apply the **log-derivative identity** `∇_θ π_θ = π_θ · ∇_θ log π_θ` (Williams, 1992):\n\n∇_θ J(θ) = ∑_y [∇_θ π_θ(y|x)] · R(x, y) = ∑_y π_θ(y|x) · R(x, y) · ∇_θ log π_θ(y|x)\n         = E_{y ~ π_θ(·|x)} [ R(x, y) · ∑_t ∇_θ log π_θ(y_t | x, y_{<t}) ]\n\n**Look how familiar the surrogate loss is:**\n\nL_REINFORCE(θ) = − E [ stop_gradient(R(x, y)) · log π_θ(y | x) ]\n\nThat is literally *reward-weighted SFT*! (Notice: `L_REINFORCE` itself is **not** a meaningful loss curve to plot for convergence—only its gradient equals `−∇_θ J(θ)`. Always plot mean reward `R`, KL, and entropy instead.)\n\n**Why a baseline cuts variance with *zero* bias.** Subtract *any* baseline `b(x)` that does **not** depend on the sampled action `y`:\n\nE_{y ~ π_θ} [ b(x) · ∇_θ log π_θ(y|x) ] = b(x) · ∑_y ∇_θ π_θ(y|x) = b(x) · ∇_θ (∑_y π_θ(y|x)) = b(x) · ∇_θ(1) = 0!\n\nWithout a baseline, if `R ∈ {0, 1}`, correct answers get pushed up and wrong answers get `0` gradient; if `R ∈ {10, 11}`, *even wrong answers get pushed up* until they fight for probability mass! With `b(x) ≈ E[R | x]`, the centered term `A = R(x, y) − b(x)` (the **advantage**) is positive for above-average completions and negative for below-average ones.\n\n**Warning on sample-mean bias vs RLOO.** If you sample `G` completions `{y₁, …, y_G}` for prompt `x` and set `b_i = (1 / (G − 1)) · ∑_{j ≠ i} R_j` (leave-one-out, **RLOO**), then `b_i` is *strictly independent* of `y_i`, so `E[(R_i − b_i) · ∇log π(y_i)]` is **100% unbiased**! (Subtracting the *inclusive* mean `(1/G)·∑ R_j` scales the RLOO advantage by `(G−1)/G`—still unbiased up to that constant factor, whereas dividing by the sample standard deviation introduces a tiny correlation bias that GRPO accepts in exchange for scale invariance.)\n\n```python\nimport jax\nimport jax.numpy as jnp\n\ndef rloo_advantages(rewards):\n    \"\"\"rewards: [B, G] -> unbiased leave-one-out advantages [B, G].\"\"\"\n    g = rewards.shape[-1]\n    total = jnp.sum(rewards, axis=-1, keepdims=True)\n    baseline = (total - rewards) / jnp.maximum(g - 1, 1)\n    return jax.lax.stop_gradient(rewards - baseline)\n\ndef reinforce_surrogate(seq_logprobs, advantages):\n    \"\"\"Differentiating this yields −∇J(θ); stop_gradient protects advantages.\"\"\"\n    adv = jax.lax.stop_gradient(advantages)\n    return -jnp.mean(adv * seq_logprobs)\n```",
+        "resource_ids": [
+          "R.web.docs-jax-dev-en-latest-notebooks-autodiff-cookbook-html",
+          "R.yt.Wx14aetaxd4"
+        ]
+      },
+      "tutor_context": "Deriving REINFORCE via log-derivative trick, reward-weighted SFT intuition, why surrogate loss is not a convergence metric, zero-bias baseline proof, RLOO leave-one-out baseline, and stop_gradient."
+    },
+    {
+      "segment_id": "L19.S04",
+      "order": 4,
+      "start_min": 14,
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Paper: Stage 3 PPO-ptx for RLHF (InstructGPT)",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O2"
+      ],
+      "concept_ids": [
+        "post.policy_gradient",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§3.5, Reinforcement Learning):** InstructGPT optimizes its SFT policy with PPO in a bandit-like environment: a prompt is presented, the model emits a completion, and the environment adds a per-token KL penalty `−β · log(π_φ^RL(y_t | x, y_{<t}) / π^SFT(y_t | x, y_{<t}))` to the terminal reward model score `r_θ(x, y)` to stop the policy from over-optimizing the reward model. The authors also mix in pretraining next-token gradients (`PPO-ptx`) to curb \"alignment tax\" regressions on standard NLP benchmarks.",
+        "attribution": "Ouyang et al., Training language models to follow instructions with human feedback, arXiv:2203.02155, §3.5. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2203.02155",
+        "section": "§3.5 Models"
+      },
+      "tutor_context": "Paraphrase of InstructGPT §3.5: PPO environment, per-token KL penalty against π_SFT, and PPO-ptx to reduce alignment tax.",
+      "proposition_ids": [
+        "P-post-ppo-clipping"
+      ]
+    },
+    {
+      "segment_id": "L19.S05",
+      "order": 5,
+      "start_min": 16,
+      "duration_min": 4,
+      "kind": "quiz",
+      "title": "Check: REINFORCE, baselines, and expectation review",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O1"
+      ],
+      "concept_ids": [
+        "post.policy_gradient",
+        "math.probability_basics"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L19.Q01",
+          "L19.Q02",
+          "L19.Q03"
+        ]
+      },
+      "tutor_context": "Check baseline independence, a leave-one-out advantage and expected reward."
+    },
+    {
+      "segment_id": "L19.S06",
+      "order": 6,
+      "start_min": 20,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 1: REINFORCE and RLOO baseline estimator",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O1"
+      ],
+      "concept_ids": [
+        "post.policy_gradient",
+        "math.probability_basics",
+        "jax.grad"
+      ],
+      "content": {
+        "exercise_id": "L19.EX1"
+      },
+      "tutor_context": "Core: exact_bandit_grad, rloo_advantages, reinforce_surrogate, estimate_grad_variance. Optional: verify_baseline_unbiased."
+    },
+    {
+      "segment_id": "L19.S07",
+      "order": 7,
+      "start_min": 32,
+      "duration_min": 6,
+      "kind": "video",
+      "title": "Proximal Policy Optimization (PPO) for reasoning LLMs (Vizuara)",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O2"
+      ],
+      "concept_ids": [
+        "post.policy_gradient"
+      ],
+      "content": {
+        "media_id": "L19.V2",
+        "start_s": 0,
+        "end_s": 360,
+        "notes_md": "If you update a policy twice on the same samples, why does the second update need the old action probabilities? Sketch the effect of clipping one ratio."
+      },
+      "tutor_context": "Opening clip of Vizuara's PPO lecture: importance ratio, trust region intuition, and clipped surrogate."
+    },
+    {
+      "segment_id": "L19.S08",
+      "order": 8,
+      "start_min": 38,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Importance sampling, PPO's clipped surrogate, and the RLHF memory bill",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O2"
+      ],
+      "concept_ids": [
+        "post.policy_gradient",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "body_md": "**Generating rollouts is expensive; taking only one gradient step per rollout wastes them.** Suppose we sample `y ~ π_old(·|x)` and want to run `μ` minibatch updates to `θ` (so `π_θ` drifts slightly away from `π_old`). By **importance sampling**:\n\nE_{y ~ π_θ}[f(y)] = E_{y ~ π_old} [ (π_θ(y) / π_old(y)) · f(y) ]\n\nDefine the **per-token probability ratio** (computed via `exp` of the log-prob difference for stability!):\n\nρ_t(θ) = exp(log π_θ(y_t | x, y_{<t}) − log π_old(y_t | x, y_{<t}))\n\n**PPO-Clip surrogate (Schulman et al., 2017).** Without a guardrail, maximizing `ρ_t · A_t` drives `ρ_t → +∞` when `A_t > 0` and `ρ_t → 0` when `A_t < 0`. PPO takes a *pessimistic* lower bound inside `[1 − ε, 1 + ε]` (typically `ε = 0.2`):\n\nL_CLIP(θ) = E [ min( ρ_t(θ) · A_t,  clip(ρ_t(θ), 1 − ε, 1 + ε) · A_t ) ]\n\nTrace *both* signs of `A_t`:\n- **Good token (`A_t > 0`):** we want to raise `ρ_t`. Once `ρ_t > 1 + ε`, the clipped term `(1 + ε) · A_t` is smaller, so the gradient becomes **zero**—stop pushing! (If `ρ_t < 1 − ε`, the unclipped term is smaller, so it is *still* allowed to pull back up.)\n- **Bad token (`A_t < 0`):** we want to lower `ρ_t`. Once `ρ_t < 1 − ε`, `(1 − ε) · A_t` is *more negative* (smaller), so the gradient becomes **zero**—stop slamming it down!\n- **Subtle check for `μ = 1`:** on the *very first* gradient step after sampling (`π_θ == π_old`), `ρ_t = 1.0` everywhere, so `clip` is **inactive** (`0%` clipped) and PPO reduces to pure baseline REINFORCE! Clipping only activates on epochs `2..μ` (or when minibatches are taken sequentially off one rollout batch).\n\n**The four-model memory bill of classical RLHF-PPO:**\n1. **Policy (actor) `π_θ`:** trainable (`16·N` bytes in mixed-precision AdamW).\n2. **Value network (critic) `V_ψ`:** trainable, typically initialized from the reward model (`16·N` bytes) to compute per-token GAE advantages `A_t`.\n3. **Reference policy `π_ref`:** frozen (`2·N` bytes).\n4. **Reward model `r_φ`:** frozen (`2·N` bytes).\n\nTotal for a 7B model (full FT): `36·N = 252 GB` *before* activations and KV caches! Worse, training a critic `V_ψ` on sparse outcome rewards (only the final token gets `r`) is noisy and hard to tune.",
+        "resource_ids": [
+          "R.arxiv.2402.03300",
+          "R.yt.HEgGCRSVKqM"
+        ]
+      },
+      "tutor_context": "Importance sampling ratio ρ_t, PPO-Clip objective with both signs of A_t, why clipping is inactive at μ=1 (ρ_t=1), and the 36·N four-model memory bill of classical PPO-RLHF.",
+      "prediction": {
+        "prompt_md": "Before reading: in standard PPO-based RLHF for a 70B model, how many separate 70B-scale neural networks typically exist in the training loop, and which ones require full 16 bytes/param trainable AdamW state vs inference-only 2 bytes/param weights?",
+        "hint_md": "Count the distinct model roles: actor/policy, reference policy, critic/value network, and reward model.",
+        "expected_key_idea_md": "Four 70B models! The policy and critic are trained (2 × 16 = 32 bytes/param ≈ 2.2 TB of state), while the frozen reference policy and reward model run forward-only (2 × 2 = 4 bytes/param). That massive critic bill is a primary motivation for critic-free methods like GRPO."
+      },
+      "proposition_ids": [
+        "P-post-ppo-clipping",
+        "P-train-16n-memory"
+      ]
+    },
+    {
+      "segment_id": "L19.S09",
+      "order": 9,
+      "start_min": 44,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: PPO vs GRPO reinforcement learning loop",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O2"
+      ],
+      "concept_ids": [
+        "post.policy_gradient",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "media_id": "L19.M2",
+        "notes_md": "Study the diagram end-to-end (PPO vs GRPO reinforcement learning loop), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L19: PPO vs GRPO reinforcement learning loop.",
+      "prediction": {
+        "prompt_md": "Before inspecting the PPO vs GRPO diagram: how does GRPO get a low-variance advantage baseline Â_i for a completion without training a separate critic/value network?",
+        "hint_md": "Instead of sampling 1 completion per prompt and predicting its expected return with a neural critic, sample G completions for the *same* prompt.",
+        "expected_key_idea_md": "GRPO samples a group of G completions {o₁,…,o_G} from the same prompt, scores all G, and uses the group's empirical mean and std as the baseline: Â_i = (r_i − mean(r)) / (std(r) + ε). Completions above the group average get pushed up; below-average ones get pushed down—saving an entire 70B critic."
+      }
+    },
+    {
+      "segment_id": "L19.S10",
+      "order": 10,
+      "start_min": 46,
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Paper: Group Relative Policy Optimization (DeepSeekMath, §4.1)",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O3"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr",
+        "post.policy_gradient"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§4.1.1):** Shao et al. introduce Group Relative Policy Optimization (GRPO) to eliminate the value-function critic altogether—cutting roughly half of PPO's trainable memory and compute. For each question `q`, GRPO samples a group of `G` outputs `{o₁, …, o_G}` from `π_old`, scores each output `r_i`, and assigns the normalized scalar advantage `A_i = (r_i − mean({r})) / std({r})` to **every** token in output `o_i`. Instead of folding the KL penalty into the reward before advantage estimation (as in InstructGPT PPO), GRPO adds a non-negative sampled KL penalty (unbiased for the current conditional KL only under on-policy sampling and common support) directly to the loss.\n\n**Hands-on replication prompt (DeepSeekMath §4.1.1):** Hand-compute GRPO group advantages `Â_i = (r_i − mean(r)) / (std(r) + ε)` for `r = [1, 0, 1, 0]` vs `r = [1, 1, 1, 1]`, verifying zero-gradient collapse on tied groups and checking the difference between `ddof=0` and Tunix’s `ddof=1` sample std.",
+        "attribution": "Shao et al., DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models, arXiv:2402.03300, §4.1. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2402.03300",
+        "section": "§4.1 Reinforcement Learning (§4.1.1 From PPO to GRPO)"
+      },
+      "tutor_context": "Paraphrase of DeepSeekMath §4.1 introducing GRPO: group sampling of G outputs, group-relative standardized advantage broadcast to all tokens, no critic, explicit KL loss term.",
+      "proposition_ids": [
+        "P-post-grpo-criticless"
+      ]
+    },
+    {
+      "segment_id": "L19.S11",
+      "order": 11,
+      "start_min": 48,
+      "duration_min": 11,
+      "kind": "exercise",
+      "title": "Exercise 2: PPO clipped surrogate and clip-fraction telemetry",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O2"
+      ],
+      "concept_ids": [
+        "post.policy_gradient",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "exercise_id": "L19.EX2"
+      },
+      "tutor_context": "Core: ppo_clipped_surrogate, ppo_memory_bill_bytes. Optional: verify_clip_zero_grad."
+    },
+    {
+      "segment_id": "L19.S12",
+      "order": 12,
+      "start_min": 59,
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: catch your breath before building GRPO",
+      "tier": 5,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. Quick mental check: if a prompt gets `G = 4` completions with rewards `[1, 1, 1, 1]` (all right) or `[0, 0, 0, 0]` (all wrong), what happens to GRPO's advantage `A_i`?"
+      },
+      "tutor_context": "Mid-lecture 3-minute break."
+    },
+    {
+      "segment_id": "L19.S13",
+      "order": 13,
+      "start_min": 62,
+      "duration_min": 6,
+      "kind": "video",
+      "title": "GRPO step by step (Vizuara, Reasoning LLMs from Scratch)",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O3"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr"
+      ],
+      "content": {
+        "media_id": "L19.V3",
+        "start_s": 0,
+        "end_s": 360,
+        "notes_md": "For two prompts of different difficulty, compare subtracting a global average reward with subtracting each prompt’s own group mean. What if all responses in one group fail?"
+      },
+      "tutor_context": "Opening clip of Vizuara's GRPO lecture comparing PPO vs GRPO architecture and group-relative normalization."
+    },
+    {
+      "segment_id": "L19.S14",
+      "order": 14,
+      "start_min": 68,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "GRPO exact equations, Schulman's `k3` KL estimator, and zero-std groups",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O3"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "body_md": "**Putting all three pieces of GRPO together.** For each prompt `x`, sample `G` completions `{y₁, …, y_G} ~ π_old(·|x)` (typically `G = 4` to `64`). Compute verifiable rewards `rᵢ = R(x, yᵢ)` and group-relative advantages:\n\nAᵢ = (rᵢ − μ_r) ÷ (σ_r + ε_std),   where μ_r = mean(r₁..r_G),  σ_r = std(r₁..r_G)\n\n(Note: if all `G` completions are right `[1,1,1,1]` or all wrong `[0,0,0,0]`, then `rᵢ − μ_r = 0`, so `Aᵢ = 0`—zero reward gradient, though the KL term can still contribute. That is why **dynamic curriculum / filtering out all-0 and all-1 groups** keeps RLVR compute productive, and why the base/SFT model must already have nonzero `pass@G` before RL starts.)\n\n**Schulman’s `k3`: what is unbiased?** Fix a prefix and assume the two policies have the same support. Sample one token `y ~ π_θ` and let `u = log π_ref(y) − log π_θ(y)`. The sample `−u` has expectation `KL(π_θ ‖ π_ref)` but can be negative. Since `E_{π_θ}[exp(u)] = ∑_y π_ref(y) = 1`, adding `exp(u) − 1` preserves that expectation. So `k3 = exp(u) − 1 − u` is unbiased **for the conditional KL value** and non-negative in exact arithmetic by `exp(u) ≥ 1 + u`. This identity does not by itself make the gradient through a fixed sample an unbiased KL gradient.\n\n**When the identity stops applying.** A rollout from `π_old` is on-policy only while its sampling distribution matches `π_θ`. Reusing it after a parameter update makes the unweighted KL term an off-policy surrogate. Keep the reference frozen and `logp_theta` differentiable. In fp32, `expm1(u)` helps near zero but very large positive `u` can overflow. The example leaves `u` unclipped. Clipping it to ±20 before both terms gives a different, biased surrogate with zero gradient outside the interval; if used, report the clipped fraction separately.\n\n**Loss to minimize.** For each active token take the smaller of `ρ · A` and `clip(ρ, 1−ε, 1+ε) · A`, where `ρ = π_θ / π_old`. Negate it and add `β · k3`. Average within each completion, then over groups and prompts. The diagnostics below instead report KL and clip fraction over active tokens. Use finite padding values and a binary completion mask, not a prompt mask.\n\n```python\nimport jax\nimport jax.numpy as jnp\n\ndef grpo_advantages(rewards, eps=1e-6):\n    r = jnp.asarray(rewards, dtype=jnp.float32)  # [B, G]\n    centered = r - r.mean(axis=-1, keepdims=True)\n    std = r.std(axis=-1, keepdims=True, ddof=0)\n    tied = r.max(axis=-1, keepdims=True) == r.min(axis=-1, keepdims=True)\n    return jax.lax.stop_gradient(jnp.where(tied, 0.0, centered / (std + eps)))\n\ndef schulman_k3_kl(logp_theta, logp_ref):\n    \"\"\"Unclipped k3; the value identity assumes on-policy samples.\"\"\"\n    ref = jax.lax.stop_gradient(jnp.asarray(logp_ref, dtype=jnp.float32))\n    u = ref - jnp.asarray(logp_theta, dtype=jnp.float32)\n    return jnp.expm1(u) - u\n\ndef grpo_loss(logp_theta, logp_old, logp_ref, rewards, mask, clip_eps=0.2, beta=0.04):\n    \"\"\"Log probabilities and mask: [B, G, T]; rewards: [B, G].\"\"\"\n    rewards = jnp.asarray(rewards, dtype=jnp.float32)\n    mask = jnp.asarray(mask, dtype=jnp.float32)\n    adv = grpo_advantages(rewards)[..., None]\n    old = jax.lax.stop_gradient(jnp.asarray(logp_old, dtype=jnp.float32))\n    ratio = jnp.exp(jnp.asarray(logp_theta, dtype=jnp.float32) - old)\n    raw = ratio * adv\n    clipped = jnp.clip(ratio, 1.0 - clip_eps, 1.0 + clip_eps) * adv\n    kl = schulman_k3_kl(logp_theta, logp_ref)\n    per_tok = -jnp.minimum(raw, clipped) + beta * kl\n    lengths = jnp.maximum(mask.sum(axis=-1), 1.0)\n    loss = ((per_tok * mask).sum(axis=-1) / lengths).mean()\n    active = jnp.maximum(mask.sum(), 1.0)\n    metrics = {\n        \"mean_kl\": (kl * mask).sum() / active,\n        \"clip_frac\": ((clipped < raw) * mask).sum() / active,\n        \"mean_reward\": rewards.mean(),\n        \"zero_std_frac\": (rewards.std(axis=-1) < 1e-6).mean(),\n    }\n    return loss, metrics\n```",
+        "resource_ids": [
+          "R.arxiv.2402.03300",
+          "R.yt.VxfUrUrrczs"
+        ]
+      },
+      "tutor_context": "Check the on-policy, common-support expectation of the unclipped k3 KL value. Contrast clipped tails and old-rollout reuse. Trace group normalization, sequence weighting and the loss/metrics pair.",
+      "prediction": {
+        "prompt_md": "Before reading: in GRPO with binary verifiable rewards (0 or 1), suppose a prompt is so easy that all G = 8 sampled completions get reward 1 (or so hard all 8 get reward 0). What is the policy-gradient advantage Â_i for every completion in that group?",
+        "hint_md": "Compute r_i − mean(r) when all r_i are identical.",
+        "expected_key_idea_md": "Every Â_i is exactly 0! Zero-variance groups contribute zero policy-gradient signal (only the KL term and wasted rollout FLOPs)—and dividing by std(r) without an ε guard would produce NaN. This is why prompt difficulty filtering (and dynamic sampling) matters so much in RLVR."
+      },
+      "proposition_ids": [
+        "P-post-grpo-criticless"
+      ]
+    },
+    {
+      "segment_id": "L19.S15",
+      "order": 15,
+      "start_min": 72,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: GRPO vs PPO: dropping the critic with group-relative advantages",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O3"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "media_id": "L19.M1",
+        "notes_md": "Watch this narrated animation (47s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L19: GRPO vs PPO: dropping the critic with group-relative advantages."
+    },
+    {
+      "segment_id": "L19.S16",
+      "order": 16,
+      "start_min": 74,
+      "duration_min": 14,
+      "kind": "exercise",
+      "title": "Exercise 3: GRPO group advantages, `k3` KL, and clipped loss",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O3"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr",
+        "post.policy_gradient",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "exercise_id": "L19.EX3"
+      },
+      "tutor_context": "Core: grpo_advantages, schulman_k3_kl, grpo_loss. Optional: verify_k3_unbiased_mc."
+    },
+    {
+      "segment_id": "L19.S17",
+      "order": 17,
+      "start_min": 88,
+      "duration_min": 4,
+      "kind": "quiz",
+      "title": "Check: PPO clipping, GRPO advantages, and `k3` KL",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O2",
+        "L19.O3"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr",
+        "post.policy_gradient",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L19.Q04",
+          "L19.Q05",
+          "L19.Q06"
+        ]
+      },
+      "tutor_context": "Check negative-advantage clipping, k3 non-negativity and its on-policy expectation."
+    },
+    {
+      "segment_id": "L19.S18",
+      "order": 18,
+      "start_min": 92,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "RLVR diagnostics: length bias, difficulty bias, and entropy collapse",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O4"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr"
+      ],
+      "content": {
+        "body_md": "**Always watch four curves simultaneously during an RLVR run:** (1) mean verifiable reward, (2) KL to `π_ref`, (3) mean response length (separately for correct vs incorrect!), and (4) mean token entropy `H(π_θ)`.\n\n**Three subtle GRPO quirks to diagnose (highlighted in follow-up recipes such as Dr. GRPO and DAPO):**\n1. **Response-length bias from `1 / |yᵢ|`:** dividing each sequence's summed loss by `|yᵢ|` divides the gradient per token on *long* sequences by more than on *short* ones. For a **correct** answer (`Aᵢ > 0`), the model prefers *shorter* correct answers; for a **wrong** answer (`Aᵢ < 0`), each token is penalized *less* if the answer is longer—encouraging the model to ramble endlessly when stuck! Dividing by a fixed constant `max_gen_len` (or total active tokens across the batch, as in token-mean) removes this asymmetry.\n2. **Difficulty bias from `1 / σ_r`:** on a prompt with Bernoulli accuracy `p = 0.5`, `σ_r = 0.5`; on a nearly-solved prompt (`p = 0.95`), `σ_r ≈ 0.22`, which *upweights* the rare failure by `~2.3×` compared with an informative 50/50 prompt. Some RLVR recipes drop `÷ σ_r` (keeping pure `rᵢ − μ_r`, RLOO-style) to avoid destabilizing on outliers.\n3. **Entropy collapse & asymmetric clipping (`clip-higher`):** standard symmetric `[1 − ε, 1 + ε]` (`ε = 0.2`) flattens the direct positive-advantage incentive above `1.2×` (e.g., `0.01 → 0.012`). This is not a hard constraint on the updated probability. Raising the upper bound (e.g., `[1 − 0.2, 1 + 0.28]`) and setting a modest `β` (often `0.001–0.04` for RLVR) helps preserve diversity.",
+        "resource_ids": [
+          "R.yt.zYeIqzULzr0",
+          "R.yt.VxfUrUrrczs"
+        ]
+      },
+      "tutor_context": "RLVR diagnostics: 4 curves to monitor, length bias from 1/|y_i| on wrong answers, difficulty bias from 1/std, and entropy collapse / asymmetric clip-higher."
+    },
+    {
+      "segment_id": "L19.S19",
+      "order": 19,
+      "start_min": 97,
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Paper: DeepSeek-R1-Zero and emergent reasoning from pure RLVR",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O4"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§2.2):** DeepSeek-R1-Zero applies GRPO directly to a base model using *zero* supervised chain-of-thought data—only a rule-based accuracy reward and a `<think>…</think><answer>…</answer>` format reward. Over thousands of RL steps, average response length grew organically from hundreds to thousands of tokens without any reward for being long, because spending more tokens on verification, backtracking, and re-checking raised the probability of getting the final answer right (an \"aha moment\"). Its main drawbacks were poor readability and language mixing, which DeepSeek-R1 resolved by adding a small cold-start SFT stage (covered in L20).",
+        "attribution": "DeepSeek-AI, DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning, arXiv:2501.12948v1, §2.2. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2501.12948v1",
+        "section": "§2.2 DeepSeek-R1-Zero: Reinforcement Learning on the Base Model"
+      },
+      "tutor_context": "Paraphrase of DeepSeek-R1 §2.2 (DeepSeek-R1-Zero): pure RLVR with GRPO, organic growth of thinking length, self-verification, and readability/language-mixing trade-offs.",
+      "proposition_ids": [
+        "P-post-grpo-criticless",
+        "P-post-verifiers-goodhart"
+      ]
+    },
+    {
+      "segment_id": "L19.S20",
+      "order": 20,
+      "start_min": 99,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 4: end-to-end GRPO training step on verifiable arithmetic",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O4"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr",
+        "post.sft_lora",
+        "jax.prng_keys"
+      ],
+      "content": {
+        "exercise_id": "L19.EX4"
+      },
+      "tutor_context": "Core: sample_group_rollouts, token_entropy, grpo_inner_updates, filter_zero_variance_groups, asymmetric_ppo_surrogate, dr_grpo_loss. Optional: length_by_correctness."
+    },
+    {
+      "segment_id": "L19.S21",
+      "order": 21,
+      "start_min": 111,
+      "duration_min": 3,
+      "kind": "reading",
+      "title": "Why rollout generation dominates RLVR wall-clock time",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O4"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr"
+      ],
+      "content": {
+        "body_md": "**Do the systems math on one GRPO iteration.** For a batch of `B = 64` prompts, `G = 16` completions each (`1,024` sequences), and average reasoning length `T = 4,096` tokens, you generate `4.2M` decode tokens *autoregressively* (memory-bound, intensity `I ≪ ridge` without huge batching and KV caching!), then run only `μ = 1–4` compute-bound training passes over those same tokens. In real RLVR clusters, **rollout decode accounts for 70–90% of wall-clock time**—which is why production frameworks like **Tunix** (`github.com/google/tunix`, L20) pair a fast serving engine (vLLM / SGLang / JAX KV-cached rollout workers) with a sharded JAX learner, and why Phase 6 (L21–L22) dedicates four hours to inference speed.\n\n**One subtle numerical trap:** store `logp_old` from the *learner's* exact forward pass (or verify train/inference log-prob mismatch closely), because tiny bf16 kernel differences between a rollout engine and the training forward pass can make `ρ_t = exp(logp_theta − logp_old)` spike above `1 + ε` on step 1 and destabilize GRPO.",
+        "resource_ids": [
+          "R.web.github-com-google-tunix",
+          "R.web.docs-jax-dev-en-latest-201-control-flow-html"
+        ]
+      },
+      "tutor_context": "Systems cost of GRPO: 70-90% wall-clock spent in autoregressive rollout decode, plus the subtle train-vs-rollout bf16 log-prob mismatch trap."
+    },
+    {
+      "segment_id": "L19.S22",
+      "order": 22,
+      "start_min": 114,
+      "duration_min": 4,
+      "kind": "quiz",
+      "title": "Exit check: GRPO memory, zero-std groups, length bias, and stretch",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O2",
+        "L19.O3",
+        "L19.O4"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr",
+        "post.policy_gradient"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L19.Q07",
+          "L19.Q08",
+          "L19.Q09",
+          "L19.Q10"
+        ]
+      },
+      "tutor_context": "Check one-step clipping, tied rewards, length bias and the GRPO vs PPO memory bill."
+    },
+    {
+      "segment_id": "L19.S23",
+      "order": 23,
+      "start_min": 118,
+      "duration_min": 2,
+      "kind": "recap",
+      "title": "Recap and the bridge to Lecture 20",
+      "tier": 5,
+      "objective_ids": [
+        "L19.O1",
+        "L19.O2",
+        "L19.O3",
+        "L19.O4"
+      ],
+      "concept_ids": [
+        "post.policy_gradient",
+        "post.grpo_rlvr"
+      ],
+      "content": {
+        "body_md": "**What you can now derive and run.**\n\n- Derive REINFORCE via `∇π = π · ∇log π`, prove any `y`-independent baseline is unbiased, and write RLOO with `stop_gradient`.\n- Explain PPO's clipped importance ratio `ρ_t ∈ [1 − ε, 1 + ε]` for both signs of `A_t`, why it is inactive at `μ = 1`, and why classical RLHF-PPO needs `36·N` bytes across 4 models.\n- Implement GRPO end to end in JAX: group-standardized advantages, unclipped `k3 = expm1(u) − u` (an unbiased conditional KL value with on-policy samples and shared support; a surrogate on reused rollouts), and vectorized `[B, G, T]` masking.\n- Diagnose RLVR runs: reward, KL, entropy, zero-std groups, `1/|yᵢ|` length bias, and `1/σ_r` difficulty bias.\n\n**Before Lecture 20.** Read DeepSeek-R1 §2.2–2.3 and skim `tunix.readthedocs.io`.\n\n**Next: Lecture 20** turns to the one component that makes or breaks RLVR: **the verifier**. Because GRPO optimizes *exactly* what your code returns, you will learn to catch reward hacking and map the loop to Tunix for a fixed-batch comparison."
+      },
+      "tutor_context": "Recap of L19 and handoff to L20 (Verifiers, reward design, and Tunix)."
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L19.M1",
+      "kind": "manim",
+      "title": "GRPO vs PPO: dropping the critic with group-relative advantages",
+      "file": "lecture_19/l19_grpo_group_advantage.mp4",
+      "duration_s": 47,
+      "alt": "Narrated Manim animation: GRPO vs PPO: dropping the critic with group-relative advantages.",
+      "bytes": 1061415,
+      "chapters": [
+        {
+          "t_s": 1,
+          "title": "1. PPO's Four-Model Memory Bill"
+        },
+        {
+          "t_s": 16,
+          "title": "2. GRPO Group Sampling & Z-Score Advantages"
+        },
+        {
+          "t_s": 33,
+          "title": "3. Clipping, k3 KL Penalty & Zero-Std Groups"
+        }
+      ],
+      "transcript_md": "Standard P-P-O stabilizes language-model reinforcement learning with clipped probability ratios, but it carries a heavy four-model memory bill: policy, reference, reward model, and a full-size learned critic estimating token-level values. Group Relative Policy Optimization drops the critic completely. For every prompt, sample a group of G candidate completions, score each with a verifier, and compute each advantage by subtracting the group mean and dividing by standard deviation. Above-average answers get pushed up while below-average ones shrink, bounded by P-P-O clipping and a direct K-L penalty to the reference. When every response ties, standard deviation hits zero and that group contributes nothing."
+    },
+    {
+      "media_id": "L19.M2",
+      "kind": "diagram",
+      "title": "PPO vs GRPO reinforcement learning loop",
+      "file": "lecture_19/l19_ppo_vs_grpo_rl_loop.png",
+      "alt": "Technical architecture diagram: PPO vs GRPO reinforcement learning loop.",
+      "bytes": 814599
+    },
+    {
+      "media_id": "L19.V1",
+      "kind": "youtube",
+      "title": "CMU Advanced NLP 2021 (22): Reinforcement Learning and Structured Learning Algorithms",
+      "alt": "Brendon Boldt / Graham Neubig (CMU 11-711): policy gradients and bias-variance trade-offs in sequence RL.",
+      "youtube_id": "Wx14aetaxd4",
+      "url": "https://www.youtube.com/watch?v=Wx14aetaxd4",
+      "resource_id": "R.yt.Wx14aetaxd4",
+      "start_s": 0,
+      "end_s": 360,
+      "speaker": "Brendon Boldt / Graham Neubig",
+      "window_verified": false,
+      "chapters": []
+    },
+    {
+      "media_id": "L19.V2",
+      "kind": "youtube",
+      "title": "Lecture 18 - Proximal Policy Optimization|Reinforcement Learning Phase | Reasoning LLMs from Scratch",
+      "alt": "Vizuara: Proximal Policy Optimization (PPO), importance sampling ratios, and clipped surrogate objective.",
+      "youtube_id": "HEgGCRSVKqM",
+      "url": "https://www.youtube.com/watch?v=HEgGCRSVKqM",
+      "resource_id": "R.yt.HEgGCRSVKqM",
+      "start_s": 0,
+      "end_s": 360,
+      "speaker": "Vizuara",
+      "window_verified": false,
+      "chapters": []
+    },
+    {
+      "media_id": "L19.V3",
+      "kind": "youtube",
+      "title": "Lecture 20 -GRPO |Reinforcement Learning Phase|Reasoning LLMs from Scratch",
+      "alt": "Vizuara: Group Relative Policy Optimization (GRPO) step-by-step derivation and comparison with PPO.",
+      "youtube_id": "T54EqTCJZR0",
+      "url": "https://www.youtube.com/watch?v=T54EqTCJZR0",
+      "resource_id": "R.yt.T54EqTCJZR0",
+      "start_s": 0,
+      "end_s": 360,
+      "speaker": "Vizuara",
+      "window_verified": false,
+      "chapters": []
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.arxiv.2402.03300",
+      "kind": "paper",
+      "title": "DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models (GRPO)",
+      "url": "https://arxiv.org/abs/2402.03300",
+      "verified": true,
+      "authors": "Shao et al.",
+      "year": 2024,
+      "note": "Primary paper introducing GRPO (§4.1), group-relative advantages, and the k3 KL loss term.",
+      "snippet_md": "Paraphrase: GRPO samples G outputs per prompt from π_old, computes group-normalized advantages without a value critic, and adds a non-negative sampled KL term directly to the loss."
+    },
+    {
+      "resource_id": "R.arxiv.2501.12948v1",
+      "kind": "paper",
+      "title": "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning",
+      "url": "https://arxiv.org/abs/2501.12948v1",
+      "verified": true,
+      "authors": "DeepSeek-AI",
+      "year": 2025,
+      "note": "§2.2 DeepSeek-R1-Zero: pure GRPO with verifiable accuracy and format rewards."
+    },
+    {
+      "resource_id": "R.arxiv.2203.02155",
+      "kind": "paper",
+      "title": "Training language models to follow instructions with human feedback (InstructGPT)",
+      "url": "https://arxiv.org/abs/2203.02155",
+      "verified": true,
+      "authors": "Ouyang et al.",
+      "year": 2022,
+      "note": "§3.5 Stage 3 PPO-ptx and per-token KL penalty."
+    },
+    {
+      "resource_id": "R.yt.zYeIqzULzr0",
+      "kind": "video",
+      "title": "Experimenting with Reinforcement Learning with Verifiable Rewards (RLVR)",
+      "url": "https://www.youtube.com/watch?v=zYeIqzULzr0",
+      "verified": true,
+      "authors": "Nathan Lambert",
+      "youtube_id": "zYeIqzULzr0",
+      "note": "Nathan Lambert discusses experiments with reinforcement learning from verifiable rewards."
+    },
+    {
+      "resource_id": "R.yt.Wx14aetaxd4",
+      "kind": "video",
+      "title": "CMU Advanced NLP 2021 (22): Reinforcement Learning and Structured Learning Algorithms",
+      "url": "https://www.youtube.com/watch?v=Wx14aetaxd4",
+      "verified": true,
+      "authors": "Brendon Boldt / Graham Neubig",
+      "year": 2021,
+      "youtube_id": "Wx14aetaxd4"
+    },
+    {
+      "resource_id": "R.yt.HEgGCRSVKqM",
+      "kind": "video",
+      "title": "Lecture 18 - Proximal Policy Optimization|Reinforcement Learning Phase | Reasoning LLMs from Scratch",
+      "url": "https://www.youtube.com/watch?v=HEgGCRSVKqM",
+      "verified": true,
+      "year": 2025,
+      "youtube_id": "HEgGCRSVKqM"
+    },
+    {
+      "resource_id": "R.yt.T54EqTCJZR0",
+      "kind": "video",
+      "title": "Lecture 20 -GRPO |Reinforcement Learning Phase|Reasoning LLMs from Scratch",
+      "url": "https://www.youtube.com/watch?v=T54EqTCJZR0",
+      "verified": true,
+      "year": 2025,
+      "youtube_id": "T54EqTCJZR0"
+    },
+    {
+      "resource_id": "R.yt.VxfUrUrrczs",
+      "kind": "video",
+      "title": "Build A Reasoning Model From Scratch 7: Reinforcement Learning 2 (Tracking, KL Terms, And More)",
+      "url": "https://www.youtube.com/watch?v=VxfUrUrrczs",
+      "verified": true,
+      "authors": "Sebastian Raschka",
+      "year": 2026,
+      "youtube_id": "VxfUrUrrczs",
+      "note": "Optional deep dive: coding clipped ratios and k3 KL from scratch."
+    },
+    {
+      "resource_id": "R.yt.wEa9CmWPWoU",
+      "kind": "video",
+      "title": "GRPO Explained under 40 Minutes",
+      "url": "https://www.youtube.com/watch?v=wEa9CmWPWoU",
+      "verified": true,
+      "year": 2025,
+      "youtube_id": "wEa9CmWPWoU",
+      "note": "Optional compact GRPO review."
+    },
+    {
+      "resource_id": "R.web.github-com-google-tunix",
+      "kind": "doc",
+      "title": "Google Tunix JAX Post-Training (GitHub)",
+      "url": "https://github.com/google/tunix",
+      "verified": true,
+      "note": "Production JAX GRPO implementation (used in L20)."
+    },
+    {
+      "resource_id": "R.web.tunix-readthedocs-io",
+      "kind": "doc",
+      "title": "Google Tunix JAX Post-Training (Docs)",
+      "url": "https://tunix.readthedocs.io/",
+      "verified": true,
+      "note": "Tunix documentation for GRPO and PPO learners."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-notebooks-autodiff-cookbook-html",
+      "kind": "doc",
+      "title": "JAX Autodiff Cookbook (grad / jvp / vjp / jacfwd / jacrev)",
+      "url": "https://docs.jax.dev/en/latest/notebooks/autodiff_cookbook.html",
+      "verified": true,
+      "note": "Reference for stop_gradient and surrogate-loss differentiation."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-201-control-flow-html",
+      "kind": "doc",
+      "title": "JAX Control Flow (lax.scan / cond)",
+      "url": "https://docs.jax.dev/en/latest/201/control-flow.html",
+      "verified": true,
+      "note": "Reference for running rollout steps and μ inner epochs inside lax.scan."
+    },
+    {
+      "resource_id": "R.web.cs336-playlist",
+      "kind": "doc",
+      "title": "Stanford CS336 Spring 2025 Official YouTube Playlist (Stanford Online)",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_",
+      "verified": true,
+      "note": "Optional companion: the official Stanford CS336 lecture series."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L19.EX1",
+      "title": "REINFORCE and RLOO baseline estimator",
+      "objective_ids": [
+        "L19.O1"
+      ],
+      "concept_ids": [
+        "post.policy_gradient",
+        "math.probability_basics",
+        "jax.grad"
+      ],
+      "est_min": 12,
+      "homework_min": 10,
+      "difficulty": "warm-up",
+      "test_class": "ReinforceTest",
+      "functions": [
+        "exact_bandit_grad",
+        "rloo_advantages",
+        "reinforce_surrogate",
+        "estimate_grad_variance"
+      ],
+      "stretch_functions": [
+        "verify_baseline_unbiased"
+      ],
+      "brief_md": "**In class (12 min):** implement `rloo_advantages` on a tiny example. **Homework (10 min suggested):** continue the remaining core functions and self-checks in your own workspace. Budget extra time for integration; the final ‘After class’ task is optional.\n\nVerify the score-function gradient and baseline variance reduction numerically on a discrete categorical policy `π_θ = softmax(logits)`.\n\n- `exact_bandit_grad(logits, action_rewards)`: compute `∇_logits ∑_a softmax(logits)_a · action_rewards_a` analytically or via `jax.grad` over the exact expectation.\n- `rloo_advantages(rewards)`: for `rewards` of shape `[B, G]` (`G ≥ 2`), compute leave-one-out baseline `b_i = (sum(r) − r_i) / (G − 1)` and return `stop_gradient(rewards − b_i)`.\n- `reinforce_surrogate(logprobs, advantages)`: return `−mean(stop_gradient(advantages) · logprobs)`.\n- `estimate_grad_variance(key, logits, action_rewards, group_size, num_trials, use_baseline)`: sample `num_trials` groups of size `group_size`, compute the reward-ascent gradient with respect to `logits` (negate the surrogate loss gradient) for each trial, and return `(mean_grad, mean_var)`.\n- After class: `verify_baseline_unbiased` testing that shifting `action_rewards` by `+1000.0` leaves `rloo_advantages` and its gradient variance *completely unchanged*, while raw REINFORCE variance explodes.",
+      "hints_md": "- Check that `rloo_advantages(r).sum(axis=-1)` is `0.0` for every row.\n- Vectorize across `num_trials` with `jax.vmap` over `jax.random.split(key, num_trials)`.\n- Confirm `mean_grad` (with and without baseline) converges to `exact_bandit_grad` as `num_trials` grows.",
+      "done_when_md": "`ReinforceTest` passes against your code (`LAB_STARTER=1`): For `[1, 0, 1, 0]`, verify first advantage `2/3`, group sum zero and invariance to adding 1000. Compare ascent estimates with the exact gradient and report measured variance with and without a baseline.",
+      "starter_file": "labs/lecture_19/exercises.py",
+      "test_file": "labs/lecture_19/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::ReinforceTest",
+      "test_command_cwd": "labs/lecture_19",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/post/grpo.py",
+      "suggested_test_class": "ReinforceTest"
+    },
+    {
+      "exercise_id": "L19.EX2",
+      "title": "PPO clipped surrogate and clip-fraction telemetry",
+      "objective_ids": [
+        "L19.O2"
+      ],
+      "concept_ids": [
+        "post.policy_gradient",
+        "math.entropy_kl"
+      ],
+      "est_min": 11,
+      "homework_min": 10,
+      "difficulty": "core",
+      "test_class": "PpoClipTest",
+      "functions": [
+        "ppo_clipped_surrogate",
+        "ppo_memory_bill_bytes"
+      ],
+      "stretch_functions": [
+        "verify_clip_zero_grad"
+      ],
+      "brief_md": "**In class (11 min):** implement `ppo_clipped_surrogate` on a tiny example. **Homework (10 min suggested):** continue the remaining core functions and self-checks in your own workspace. Budget extra time for integration; the final ‘After class’ task is optional.\n\nImplement the PPO clipped objective and confirm its exact gradient boundaries.\n\n- `ppo_clipped_surrogate(logp_theta, logp_old, advantages, mask, clip_eps=0.2)`: compute `ratio = exp(logp_theta − stop_gradient(logp_old))`, `surr = min(ratio · adv, clip(ratio, 1−ε, 1+ε) · adv)`, mask-mean `loss = −sum(surr · mask) / max(sum(mask), 1)`. Return `(loss, metrics)` with `clip_frac` (fraction of *active* tokens where `|ratio − 1| > ε` and the clipped branch was chosen), `ratio_mean`, and `approx_kl` (`mean((ratio − 1) − log(ratio))`).\n- `ppo_memory_bill_bytes(num_params, lora_frac=None, use_verifier=False)`: return a dict comparing `ppo_rlhf_bytes` (`36·N` full) vs `grpo_rlvr_bytes` (`18·N` full, or `2·N + 16·lora_frac·N` with LoRA).\n- After class: `verify_clip_zero_grad` verifying `∂loss/∂logp_theta == 0` when `adv > 0, ratio > 1+ε` AND when `adv < 0, ratio < 1−ε`, while remaining *nonzero* when `adv > 0, ratio < 1−ε`.",
+      "hints_md": "- Note the subtle distinction in `clip_frac`: a token with `adv > 0` and `ratio < 1 − ε` is outside `[1−ε, 1+ε]` yet *not* pessimistically clipped (`ratio · adv < (1−ε) · adv`).\n- Wrap `logp_old` and `advantages` in `jax.lax.stop_gradient`.\n- When `logp_theta == logp_old`, `clip_frac == 0.0` and `approx_kl == 0.0`.",
+      "done_when_md": "`PpoClipTest` passes against your code (`LAB_STARTER=1`): With ε=0.2, check zero gradient for positive advantage at ratio 1.3 and negative advantage at 0.7. Flip each sign and check nonzero gradients. At ratio 1, clip fraction and approximate KL are zero.",
+      "starter_file": "labs/lecture_19/exercises.py",
+      "test_file": "labs/lecture_19/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::PpoClipTest",
+      "test_command_cwd": "labs/lecture_19",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/post/grpo.py",
+      "suggested_test_class": "PpoClipTest"
+    },
+    {
+      "exercise_id": "L19.EX3",
+      "title": "GRPO group advantages, `k3` KL, and clipped loss",
+      "objective_ids": [
+        "L19.O3"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr",
+        "post.policy_gradient",
+        "math.entropy_kl"
+      ],
+      "est_min": 14,
+      "homework_min": 20,
+      "difficulty": "core",
+      "test_class": "GrpoLossTest",
+      "functions": [
+        "grpo_advantages",
+        "schulman_k3_kl",
+        "grpo_loss"
+      ],
+      "stretch_functions": [
+        "verify_k3_unbiased_mc"
+      ],
+      "brief_md": "**In class (14 min):** implement `schulman_k3_kl` on a tiny example. **Homework (20 min suggested):** continue the remaining core functions and self-checks in your own workspace. Budget extra time for integration; the final ‘After class’ task is optional.\n\nImplement the vectorized `[B, G, T]` GRPO objective in `nanolm/post/grpo.py` with population standard deviation (`ddof=0`).\n\n- `grpo_advantages(rewards, eps=1e-6)`: `[B, G] → [B, G]` standardized within each prompt group `(r − mean) / (std + eps)`, wrapped in `stop_gradient`. All-equal rows must return exact zeros.\n- `schulman_k3_kl(logp_theta, logp_ref)`: compute unclipped `u = stop_gradient(logp_ref) − logp_theta` in fp32, then `jnp.expm1(u) − u`. Compare the categorical expectation under the current policy with exact KL. Explain why clipping both terms at ±20 biases that estimate and kills tail gradients, and why reusing old-policy samples after an update invalidates the on-policy identity.\n- `grpo_loss(logp_theta, logp_old, logp_ref, rewards, mask, clip_eps=0.2, beta=0.04)`: masked GRPO loss (average over tokens per sequence, then over `G` and `B`). Return `(loss, metrics)` with active-token `mean_kl` and `clip_frac` (strictly smaller clipped branch), `mean_reward`, and `zero_std_frac` (fraction of prompts where `std(rewards) < 1e-6`).\n- After class: `verify_k3_unbiased_mc` estimates the mean and variance of `k3` versus `k1 = −u` on categorical draws. Report uncertainty; variance reduction is not guaranteed.",
+      "hints_md": "- Double-check the sign in `k3`: `log_r = logp_ref − logp_theta`, *not* `logp_theta − logp_ref`! (Swapping signs does not reverse the sampling distribution and breaks the expectation identity.)\n- Broadcast advantages from `[B, G]` to `[B, G, 1]` before multiplying `[B, G, T]` ratios.\n- Guard `seq_len = jnp.maximum(jnp.sum(mask, axis=-1), 1.0)`.",
+      "done_when_md": "`GrpoLossTest` passes against your code (`LAB_STARTER=1`): With current `[0.5, 0.5]` and reference `[0.75, 0.25]`, weight the two k3 values by the current probabilities and recover `0.5 · ln(4/3)` within `1e-6`. Check tied groups yield zero reward gradient and all four metrics are finite.",
+      "starter_file": "labs/lecture_19/exercises.py",
+      "test_file": "labs/lecture_19/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::GrpoLossTest",
+      "test_command_cwd": "labs/lecture_19",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/post/grpo.py",
+      "suggested_test_class": "GrpoLossTest"
+    },
+    {
+      "exercise_id": "L19.EX4",
+      "title": "End-to-end GRPO training step on verifiable arithmetic",
+      "objective_ids": [
+        "L19.O4"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr",
+        "post.sft_lora",
+        "jax.prng_keys"
+      ],
+      "est_min": 12,
+      "homework_min": 20,
+      "difficulty": "core",
+      "test_class": "GrpoLoopTest",
+      "functions": [
+        "sample_group_rollouts",
+        "token_entropy",
+        "grpo_inner_updates",
+        "filter_zero_variance_groups",
+        "asymmetric_ppo_surrogate",
+        "dr_grpo_loss"
+      ],
+      "stretch_functions": [
+        "length_by_correctness"
+      ],
+      "brief_md": "**In class (12 min):** implement `filter_zero_variance_groups` on a tiny example. **Homework (20 min suggested):** continue the remaining core functions and self-checks in your own workspace. Budget extra time for integration; the final ‘After class’ task is optional.\n\nConnect rollout sampling, token entropy, and `μ` inner GRPO update steps inside a pure JAX loop with explicit keys. For a first arithmetic check, use prompts `1+1` and `2+1`, score the first answer digit against `2` or `3`, and sample fresh groups for evaluation. Log held-out mean reward, sampled KL and length rather than assuming reward improves. Then compare the two loss variants from the preceding reading.\n\n- `sample_group_rollouts(key, params, prompt_ids, group_size, max_new_tokens, step_logits_fn, eos_id, temperature=1.0)`: repeat each prompt `group_size` times, split explicit per-sample keys, sample autoregressively with `jax.lax.scan`, and return `(gen_ids, gen_mask)` of shape `[B, G, max_new_tokens]` where tokens strictly after the first `eos_id` have `gen_mask = 0`.\n- `token_entropy(logits, mask)`: return scalar mean Shannon entropy `−∑_v p_v · log p_v` over active tokens in fp32.\n- `grpo_inner_updates(params, opt_state, rollout_batch, forward_fn, tx, num_epochs=2, clip_eps=0.2, beta=0.04)`: run `num_epochs` gradient steps over the fixed rollout batch (using stored `logp_old`, `logp_ref`, `rewards`, `mask`) and return `(new_params, new_opt_state, metrics)`. Differentiate `grpo_loss` via `jax.value_and_grad(..., has_aux=True)`. The unweighted KL estimate is off-policy after the first step.\n- `filter_zero_variance_groups(rewards)`: return a boolean mask `[B]` that is `True` only when `std(rewards, axis=-1) > 1e-6`, plus the effective kept-group count.\n- `asymmetric_ppo_surrogate(logp_theta, logp_old, advantages, mask, eps_low=0.2, eps_high=0.28)`: support clip-higher (`[1 − eps_low, 1 + eps_high]`) and check how it changes the positive-advantage gradient at ratio 1.25.\n- `dr_grpo_loss(logp_theta, logp_old, logp_ref, rewards, mask, max_gen_len, clip_eps=0.2, beta=0.0)`: remove the `÷ std` difficulty bias (use `r − mean`) and remove the `1 / |y_i|` length bias (normalize by fixed `max_gen_len`). Return `(loss, metrics)` as in EX3.\n- After class: `length_by_correctness(gen_mask, rewards)` returning `(mean_len_correct, mean_len_wrong)` so you can spot rambling on failed problems.",
+      "hints_md": "- Track a boolean `finished` flag inside `lax.scan`: once a row emits `eos_id`, keep `finished = True` and append `eos_id` (or `pad_id`) with mask `0` on subsequent steps (include the first `eos_id` itself in the mask!).\n- Note: `temperature <= 0` should fall back to `jnp.argmax` (greedy); for `group_size > 1` training, use `temperature > 0` so samples differ.\n- Keep `grpo_inner_updates` pure: pass `logp_old` computed *before* epoch 0, never recomputed inside epoch 1.",
+      "done_when_md": "`GrpoLoopTest` passes against your code (`LAB_STARTER=1`): Keep `[1, 0]` but not `[1, 1]`. Include the first EOS and mask later tokens. Check entropy ln(V) on uniform logits, a positive-advantage gradient at ratio 1.25 with upper ε=0.28 but not 0.2, and a fixed Dr. GRPO divisor. Report fresh arithmetic reward and length.",
+      "starter_file": "labs/lecture_19/exercises.py",
+      "test_file": "labs/lecture_19/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::GrpoLoopTest",
+      "test_command_cwd": "labs/lecture_19",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/post/grpo.py",
+      "suggested_test_class": "GrpoLoopTest"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L19.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L19.S05",
+      "objective_ids": [
+        "L19.O1"
+      ],
+      "concept_ids": [
+        "post.policy_gradient"
+      ],
+      "prompt": "Why does subtracting a prompt-only baseline `b(x)` in REINFORCE (`(R(x, y) − b(x)) · ∇log π_θ(y|x)`) introduce *zero* bias into the policy gradient?",
+      "choices": [
+        "Because the baseline equals the sampled reward in expectation.",
+        "Because the score averages to zero at each fixed prompt.",
+        "Because stopping gradients removes any action dependence.",
+        "Because the estimator normalizes each reward by its variance."
+      ],
+      "answer_index": 1,
+      "explanation": "Since `b(x)` does not depend on `y`, it pulls outside the sum, and the score function `∇log π_θ` has exact expectation zero because probabilities sum to `1`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L19.Q02",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L19.S05",
+      "objective_ids": [
+        "L19.O1"
+      ],
+      "concept_ids": [
+        "post.policy_gradient"
+      ],
+      "prompt": "A prompt gets `G = 4` sampled completions with rewards `[1, 0, 1, 0]`. What is the RLOO (leave-one-out) advantage for the first completion (`r₁ = 1`)?",
+      "choices": [
+        "`+1/2`",
+        "`0/3`",
+        "`+3/3`",
+        "`+2/3`"
+      ],
+      "answer_index": 3,
+      "explanation": "The leave-one-out baseline for `i = 1` is `(0 + 1 + 0) / 3 = 1/3`, so `A₁ = 1 − 1/3 = +2/3 ≈ +0.667`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L19.Q03",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L19.S05",
+      "objective_ids": [
+        "L19.O1"
+      ],
+      "concept_ids": [
+        "math.probability_basics"
+      ],
+      "prompt": "A policy assigns probabilities `[0.2, 0.5, 0.3]` to three completions with rewards `[0, 1, 0]`. What is the expected reward `E[R]`?",
+      "choices": [
+        "`0.5`",
+        "`0.333`",
+        "`1.0`",
+        "`0.2`"
+      ],
+      "answer_index": 0,
+      "explanation": "`E[R] = 0.2·0 + 0.5·1 + 0.3·0 = 0.5`—the probability-weighted sum of rewards.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L19.Q01"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.probability_basics"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.probability_basics",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L19.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L19.S17",
+      "objective_ids": [
+        "L19.O2"
+      ],
+      "concept_ids": [
+        "post.policy_gradient"
+      ],
+      "prompt": "In PPO-Clip with `ε = 0.2`, a token has *negative* advantage `A_t = −1.0` and importance ratio `ρ_t = 0.6` (already pushed well below `0.8`). What is `∂/∂ρ_t [min(ρ_t · A_t, clip(ρ_t, 0.8, 1.2) · A_t)]`?",
+      "choices": [
+        "`−1.0`",
+        "`+1.0`",
+        "`0.0`",
+        "`−0.8`"
+      ],
+      "answer_index": 2,
+      "explanation": "`ρ_t · A_t = −0.6` while `0.8 · A_t = −0.8`. Since `−0.8 < −0.6`, the `min` picks the flat clipped constant `−0.8`, giving gradient `0.0`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L19.Q05",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L19.S17",
+      "objective_ids": [
+        "L19.O3"
+      ],
+      "concept_ids": [
+        "math.entropy_kl"
+      ],
+      "prompt": "In Schulman's `k3` KL estimator `exp(u) − u − 1`, what is the value of `k3` when `π_θ(y_t) = π_ref(y_t)` (so `u = 0`), and can `k3` ever be negative?",
+      "choices": [
+        "`1.0`; yes, below zero for negative u.",
+        "`0.0`; no, it is nonnegative for all u.",
+        "`0.0`; yes, below zero for positive u.",
+        "`−1.0`; yes, negative only at zero."
+      ],
+      "answer_index": 1,
+      "explanation": "At `u = 0`, `e⁰ − 0 − 1 = 0`. Because `e^u ≥ 1 + u` for all real `u`, `k3` is always non-negative.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L19.Q04"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.entropy_kl"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.entropy_kl",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L19.Q06",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L19.S17",
+      "objective_ids": [
+        "L19.O3"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr",
+        "math.entropy_kl"
+      ],
+      "prompt": "Why does `k3 = exp(u) − u − 1` with `u = log π_ref − log π_θ` equal `KL(π_θ ‖ π_ref)` in expectation when `y ~ π_θ`?",
+      "choices": [
+        "The ratio `π_ref / π_θ` has mean one under `π_θ`.",
+        "The log ratio has mean zero for any two policies.",
+        "Taking the exponential makes KL symmetric in its arguments.",
+        "A second-order Taylor expansion gives an exact identity."
+      ],
+      "answer_index": 0,
+      "explanation": "For common support, the ratio has expectation `∑ π_ref = 1`. Its contribution cancels the constant, leaving the expectation of the negative log ratio.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L19.Q04"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L19.Q07",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L19.S22",
+      "objective_ids": [
+        "L19.O2"
+      ],
+      "concept_ids": [
+        "post.policy_gradient"
+      ],
+      "prompt": "Suppose you take `μ = 1` single full-batch gradient step per rollout (`π_θ == π_old` during the forward/backward pass). How often does PPO/GRPO clipping activate?",
+      "choices": [
+        "On the highest-reward fifth of the tokens.",
+        "On every token with negative advantage.",
+        "Only on tokens that terminate a completion.",
+        "Never; every token has a ratio of one."
+      ],
+      "answer_index": 3,
+      "explanation": "When `π_θ == π_old` (and there is no train/inference log-prob mismatch), `ρ_t = 1` everywhere; clipping only fires on subsequent updates `2..μ` (or sequential minibatches).",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L19.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L19.S22",
+      "objective_ids": [
+        "L19.O3"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr"
+      ],
+      "prompt": "During GRPO on math problems with binary reward `{0, 1}`, 70% of prompts in a batch score `[0, 0, …, 0]` (too hard) or `[1, 1, …, 1]` (too easy). What happens to the policy-gradient term on those 70% of prompts?",
+      "choices": [
+        "It becomes undefined despite the variance guard.",
+        "It reinforces every completion equally.",
+        "It vanishes because every advantage is zero.",
+        "It doubles the update on all-correct groups."
+      ],
+      "answer_index": 2,
+      "explanation": "Every `r_i − μ_r = 0`, so `A_i = 0` and only the KL penalty remains. Keeping prompt difficulty in the mixed-reward zone drives productive GRPO learning.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L19.Q09",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L19.S22",
+      "objective_ids": [
+        "L19.O4"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr"
+      ],
+      "prompt": "In vanilla GRPO, dividing each completion's token-summed loss by its length `|y_i|` can accidentally make the model *longer* on wrong answers. Why?",
+      "choices": [
+        "The verifier adds a reward proportional to response length.",
+        "Longer answers reduce the penalty on each wrong-answer token.",
+        "The KL penalty automatically disappears on long responses.",
+        "The clipping window widens as the response gets longer."
+      ],
+      "answer_index": 1,
+      "explanation": "At fixed negative advantage, each active token’s surrogate gradient scales with inverse length. Dr. GRPO replaces the completion-specific divisor with a constant.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L19.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L19.S22",
+      "objective_ids": [
+        "L19.O3",
+        "L19.O4"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr"
+      ],
+      "prompt": "How does GRPO + RLVR (with full-parameter policy updates, `N = 7B`) compare in model + optimizer memory to classical RLHF-PPO (4 models of `7B`, full-parameter actor & critic), before activations and KV caches?",
+      "choices": [
+        "Both need 252 GB: GRPO retains the critic for baselines.",
+        "GRPO needs 112 GB per sample: each rollout has an actor.",
+        "GRPO needs 14 GB: only frozen weights occupy memory.",
+        "GRPO uses 126 GB, compared with 252 GB for RLHF-PPO."
+      ],
+      "answer_index": 3,
+      "explanation": "Dropping the trainable critic (`16·N`) and frozen reward model (`2·N`) leaves only trainable policy (`16·N`) + frozen ref (`2·N`) = `18·N = 126 GB` (and `~15 GB` with LoRA).",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L19.Q07"
+          },
+          {
+            "type": "correct",
+            "quiz_id": "L19.Q09"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for L19, computed with course.json gap_policy at the mastery prior (0.3). The sidecar recomputes every number dynamically.",
+    "contrasts": [
+      {
+        "segment_id": "L19.S03",
+        "question": "What is expected value of a random variable?",
+        "primary_concept_id": "math.probability_basics",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 1,
+        "contrast_delta": 4,
+        "relation": "reviewed",
+        "gap_score": 2.8,
+        "severity": "severe",
+        "response": "Severe: bridge `E[R] = ∑ p(y)·R(y)` immediately before writing the REINFORCE identity, insert two checks, and schedule a gate/warm-up before L22 (speculative decoding)."
+      },
+      {
+        "segment_id": "L19.S03",
+        "question": "How does value_and_grad work in jax.grad?",
+        "primary_concept_id": "jax.grad",
+        "probe": "conceptual",
+        "t_lec": 5,
+        "t_q": 2,
+        "contrast_delta": 3,
+        "relation": "assumed",
+        "gap_score": 1.05,
+        "severity": "moderate",
+        "response": "Moderate: review `jax.value_and_grad(loss_fn, has_aux=True)` and `stop_gradient`, insert a short bridge card and two checks."
+      },
+      {
+        "segment_id": "L19.S08",
+        "question": "What is a reference policy?",
+        "primary_concept_id": "post.dpo",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 5,
+        "contrast_delta": 0,
+        "relation": "assumed",
+        "gap_score": 0.35,
+        "severity": "minor",
+        "response": "Minor (same-tier prerequisite from L18): clarify `π_ref` (the frozen SFT anchor) vs `π_old` (the policy snapshot that generated the current rollout batch), and drop one quick check."
+      },
+      {
+        "segment_id": "L19.S13",
+        "question": "Why does GRPO normalize rewards inside a group?",
+        "primary_concept_id": "post.grpo_rlvr",
+        "probe": "conceptual",
+        "t_lec": 5,
+        "t_q": 5,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: explain that centering by `μ_r` supplies a prompt-difficulty baseline without a critic, and dividing by `σ_r` stabilizes step scale (with the outlier caveat discussed in S16)."
+      },
+      {
+        "segment_id": "L19.S16",
+        "question": "How does reward hacking affect training?",
+        "primary_concept_id": "post.verifiers_reward_design",
+        "probe": "conceptual",
+        "t_lec": 5,
+        "t_q": 5,
+        "contrast_delta": 0,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: preview that on-policy RL relentlessly finds loopholes in any proxy reward or regex parser; add a stretch card pointing to L20."
+      }
+    ]
+  },
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 49,
+    "manim": 2,
+    "paper": 6,
+    "quiz": 12,
+    "reading": 26,
+    "recap": 2,
+    "video": 18
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  }
+}

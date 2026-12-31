@@ -1,0 +1,161 @@
+[
+  {
+    "segment_id": "L01.S01",
+    "kind": "reading",
+    "title": "Orientation: four questions, four pieces of code"
+  },
+  {
+    "segment_id": "L01.S02",
+    "kind": "video",
+    "title": "Why build language models from scratch (CS336, opening)"
+  },
+  {
+    "segment_id": "L01.S03",
+    "kind": "diagram",
+    "title": "The JAX execution pipeline"
+  },
+  {
+    "segment_id": "L01.S04",
+    "kind": "reading",
+    "title": "The JAX mental model in four rules"
+  },
+  {
+    "segment_id": "L01.S05",
+    "kind": "quiz",
+    "title": "Check: tracing and pytrees"
+  },
+  {
+    "segment_id": "L01.S06",
+    "kind": "exercise",
+    "title": "Exercise 1: pytree surgery and a memory budget"
+  },
+  {
+    "segment_id": "L01.S07",
+    "kind": "video",
+    "title": "The Jacobian matrix (Grant Sanderson)"
+  },
+  {
+    "segment_id": "L01.S08",
+    "kind": "manim",
+    "title": "Animation: JVP pushes columns, VJP pulls rows"
+  },
+  {
+    "segment_id": "L01.S09",
+    "kind": "reading",
+    "title": "From the Jacobian to JVP, VJP and grad: one worked example"
+  },
+  {
+    "overlay_op_id": "OP-000001",
+    "kind": "overlay:insert_bridge_card",
+    "status": "completed",
+    "title": "Bridge: Jacobian matrix"
+  },
+  {
+    "overlay_op_id": "OP-000002",
+    "kind": "overlay:insert_pop_question",
+    "status": "completed",
+    "title": "math.jacobian.RQ1"
+  },
+  {
+    "overlay_op_id": "OP-000003",
+    "kind": "overlay:insert_pop_question",
+    "status": "completed",
+    "title": "math.jacobian.RQ2"
+  },
+  {
+    "overlay_op_id": "OP-000005",
+    "kind": "overlay:annotate_segment",
+    "status": "active",
+    "title": "note"
+  },
+  {
+    "segment_id": "L01.S10",
+    "kind": "quiz",
+    "title": "Check: one pass or a million?"
+  },
+  {
+    "segment_id": "L01.S11",
+    "kind": "exercise",
+    "title": "Exercise 2: Jacobians from first principles"
+  },
+  {
+    "segment_id": "L01.S12",
+    "kind": "break",
+    "title": "Break: stand up, then ask one question"
+  },
+  {
+    "segment_id": "L01.S13",
+    "kind": "video",
+    "title": "Why tokens? (Karpathy, opening of the tokenizer lecture)"
+  },
+  {
+    "segment_id": "L01.S14",
+    "kind": "diagram",
+    "title": "The BPE merge loop"
+  },
+  {
+    "segment_id": "L01.S15",
+    "kind": "paper",
+    "title": "Paper: BPE for subword units (Sennrich et al.)"
+  },
+  {
+    "segment_id": "L01.S16",
+    "kind": "quiz",
+    "title": "Check: one merge by hand"
+  },
+  {
+    "segment_id": "L01.S17",
+    "kind": "exercise",
+    "title": "Exercise 3: a byte-level BPE tokenizer"
+  },
+  {
+    "segment_id": "L01.S18",
+    "kind": "video",
+    "title": "Napkin math for LLMs (CS336, resource accounting)"
+  },
+  {
+    "segment_id": "L01.S19",
+    "kind": "diagram",
+    "title": "Where training memory goes: 16 bytes per parameter"
+  },
+  {
+    "segment_id": "L01.S20",
+    "kind": "paper",
+    "title": "Paper: where did all the memory go? (ZeRO)"
+  },
+  {
+    "segment_id": "L01.S21",
+    "kind": "paper",
+    "title": "Paper: 6·N FLOPs per training token (Kaplan et al.)"
+  },
+  {
+    "segment_id": "L01.S22",
+    "kind": "manim",
+    "title": "Animation: the roofline"
+  },
+  {
+    "segment_id": "L01.S23",
+    "kind": "reading",
+    "title": "The roofline in three numbers"
+  },
+  {
+    "segment_id": "L01.S24",
+    "kind": "quiz",
+    "title": "Check: price a 7B model"
+  },
+  {
+    "segment_id": "L01.S25",
+    "kind": "exercise",
+    "title": "Exercise 4: FLOPs, intensity and a roofline analyzer"
+  },
+  {
+    "segment_id": "L01.S26",
+    "kind": "quiz",
+    "title": "Exit check: roofline and a stretch"
+  },
+  {
+    "segment_id": "L01.S27",
+    "kind": "recap",
+    "title": "Recap and the bridge to Lecture 2"
+  }
+]

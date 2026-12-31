@@ -1,0 +1,3510 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "generated_date": "2026-12-31",
+  "verification_policy": "Reviewed URL inventory for this course. Each entry records its verification method and date (arXiv API/HTML, YouTube oEmbed HTTP 200, or direct HTTP GET). Every YouTube entry stores the oEmbed title and channel verbatim; suggested watch windows in lectures are marked window_verified=true when checked against video chapter/transcript timestamps (34/77) and window_verified=false when editorial (43/77). The conformance test fails if a lecture or concept-graph URL is not listed here.",
+  "counts": {
+    "total": 265,
+    "book": 8,
+    "doc": 62,
+    "paper": 49,
+    "playlist": 3,
+    "repo": 12,
+    "video": 131,
+    "used_by_course": 192
+  },
+  "sources": [
+    {
+      "source_id": "R.web.cs336-stanford-edu",
+      "url": "https://cs336.stanford.edu/",
+      "title": "Stanford CS336 Canonical Website",
+      "kind": "doc",
+      "group": "university_courses",
+      "authors": "Percy Liang & Tatsunori Hashimoto (Stanford CS336)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L01",
+        "L08",
+        "L24"
+      ]
+    },
+    {
+      "source_id": "R.web.stanford-cs336-github-io-spring2025",
+      "url": "https://stanford-cs336.github.io/spring2025/",
+      "title": "Stanford CS336 Spring 2025 Syllabus",
+      "kind": "doc",
+      "group": "university_courses",
+      "authors": "Percy Liang & Tatsunori Hashimoto (Stanford CS336)",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.github-com-stanford-cs336-spring2025-lectures",
+      "url": "https://github.com/stanford-cs336/spring2025-lectures",
+      "title": "CS336 Spring 2025 Lectures GitHub",
+      "kind": "repo",
+      "group": "university_courses",
+      "authors": "Percy Liang & Tatsunori Hashimoto (Stanford CS336)",
+      "verification": "Verified via GitHub repository URL check on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.github-com-stanford-cs336-lectures",
+      "url": "https://github.com/stanford-cs336/lectures",
+      "title": "CS336 Main Lectures GitHub",
+      "kind": "repo",
+      "group": "university_courses",
+      "authors": "Percy Liang & Tatsunori Hashimoto (Stanford CS336)",
+      "verification": "Verified via GitHub repository URL check on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.cs336-playlist",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_",
+      "title": "Stanford CS336 Spring 2025 Official YouTube Playlist (Stanford Online)",
+      "kind": "playlist",
+      "group": "university_courses",
+      "channel": "Stanford Online",
+      "verification": "Verified via YouTube playlist URL check on 2026-12-30",
+      "used_in": [
+        "L01",
+        "L05",
+        "L06",
+        "L07",
+        "L08",
+        "L09",
+        "L11",
+        "L12",
+        "L13",
+        "L15",
+        "L16",
+        "L18",
+        "L19",
+        "L21",
+        "L22",
+        "L23",
+        "L24"
+      ]
+    },
+    {
+      "source_id": "R.ytpl.PLoROMvodv4rMqXOcazWaTUHhq-yembLCV",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rMqXOcazWaTUHhq-yembLCV",
+      "title": "Stanford CS336 Official YouTube Playlist (Alternate / Archive)",
+      "kind": "playlist",
+      "group": "university_courses",
+      "channel": "Stanford Online",
+      "verification": "Verified via YouTube playlist URL check on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.SQ3fZ1sAqXI",
+      "url": "https://www.youtube.com/watch?v=SQ3fZ1sAqXI",
+      "title": "Stanford CS336 Language Modeling from Scratch | Spring 2025 | Lecture 1: Overview and Tokenization",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "SQ3fZ1sAqXI",
+      "channel": "Stanford Online",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L01"
+      ]
+    },
+    {
+      "source_id": "R.yt.tc0s_LWfRFk",
+      "url": "https://www.youtube.com/watch?v=tc0s_LWfRFk",
+      "title": "CS336 | Overview 3/5 | Scaling Laws: How to Spend a Compute Budget",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "tc0s_LWfRFk",
+      "channel": "CatDataING",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L08"
+      ]
+    },
+    {
+      "source_id": "R.yt.TE-z28zk8eU",
+      "url": "https://www.youtube.com/watch?v=TE-z28zk8eU",
+      "title": "Stanford University CS336 2025 Lecture 11 Application of Scaling Laws in Large Language Models and",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "TE-z28zk8eU",
+      "channel": "Learn by Doing with Steven",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L08"
+      ]
+    },
+    {
+      "source_id": "R.yt.-HYY03CZaTY",
+      "url": "https://www.youtube.com/watch?v=-HYY03CZaTY",
+      "title": "Stanford CS336 Lecture 6: Mastering GPU Programming Models, Performance, and Triton Kernels",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "-HYY03CZaTY",
+      "channel": "Learn by Doing with Steven",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.web-stanford-edu-class-cs224n",
+      "url": "https://web.stanford.edu/class/cs224n/",
+      "title": "Stanford CS224N Official Course Website",
+      "kind": "doc",
+      "group": "university_courses",
+      "authors": "Stanford CS224N Staff",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.web-stanford-edu-class-archive-cs-cs224n-cs224n-1246",
+      "url": "https://web.stanford.edu/class/archive/cs/cs224n/cs224n.1246/",
+      "title": "Stanford CS224N Spring 2024 Archive (Slides & Handouts)",
+      "kind": "doc",
+      "group": "university_courses",
+      "authors": "Stanford CS224N Staff",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.ytpl.PLoROMvodv4rOSH4v6133s9LFPRH3EmbmJ",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOSH4v6133s9LFPRH3EmbmJ",
+      "title": "Stanford CS224N Official YouTube Playlist (Stanford Online)",
+      "kind": "playlist",
+      "group": "university_courses",
+      "channel": "Stanford Online",
+      "verification": "Verified via YouTube playlist URL check on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.rmVRLeJRkl4",
+      "url": "https://www.youtube.com/watch?v=rmVRLeJRkl4",
+      "title": "Stanford CS224N: NLP with Deep Learning | Winter 2021 | Lecture 1 - Intro & Word Vectors",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "rmVRLeJRkl4",
+      "channel": "Stanford Online",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.isPiE-DBagM",
+      "url": "https://www.youtube.com/watch?v=isPiE-DBagM",
+      "title": "Lecture 5: Backpropagation and Project Advice",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "isPiE-DBagM",
+      "channel": "Stanford University School of Engineering",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L04",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.gikgqf_7_YY",
+      "url": "https://www.youtube.com/watch?v=gikgqf_7_YY",
+      "title": "[DSBA]CS224N-14.Transformers and Self-Attention for Generative Models",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "gikgqf_7_YY",
+      "channel": "서울대학교 산업공학과 DSBA 연구실",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.OQQ-W_63UgQ",
+      "url": "https://www.youtube.com/watch?v=OQQ-W_63UgQ",
+      "title": "Lecture 1 | Natural Language Processing with Deep Learning",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "OQQ-W_63UgQ",
+      "channel": "Stanford University School of Engineering",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.ERibwqs9p38",
+      "url": "https://www.youtube.com/watch?v=ERibwqs9p38",
+      "title": "Lecture 2 | Word Vector Representations: word2vec",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "ERibwqs9p38",
+      "channel": "Stanford University School of Engineering",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.www-phontron-com-class-anlp-fall2024",
+      "url": "https://www.phontron.com/class/anlp-fall2024/",
+      "title": "CMU 11-711 Fall 2024 Course Website",
+      "kind": "doc",
+      "group": "university_courses",
+      "authors": "Graham Neubig (CMU 11-711)",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.www-phontron-com-class-anlp2024",
+      "url": "https://www.phontron.com/class/anlp2024/",
+      "title": "CMU 11-711 Spring 2024 Course Website",
+      "kind": "doc",
+      "group": "university_courses",
+      "authors": "Graham Neubig (CMU 11-711)",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.MM48kc5Zq8A",
+      "url": "https://www.youtube.com/watch?v=MM48kc5Zq8A",
+      "title": "CMU Advanced NLP Fall 2024 (1): Introduction to NLP",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "MM48kc5Zq8A",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.111E7iaRgY4",
+      "url": "https://www.youtube.com/watch?v=111E7iaRgY4",
+      "title": "CMU Advanced NLP Fall 2024 (3): Language and Sequence Modeling",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "111E7iaRgY4",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L03",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.vlAIa1eZVR4",
+      "url": "https://www.youtube.com/watch?v=vlAIa1eZVR4",
+      "title": "CMU Advanced NLP Fall 2024 (4): Attention and Transformers",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "vlAIa1eZVR4",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L02"
+      ]
+    },
+    {
+      "source_id": "R.yt.2oO8dQwT0ek",
+      "url": "https://www.youtube.com/watch?v=2oO8dQwT0ek",
+      "title": "CMU Advanced NLP Fall 2024 (5): Pre-training and Pre-trained Models",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "2oO8dQwT0ek",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L08"
+      ]
+    },
+    {
+      "source_id": "R.yt.iWcGS0gCL1E",
+      "url": "https://www.youtube.com/watch?v=iWcGS0gCL1E",
+      "title": "CMU Advanced NLP Fall 2024 (6): Instruction Tuning",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "iWcGS0gCL1E",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L17",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.1Faf1cTe3T8",
+      "url": "https://www.youtube.com/watch?v=1Faf1cTe3T8",
+      "title": "CMU Advanced NLP Fall 2024 (7): Prompting and Complex Reasoning",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "1Faf1cTe3T8",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.E4Rg4qTw4xw",
+      "url": "https://www.youtube.com/watch?v=E4Rg4qTw4xw",
+      "title": "CMU Advanced NLP Fall 2024 (14): Ensembling and Mixture of Experts",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "E4Rg4qTw4xw",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L15",
+        "L23",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.a3SjRsqV9ZA",
+      "url": "https://www.youtube.com/watch?v=a3SjRsqV9ZA",
+      "title": "CMU Advanced NLP Fall 2024 (15): Tool Use and LLM Agent Basics",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "a3SjRsqV9ZA",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.Mpg1YJfAEH0",
+      "url": "https://www.youtube.com/watch?v=Mpg1YJfAEH0",
+      "title": "CMU Advanced NLP Spring 2025 (16): Parallelism and Scaling",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "Mpg1YJfAEH0",
+      "channel": "Sean Welleck",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L13",
+        "L14",
+        "L15",
+        "L16"
+      ]
+    },
+    {
+      "source_id": "R.yt.IwEYCbdgJ9U",
+      "url": "https://www.youtube.com/watch?v=IwEYCbdgJ9U",
+      "title": "CMU Advanced NLP 2024 (18): Knowledge and Language Models",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "IwEYCbdgJ9U",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.Wx14aetaxd4",
+      "url": "https://www.youtube.com/watch?v=Wx14aetaxd4",
+      "title": "CMU Advanced NLP 2021 (22): Reinforcement Learning and Structured Learning Algorithms",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "Wx14aetaxd4",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L19"
+      ]
+    },
+    {
+      "source_id": "R.yt.qUAkjz3-VFg",
+      "url": "https://www.youtube.com/watch?v=qUAkjz3-VFg",
+      "title": "CMU Advanced NLP Spring 2025 (6): Pretraining",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "qUAkjz3-VFg",
+      "channel": "Sean Welleck",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.pTjNV5C_B3c",
+      "url": "https://www.youtube.com/watch?v=pTjNV5C_B3c",
+      "title": "CMU Advanced NLP Fall 2025 (6): Pretraining",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "pTjNV5C_B3c",
+      "channel": "Sean Welleck",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.KLJ3EEo8aPU",
+      "url": "https://www.youtube.com/watch?v=KLJ3EEo8aPU",
+      "title": "CMU Advanced NLP 2024 (8): Fine-tuning and Instruction Tuning",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "KLJ3EEo8aPU",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L17"
+      ]
+    },
+    {
+      "source_id": "R.yt.hCnKbwPntrE",
+      "url": "https://www.youtube.com/watch?v=hCnKbwPntrE",
+      "title": "CMU Advanced NLP Fall 2024 (8): Reinforcement Learning and Human Feedback",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "hCnKbwPntrE",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L18",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.NX0l1M0NWPM",
+      "url": "https://www.youtube.com/watch?v=NX0l1M0NWPM",
+      "title": "CMU Advanced NLP 2024 (12): Reinforcement Learning",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "NX0l1M0NWPM",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L18"
+      ]
+    },
+    {
+      "source_id": "R.yt.KfQaYk4k9eM",
+      "url": "https://www.youtube.com/watch?v=KfQaYk4k9eM",
+      "title": "CMU Advanced NLP Fall 2024 (10): Retrieval and RAG",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "KfQaYk4k9eM",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.DvVGkj4zhVU",
+      "url": "https://www.youtube.com/watch?v=DvVGkj4zhVU",
+      "title": "CMU Advanced NLP Fall 2024 (11): Distillation, Quantization, and Pruning",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "DvVGkj4zhVU",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L22",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.t_FZAGUjbks",
+      "url": "https://www.youtube.com/watch?v=t_FZAGUjbks",
+      "title": "CMU Advanced NLP Fall 2024 (13): Long Sequence Models",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "t_FZAGUjbks",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L23",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.iEinTXrwK8A",
+      "url": "https://www.youtube.com/watch?v=iEinTXrwK8A",
+      "title": "CMU Advanced NLP Fall 2024 (17): Evaluation and Multimodal",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "iEinTXrwK8A",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L24"
+      ]
+    },
+    {
+      "source_id": "R.yt.0s1gZe_BcQ0",
+      "url": "https://www.youtube.com/watch?v=0s1gZe_BcQ0",
+      "title": "CMU Advanced NLP Fall 2024 (22): From Decoding to Meta Generation  Inference Time Algorithms for LMs",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "0s1gZe_BcQ0",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L20"
+      ]
+    },
+    {
+      "source_id": "R.yt.JEcmCFP5a8M",
+      "url": "https://www.youtube.com/watch?v=JEcmCFP5a8M",
+      "title": "CMU Advanced NLP 2021 (11): Interpreting and Debugging NLP Models",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "JEcmCFP5a8M",
+      "channel": "Graham Neubig",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L24"
+      ]
+    },
+    {
+      "source_id": "R.web.www-youtube-com-neubig",
+      "url": "https://www.youtube.com/@neubig",
+      "title": "CMU CS 11-711: Advanced Natural Language Processing",
+      "kind": "doc",
+      "group": "university_courses",
+      "authors": "Graham Neubig (CMU 11-711)",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.deep-learning-alchemy-github-io",
+      "url": "https://deep-learning-alchemy.github.io/",
+      "title": "Stanford CS 312: Deep Learning Alchemy (Official Course Website & Syllabus)",
+      "kind": "doc",
+      "group": "university_courses",
+      "authors": "Tatsunori Hashimoto & Suhas Kotha (Stanford CS312)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L05",
+        "L06",
+        "L08",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.www-youtube-com-shorts-ff8fmz0-w8",
+      "url": "https://www.youtube.com/shorts/_ff8fMz0-w8",
+      "title": "Stanford CS312 Lecture 1: Deep Learning Optimization Reality vs Convex Intuition (Tatsunori Hashimoto & Suhas Kotha)",
+      "kind": "doc",
+      "group": "university_courses",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.hW8PLg3Hitk",
+      "url": "https://www.youtube.com/watch?v=hW8PLg3Hitk",
+      "title": "Session 1: LLM Scaling and the Role of Synthetic Data",
+      "kind": "video",
+      "group": "university_courses",
+      "youtube_id": "hW8PLg3Hitk",
+      "channel": "Columbia Engineering",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L08",
+        "L17"
+      ]
+    },
+    {
+      "source_id": "R.yt.xmkSf5IS-zw",
+      "url": "https://www.youtube.com/watch?v=xmkSf5IS-zw",
+      "title": "How GPT, Claude, and Gemini are actually trained and served – Reiner Pope",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "xmkSf5IS-zw",
+      "channel": "Dwarkesh Patel",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L01",
+        "L09",
+        "L13",
+        "L21",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.oIk3R-sMX5o",
+      "url": "https://www.youtube.com/watch?v=oIk3R-sMX5o",
+      "title": "Chip design from the bottom up – Reiner Pope",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "oIk3R-sMX5o",
+      "channel": "Dwarkesh Patel",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L09"
+      ]
+    },
+    {
+      "source_id": "R.yt.7Ph9i1KYHxY",
+      "url": "https://www.youtube.com/watch?v=7Ph9i1KYHxY",
+      "title": "Reiner Pope (MatX): Designing AI Chips From First Principles for LLMs",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "7Ph9i1KYHxY",
+      "channel": "Semi Doped",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L09"
+      ]
+    },
+    {
+      "source_id": "R.yt.qvrdCpLPbuQ",
+      "url": "https://www.youtube.com/watch?v=qvrdCpLPbuQ",
+      "title": "Reiner Pope of MatX on accelerating AI with transformer-optimized chips",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "qvrdCpLPbuQ",
+      "channel": "Stripe",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L16"
+      ]
+    },
+    {
+      "source_id": "R.yt.DzeTDFwGcIs",
+      "url": "https://www.youtube.com/watch?v=DzeTDFwGcIs",
+      "title": "Systolic Arrays Explained: How AI Chips Work",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "DzeTDFwGcIs",
+      "channel": "CodeLucky",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L09"
+      ]
+    },
+    {
+      "source_id": "R.web.jax-ml-github-io-scaling-book",
+      "url": "https://jax-ml.github.io/scaling-book/",
+      "title": "How to Scale Your Model: A Systems View of LLMs on TPUs",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Jacob Austin et al. (Google DeepMind)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L01"
+      ]
+    },
+    {
+      "source_id": "R.web.github-com-jax-ml-scaling-book",
+      "url": "https://github.com/jax-ml/scaling-book",
+      "title": "How to Scale Your Model: A Systems View of LLMs on TPUs",
+      "kind": "repo",
+      "group": "scaling_and_systems",
+      "authors": "Jacob Austin et al. (Google DeepMind)",
+      "verification": "Verified via GitHub repository URL check on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.jax-ml-github-io-scaling-book-roofline",
+      "url": "https://jax-ml.github.io/scaling-book/roofline/",
+      "title": "Intro to Rooflines (All About Rooflines)",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Jacob Austin et al. (Google DeepMind)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L01",
+        "L08",
+        "L09",
+        "L10",
+        "L11",
+        "L21",
+        "L24",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.jax-ml-github-io-scaling-book-tpus",
+      "url": "https://jax-ml.github.io/scaling-book/tpus/",
+      "title": "All About TPUs",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Jacob Austin et al. (Google DeepMind)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L09",
+        "L11",
+        "L13",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.jax-ml-github-io-scaling-book-sharding",
+      "url": "https://jax-ml.github.io/scaling-book/sharding/",
+      "title": "Sharded Matrices and How to Multiply Them",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Jacob Austin et al. (Google DeepMind)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L13",
+        "L14",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.jax-ml-github-io-scaling-book-transformers",
+      "url": "https://jax-ml.github.io/scaling-book/transformers/",
+      "title": "Transformers (FLOPs, Params & KV-Cache Math)",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Jacob Austin et al. (Google DeepMind)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L01",
+        "L02",
+        "L04",
+        "L05",
+        "L07",
+        "L09",
+        "L21",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.jax-ml-github-io-scaling-book-training",
+      "url": "https://jax-ml.github.io/scaling-book/training/",
+      "title": "Training (DP, FSDP, TP, PP)",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Jacob Austin et al. (Google DeepMind)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L03",
+        "L12",
+        "L13",
+        "L14",
+        "L15",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.jax-ml-github-io-scaling-book-applied-training",
+      "url": "https://jax-ml.github.io/scaling-book/applied-training/",
+      "title": "Training LLaMA 3 on TPUs",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Jacob Austin et al. (Google DeepMind)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L15",
+        "L16"
+      ]
+    },
+    {
+      "source_id": "R.web.jax-ml-github-io-scaling-book-training-llama",
+      "url": "https://jax-ml.github.io/scaling-book/training-llama/",
+      "title": "Training LLaMA 3 on TPUs",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Jacob Austin et al. (Google DeepMind)",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.jax-ml-github-io-scaling-book-inference",
+      "url": "https://jax-ml.github.io/scaling-book/inference/",
+      "title": "All About Transformer Inference",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Jacob Austin et al. (Google DeepMind)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L20",
+        "L21",
+        "L22",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.jax-ml-github-io-scaling-book-applied-inference",
+      "url": "https://jax-ml.github.io/scaling-book/applied-inference/",
+      "title": "Serving LLaMA 3-70B on TPUs",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Jacob Austin et al. (Google DeepMind)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L21",
+        "L22"
+      ]
+    },
+    {
+      "source_id": "R.web.jax-ml-github-io-scaling-book-serving-llama",
+      "url": "https://jax-ml.github.io/scaling-book/serving-llama/",
+      "title": "Serving LLaMA 3-70B on TPUs",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Jacob Austin et al. (Google DeepMind)",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.jax-ml-github-io-scaling-book-profiling",
+      "url": "https://jax-ml.github.io/scaling-book/profiling/",
+      "title": "How to Profile TPU Programs",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Jacob Austin et al. (Google DeepMind)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L09",
+        "L11",
+        "L16",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.jax-ml-github-io-scaling-book-jax-stuff",
+      "url": "https://jax-ml.github.io/scaling-book/jax-stuff/",
+      "title": "All About JAX (Programming TPUs in JAX / shard_map)",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Jacob Austin et al. (Google DeepMind)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L12",
+        "L14",
+        "L16"
+      ]
+    },
+    {
+      "source_id": "R.web.jax-ml-github-io-scaling-book-jax",
+      "url": "https://jax-ml.github.io/scaling-book/jax/",
+      "title": "All About JAX (Programming TPUs in JAX / shard_map)",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Jacob Austin et al. (Google DeepMind)",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.jax-ml-github-io-scaling-book-conclusion",
+      "url": "https://jax-ml.github.io/scaling-book/conclusion/",
+      "title": "Conclusions and Further Reading",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Jacob Austin et al. (Google DeepMind)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L24",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.jax-ml-github-io-scaling-book-gpus",
+      "url": "https://jax-ml.github.io/scaling-book/gpus/",
+      "title": "How to Think About GPUs",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Jacob Austin et al. (Google DeepMind)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L09",
+        "L11",
+        "L13",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.Xpr8D6LeAtw",
+      "url": "https://www.youtube.com/watch?v=Xpr8D6LeAtw",
+      "title": "Lecture 1: Building LLMs from scratch: Series introduction",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "Xpr8D6LeAtw",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.NLn4eetGmf8",
+      "url": "https://www.youtube.com/watch?v=NLn4eetGmf8",
+      "title": "Lecture 4: What are transformers?",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "NLn4eetGmf8",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.z9fgKz1Drlc",
+      "url": "https://www.youtube.com/watch?v=z9fgKz1Drlc",
+      "title": "Lecture 6: Stages of building an LLM from Scratch",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "z9fgKz1Drlc",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.fKd8s29e-l4",
+      "url": "https://www.youtube.com/watch?v=fKd8s29e-l4",
+      "title": "Lecture 8: The GPT Tokenizer: Byte Pair Encoding",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "fKd8s29e-l4",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L01"
+      ]
+    },
+    {
+      "source_id": "R.yt.s8mskq-nzec",
+      "url": "https://www.youtube.com/watch?v=s8mskq-nzec",
+      "title": "Self Attention Mechanism - Handwritten from scratch",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "s8mskq-nzec",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt._xH-jXNFRjA",
+      "url": "https://www.youtube.com/watch?v=_xH-jXNFRjA",
+      "title": "Build LLMs from scratch 20 minutes summary",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "_xH-jXNFRjA",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.QWNxQIq0hMo",
+      "url": "https://www.youtube.com/watch?v=QWNxQIq0hMo",
+      "title": "Build DeepSeek from Scratch: Series Introduction",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "QWNxQIq0hMo",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.NlDQUj1olXM",
+      "url": "https://www.youtube.com/watch?v=NlDQUj1olXM",
+      "title": "Multi-Head Latent Attention From Scratch | One of the major DeepSeek innovation",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "NlDQUj1olXM",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L23",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.mIaWmJVrMpc",
+      "url": "https://www.youtube.com/watch?v=mIaWmJVrMpc",
+      "title": "Multi-Head Latent Attention Coded from Scratch in Python",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "mIaWmJVrMpc",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.v7U21meXd6Y",
+      "url": "https://www.youtube.com/watch?v=v7U21meXd6Y",
+      "title": "Mixture of Experts (MoE) Introduction",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "v7U21meXd6Y",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.78zic2E8DRU",
+      "url": "https://www.youtube.com/watch?v=78zic2E8DRU",
+      "title": "Build Deep Seek from Scratch 20 minute summary",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "78zic2E8DRU",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L23"
+      ]
+    },
+    {
+      "source_id": "R.yt.k2QEElQ9eeM",
+      "url": "https://www.youtube.com/watch?v=k2QEElQ9eeM",
+      "title": "Lecture 1 - Reasoning LLMs from Scratch - Series Introduction",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "k2QEElQ9eeM",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.fZNNqcN_UQM",
+      "url": "https://www.youtube.com/watch?v=fZNNqcN_UQM",
+      "title": "Lecture 2 - Chain of Thought Reasoning | Reasoning LLMs from Scratch Series",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "fZNNqcN_UQM",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.3inJ9dMeqCM",
+      "url": "https://www.youtube.com/watch?v=3inJ9dMeqCM",
+      "title": "Lecture 4 - Reinforcement Learning - Basics | Reasoning LLMs from Scratch",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "3inJ9dMeqCM",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L18"
+      ]
+    },
+    {
+      "source_id": "R.yt.a1HiRKBW38E",
+      "url": "https://www.youtube.com/watch?v=a1HiRKBW38E",
+      "title": "Lecture 11 - Function Approximation Methods|Reinforcement Learning Phase|Reasoning LLMs from Scratch",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "a1HiRKBW38E",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.HEgGCRSVKqM",
+      "url": "https://www.youtube.com/watch?v=HEgGCRSVKqM",
+      "title": "Lecture 18 - Proximal Policy Optimization|Reinforcement Learning Phase | Reasoning LLMs from Scratch",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "HEgGCRSVKqM",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L19",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.wEa9CmWPWoU",
+      "url": "https://www.youtube.com/watch?v=wEa9CmWPWoU",
+      "title": "GRPO Explained under 40 Minutes",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "wEa9CmWPWoU",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L19"
+      ]
+    },
+    {
+      "source_id": "R.yt.T54EqTCJZR0",
+      "url": "https://www.youtube.com/watch?v=T54EqTCJZR0",
+      "title": "Lecture 20 -GRPO |Reinforcement Learning Phase|Reasoning LLMs from Scratch",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "T54EqTCJZR0",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L19"
+      ]
+    },
+    {
+      "source_id": "R.yt.eoquuWALXKA",
+      "url": "https://www.youtube.com/watch?v=eoquuWALXKA",
+      "title": "Lecture 21 - Build your first Reasoning Model using GRPO | Reasoning LLMs from Scratch",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "eoquuWALXKA",
+      "channel": "Vizuara",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L20"
+      ]
+    },
+    {
+      "source_id": "R.web.huggingface-co-spaces-nanotron-ultrascale-playbook",
+      "url": "https://huggingface.co/spaces/nanotron/ultrascale-playbook",
+      "title": "The Ultra-Scale Playbook: Training LLMs on GPU Clusters (Hugging Face)",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Hugging Face (Nanotron Team)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L12",
+        "L13",
+        "L15",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.huggingface-co-spaces-nanotron-ultrascale-playbook-tree-main",
+      "url": "https://huggingface.co/spaces/nanotron/ultrascale-playbook/tree/main",
+      "title": "The Ultra-Scale Playbook: Training LLMs on GPU Clusters (Hugging Face)",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Hugging Face (Nanotron Team)",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.github-com-gpu-mode-lectures",
+      "url": "https://github.com/gpu-mode/lectures",
+      "title": "GPU-MODE Open-Source Lecture Repository",
+      "kind": "repo",
+      "group": "scaling_and_systems",
+      "authors": "GPU-MODE Community",
+      "verification": "Verified via GitHub repository URL check on 2026-12-30",
+      "used_in": [
+        "L11"
+      ]
+    },
+    {
+      "source_id": "R.web.www-youtube-com-gpumode",
+      "url": "https://www.youtube.com/@GPUMODE",
+      "title": "GPU-MODE Open-Source Lecture Repository",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "GPU-MODE Community",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.maven-com-rajat-dandekar-distributed-training-and-inference",
+      "url": "https://maven.com/rajat-dandekar/distributed-training-and-inference",
+      "title": "Maven: Distributed Training and Inference — The 5D Parallelism Workshop",
+      "kind": "doc",
+      "group": "scaling_and_systems",
+      "authors": "Rajat Dandekar (Maven)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L15"
+      ]
+    },
+    {
+      "source_id": "R.yt.1E8GDR8QXKw",
+      "url": "https://www.youtube.com/watch?v=1E8GDR8QXKw",
+      "title": "Lecture 48: The Ultra Scale Playbook",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "1E8GDR8QXKw",
+      "channel": "GPU MODE",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L13"
+      ]
+    },
+    {
+      "source_id": "R.yt.zEuwuCTEf_0",
+      "url": "https://www.youtube.com/watch?v=zEuwuCTEf_0",
+      "title": "Lecture 12: Flash Attention",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "zEuwuCTEf_0",
+      "channel": "GPU MODE",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L10",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.ws7angQYIxI",
+      "url": "https://www.youtube.com/watch?v=ws7angQYIxI",
+      "title": "Lecture 13: Ring Attention",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "ws7angQYIxI",
+      "channel": "GPU MODE",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L15",
+        "L23",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.DdTsX6DQk24",
+      "url": "https://www.youtube.com/watch?v=DdTsX6DQk24",
+      "title": "Lecture 14: Practitioners Guide to Triton",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "DdTsX6DQk24",
+      "channel": "GPU MODE",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L11"
+      ]
+    },
+    {
+      "source_id": "R.yt.njgow_zaJMw",
+      "url": "https://www.youtube.com/watch?v=njgow_zaJMw",
+      "title": "Lecture 29: Triton Internals",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "njgow_zaJMw",
+      "channel": "GPU MODE",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L11"
+      ]
+    },
+    {
+      "source_id": "R.yt.4jQTb6sRGLg",
+      "url": "https://www.youtube.com/watch?v=4jQTb6sRGLg",
+      "title": "Lecture 50: A learning journey CUDA, Triton, Flash Attention",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "4jQTb6sRGLg",
+      "channel": "GPU MODE",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L10"
+      ]
+    },
+    {
+      "source_id": "R.yt.Cl2B_hmg4gA",
+      "url": "https://www.youtube.com/watch?v=Cl2B_hmg4gA",
+      "title": "Lecture 75 [ScaleML Series] GPU Programming Fundamentals + ThunderKittens",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "Cl2B_hmg4gA",
+      "channel": "GPU MODE",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L09",
+        "L11",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.ZIEq-WTquy4",
+      "url": "https://www.youtube.com/watch?v=ZIEq-WTquy4",
+      "title": "How FlashAttention 4 Works",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "ZIEq-WTquy4",
+      "channel": "GPU MODE",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L10"
+      ]
+    },
+    {
+      "source_id": "R.yt.EoePOh9bTKs",
+      "url": "https://www.youtube.com/watch?v=EoePOh9bTKs",
+      "title": "Enabling Lightweight, High-Performance FSDP With NVIDIA GPU - J. Chang CN, C. Ye, X. Chen & S. Lym",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "EoePOh9bTKs",
+      "channel": "PyTorch Foundation",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L16"
+      ]
+    },
+    {
+      "source_id": "R.yt.MO_CESBOXgo",
+      "url": "https://www.youtube.com/watch?v=MO_CESBOXgo",
+      "title": "Efficient Large-Scale Language Model Training on GPU Clusters",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "MO_CESBOXgo",
+      "channel": "Databricks",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L14"
+      ]
+    },
+    {
+      "source_id": "R.yt.RZTQHVIcQt8",
+      "url": "https://www.youtube.com/watch?v=RZTQHVIcQt8",
+      "title": "Ultra Scale Playbook - Part 1",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "RZTQHVIcQt8",
+      "channel": "West Coast Machine Learning",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L12",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.og8Y6z2xC0I",
+      "url": "https://www.youtube.com/watch?v=og8Y6z2xC0I",
+      "title": "The Ultra-Scale Playbook: Training LLMs on GPU Clusters",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "og8Y6z2xC0I",
+      "channel": "ThomWolf",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L15"
+      ]
+    },
+    {
+      "source_id": "R.yt.Yba-Q3jDHE8",
+      "url": "https://www.youtube.com/watch?v=Yba-Q3jDHE8",
+      "title": "Architecting 10-Million-Token Contexts: Ring Attention & Distributed AI Systems",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "Yba-Q3jDHE8",
+      "channel": "Parag Dhawan",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L15"
+      ]
+    },
+    {
+      "source_id": "R.yt.5G4ymk-JuF4",
+      "url": "https://www.youtube.com/watch?v=5G4ymk-JuF4",
+      "title": "How distributed LLM training actually works (DDP, FSDP)",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "5G4ymk-JuF4",
+      "channel": "Crusoe AI",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L13"
+      ]
+    },
+    {
+      "source_id": "R.yt.-K3bZYHYHEA",
+      "url": "https://www.youtube.com/watch?v=-K3bZYHYHEA",
+      "title": "Part 1: Welcome to the Distributed Data Parallel (DDP) Tutorial Series",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "-K3bZYHYHEA",
+      "channel": "PyTorch Foundation",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.1t7kIy3ls7I",
+      "url": "https://www.youtube.com/watch?v=1t7kIy3ls7I",
+      "title": "Distributed Training Explained: DDP, Tensor Parallelism, Pipeline Parallelism & FSDP #genai #AI #LLM",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "1t7kIy3ls7I",
+      "channel": "AI Learning Hub",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L14"
+      ]
+    },
+    {
+      "source_id": "R.yt.YG_ixA_ZuHI",
+      "url": "https://www.youtube.com/watch?v=YG_ixA_ZuHI",
+      "title": "AI Interview Q37: Training an LLM on 16,000 GPUs: FSDP, tensor or pipeline? (full video)",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "YG_ixA_ZuHI",
+      "channel": "AI in 60 Seconds",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L15"
+      ]
+    },
+    {
+      "source_id": "R.yt.mmsa4wDsiy0",
+      "url": "https://www.youtube.com/watch?v=mmsa4wDsiy0",
+      "title": "Fine-Tuning with Axolotl",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "mmsa4wDsiy0",
+      "channel": "Hamel Husain",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L17"
+      ]
+    },
+    {
+      "source_id": "R.yt.CKamabikBNs",
+      "url": "https://www.youtube.com/watch?v=CKamabikBNs",
+      "title": "How to Reduce LLM Latency",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "CKamabikBNs",
+      "channel": "Hamel Husain",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L21",
+        "L22"
+      ]
+    },
+    {
+      "source_id": "R.yt.bCz4OMemCcA",
+      "url": "https://www.youtube.com/watch?v=bCz4OMemCcA",
+      "title": "Attention is all you need (Transformer) - Model explanation (including math), Inference and Training",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "bCz4OMemCcA",
+      "channel": "Umar Jamil",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L02"
+      ]
+    },
+    {
+      "source_id": "R.yt.ISNdQcPhsts",
+      "url": "https://www.youtube.com/watch?v=ISNdQcPhsts",
+      "title": "Coding a Transformer from scratch on PyTorch, with full explanation, training and inference.",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "ISNdQcPhsts",
+      "channel": "Umar Jamil",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.Mn_9W1nCFLo",
+      "url": "https://www.youtube.com/watch?v=Mn_9W1nCFLo",
+      "title": "LLaMA explained: KV-Cache, Rotary Positional Embedding, RMS Norm, Grouped Query Attention, SwiGLU",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "Mn_9W1nCFLo",
+      "channel": "Umar Jamil",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L07",
+        "L21",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.oM4VmoabDAI",
+      "url": "https://www.youtube.com/watch?v=oM4VmoabDAI",
+      "title": "Coding LLaMA 2 from scratch in PyTorch - KV Cache, Grouped Query Attention, Rotary PE, RMSNorm",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "oM4VmoabDAI",
+      "channel": "Umar Jamil",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L07"
+      ]
+    },
+    {
+      "source_id": "R.yt.zy8ChVd_oTM",
+      "url": "https://www.youtube.com/watch?v=zy8ChVd_oTM",
+      "title": "Flash Attention derived and coded from first principles with Triton (Python)",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "zy8ChVd_oTM",
+      "channel": "Umar Jamil",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L10",
+        "L11",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.XoGvCBRnwLs",
+      "url": "https://www.youtube.com/watch?v=XoGvCBRnwLs",
+      "title": "Building a distributed training framework from first principles",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "XoGvCBRnwLs",
+      "channel": "Umar Jamil",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L14"
+      ]
+    },
+    {
+      "source_id": "R.yt.vAmKB7iPkWw",
+      "url": "https://www.youtube.com/watch?v=vAmKB7iPkWw",
+      "title": "Coding a Multimodal (Vision) Language Model from scratch in PyTorch with full explanation",
+      "kind": "video",
+      "group": "scaling_and_systems",
+      "youtube_id": "vAmKB7iPkWw",
+      "channel": "Umar Jamil",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L23",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.oreilly-com-library-view-build-a-large-9781633437166",
+      "url": "https://www.oreilly.com/library/view/build-a-large/9781633437166/",
+      "title": "Build a Large Language Model (From Scratch)",
+      "kind": "book",
+      "group": "textbooks_and_guides",
+      "authors": "Sebastian Raschka",
+      "publisher": "Manning Publications (via O'Reilly Online Learning)",
+      "year": 2024,
+      "verification": "Verified via publisher catalog URL check on 2026-12-30",
+      "used_in": [
+        "L01",
+        "L02",
+        "L03",
+        "L06",
+        "L07",
+        "L17"
+      ]
+    },
+    {
+      "source_id": "R.web.www-manning-com-books-build-a-large-language-model-from-scratch",
+      "url": "https://www.manning.com/books/build-a-large-language-model-from-scratch",
+      "title": "Build a Large Language Model (From Scratch)",
+      "kind": "book",
+      "group": "textbooks_and_guides",
+      "authors": "Sebastian Raschka",
+      "publisher": "Manning Publications",
+      "year": 2024,
+      "verification": "Verified via publisher catalog URL check on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.github-com-rasbt-llms-from-scratch",
+      "url": "https://github.com/rasbt/LLMs-from-scratch",
+      "title": "Build a Large Language Model (From Scratch) — GitHub Repository",
+      "kind": "repo",
+      "group": "textbooks_and_guides",
+      "authors": "Sebastian Raschka",
+      "verification": "Verified via GitHub repository URL check on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.github-com-rasbt-reasoning-from-scratch",
+      "url": "https://github.com/rasbt/reasoning-from-scratch",
+      "title": "Build a Reasoning Model (From Scratch) — GitHub Companion",
+      "kind": "repo",
+      "group": "textbooks_and_guides",
+      "authors": "Sebastian Raschka",
+      "verification": "Verified via GitHub repository URL check on 2026-12-30",
+      "used_in": [
+        "L20",
+        "L24"
+      ]
+    },
+    {
+      "source_id": "R.web.magazine-sebastianraschka-com",
+      "url": "https://magazine.sebastianraschka.com",
+      "title": "Ahead of AI (Sebastian Raschka's Substack)",
+      "kind": "doc",
+      "group": "textbooks_and_guides",
+      "authors": "Sebastian Raschka (Ahead of AI)",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.magazine-sebastianraschka-com-p-the-big-llm-architecture-comparison",
+      "url": "https://magazine.sebastianraschka.com/p/the-big-llm-architecture-comparison",
+      "title": "Ahead of AI: The Big LLM Architecture Comparison",
+      "kind": "doc",
+      "group": "textbooks_and_guides",
+      "authors": "Sebastian Raschka (Ahead of AI)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L07",
+        "L23"
+      ]
+    },
+    {
+      "source_id": "R.web.magazine-sebastianraschka-com-p-understanding-reasoning-llms",
+      "url": "https://magazine.sebastianraschka.com/p/understanding-reasoning-llms",
+      "title": "Ahead of AI: Understanding Reasoning LLMs",
+      "kind": "doc",
+      "group": "textbooks_and_guides",
+      "authors": "Sebastian Raschka (Ahead of AI)",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L20"
+      ]
+    },
+    {
+      "source_id": "R.yt.kPGTx4wcm_w",
+      "url": "https://www.youtube.com/watch?v=kPGTx4wcm_w",
+      "title": "Developing an LLM: Building, Training, Finetuning",
+      "kind": "video",
+      "group": "textbooks_and_guides",
+      "youtube_id": "kPGTx4wcm_w",
+      "channel": "Sebastian Raschka",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.yAcWnfsZhzo",
+      "url": "https://www.youtube.com/watch?v=yAcWnfsZhzo",
+      "title": "Build an LLM from Scratch 1: Set up your code environment",
+      "kind": "video",
+      "group": "textbooks_and_guides",
+      "youtube_id": "yAcWnfsZhzo",
+      "channel": "Sebastian Raschka",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.341Rb8fJxY0",
+      "url": "https://www.youtube.com/watch?v=341Rb8fJxY0",
+      "title": "Build an LLM from Scratch 2: Working with text data",
+      "kind": "video",
+      "group": "textbooks_and_guides",
+      "youtube_id": "341Rb8fJxY0",
+      "channel": "Sebastian Raschka",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.Iu5wqyddPco",
+      "url": "https://www.youtube.com/watch?v=Iu5wqyddPco",
+      "title": "🔤 Tokenizing Text - Live Coding with Sebastian Raschka (Chapter 2.2)",
+      "kind": "video",
+      "group": "textbooks_and_guides",
+      "youtube_id": "Iu5wqyddPco",
+      "channel": "Manning Publications",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.-Ll8DtpNtvk",
+      "url": "https://www.youtube.com/watch?v=-Ll8DtpNtvk",
+      "title": "Build an LLM from Scratch 3: Coding attention mechanisms",
+      "kind": "video",
+      "group": "textbooks_and_guides",
+      "youtube_id": "-Ll8DtpNtvk",
+      "channel": "Sebastian Raschka",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.YSAkgEarBGE",
+      "url": "https://www.youtube.com/watch?v=YSAkgEarBGE",
+      "title": "Build an LLM from Scratch 4: Implementing a GPT model from Scratch To Generate Text",
+      "kind": "video",
+      "group": "textbooks_and_guides",
+      "youtube_id": "YSAkgEarBGE",
+      "channel": "Sebastian Raschka",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.Zar2TJv-sE0",
+      "url": "https://www.youtube.com/watch?v=Zar2TJv-sE0",
+      "title": "Build an LLM from Scratch 5: Pretraining on Unlabeled Data",
+      "kind": "video",
+      "group": "textbooks_and_guides",
+      "youtube_id": "Zar2TJv-sE0",
+      "channel": "Sebastian Raschka",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L03",
+        "L05"
+      ]
+    },
+    {
+      "source_id": "R.yt.4yNswvhPWCQ",
+      "url": "https://www.youtube.com/watch?v=4yNswvhPWCQ",
+      "title": "Build an LLM from Scratch 7: Instruction Finetuning",
+      "kind": "video",
+      "group": "textbooks_and_guides",
+      "youtube_id": "4yNswvhPWCQ",
+      "channel": "Sebastian Raschka",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L17"
+      ]
+    },
+    {
+      "source_id": "R.yt.zklGpI2Np1c",
+      "url": "https://www.youtube.com/watch?v=zklGpI2Np1c",
+      "title": "📚 Meet the Author: Sebastian Raschka — Build a Large Language Model (From Scratch)",
+      "kind": "video",
+      "group": "textbooks_and_guides",
+      "youtube_id": "zklGpI2Np1c",
+      "channel": "Manning Publications",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.Kh9mqTzjuEQ",
+      "url": "https://www.youtube.com/watch?v=Kh9mqTzjuEQ",
+      "title": "Build A Reasoning Model From Scratch 1: Motivation & Code Setup",
+      "kind": "video",
+      "group": "textbooks_and_guides",
+      "youtube_id": "Kh9mqTzjuEQ",
+      "channel": "Sebastian Raschka",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L20"
+      ]
+    },
+    {
+      "source_id": "R.yt.h4ot_Pc1eVc",
+      "url": "https://www.youtube.com/watch?v=h4ot_Pc1eVc",
+      "title": "Build a Reasoning Model (From Scratch)",
+      "kind": "video",
+      "group": "textbooks_and_guides",
+      "youtube_id": "h4ot_Pc1eVc",
+      "channel": "Manning Publications",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L20"
+      ]
+    },
+    {
+      "source_id": "R.yt.VxfUrUrrczs",
+      "url": "https://www.youtube.com/watch?v=VxfUrUrrczs",
+      "title": "Build A Reasoning Model From Scratch 7: Reinforcement Learning 2 (Tracking, KL Terms, And More)",
+      "kind": "video",
+      "group": "textbooks_and_guides",
+      "youtube_id": "VxfUrUrrczs",
+      "channel": "Sebastian Raschka",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L19"
+      ]
+    },
+    {
+      "source_id": "R.web.oreilly-com-library-view-deep-learning-with-9781633438880",
+      "url": "https://www.oreilly.com/library/view/deep-learning-with/9781633438880/",
+      "title": "Deep Learning with JAX",
+      "kind": "book",
+      "group": "textbooks_and_guides",
+      "authors": "Grigory Sapunov",
+      "publisher": "Manning Publications (via O'Reilly Online Learning)",
+      "year": 2024,
+      "verification": "Verified via publisher catalog URL check on 2026-12-30",
+      "used_in": [
+        "L01",
+        "L02",
+        "L03",
+        "L04",
+        "L05",
+        "L06",
+        "L09",
+        "L13",
+        "L14",
+        "L16",
+        "L17"
+      ]
+    },
+    {
+      "source_id": "R.web.www-manning-com-books-deep-learning-with-jax",
+      "url": "https://www.manning.com/books/deep-learning-with-jax",
+      "title": "Deep Learning with JAX",
+      "kind": "book",
+      "group": "textbooks_and_guides",
+      "authors": "Grigory Sapunov",
+      "publisher": "Manning Publications",
+      "year": 2024,
+      "verification": "Verified via publisher catalog URL check on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.oreilly-com-library-view-hands-on-large-language-9781098150952",
+      "url": "https://www.oreilly.com/library/view/hands-on-large-language/9781098150952/",
+      "title": "Hands-On Large Language Models",
+      "kind": "book",
+      "group": "textbooks_and_guides",
+      "authors": "Jay Alammar & Maarten Grootendorst",
+      "publisher": "O'Reilly Media",
+      "year": 2024,
+      "verification": "Verified via publisher catalog URL check on 2026-12-30",
+      "used_in": [
+        "L02",
+        "L07",
+        "L17",
+        "L23"
+      ]
+    },
+    {
+      "source_id": "R.web.github-com-handsonllm-hands-on-large-language-models",
+      "url": "https://github.com/HandsOnLLM/Hands-On-Large-Language-Models",
+      "title": "Hands-On Large Language Models",
+      "kind": "repo",
+      "group": "textbooks_and_guides",
+      "authors": "Jay Alammar & Maarten Grootendorst",
+      "verification": "Verified via GitHub repository URL check on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.oreilly-com-library-view-ai-engineering-9781098166298",
+      "url": "https://www.oreilly.com/library/view/ai-engineering/9781098166298/",
+      "title": "AI Engineering: Building Applications with Foundation Models",
+      "kind": "book",
+      "group": "textbooks_and_guides",
+      "authors": "Chip Huyen",
+      "publisher": "O'Reilly Media",
+      "year": 2025,
+      "verification": "Verified via publisher catalog URL check on 2026-12-30",
+      "used_in": [
+        "L17",
+        "L20",
+        "L21",
+        "L22",
+        "L24"
+      ]
+    },
+    {
+      "source_id": "R.web.github-com-chiphuyen-aie-book",
+      "url": "https://github.com/chiphuyen/aie-book",
+      "title": "AI Engineering: Building Applications with Foundation Models",
+      "kind": "repo",
+      "group": "textbooks_and_guides",
+      "authors": "Chip Huyen",
+      "verification": "Verified via GitHub repository URL check on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.oreilly-com-library-view-designing-machine-learning-systems-9781098107956",
+      "url": "https://www.oreilly.com/library/view/designing-machine-learning/9781098107956/",
+      "title": "Designing Machine Learning Systems",
+      "kind": "book",
+      "group": "textbooks_and_guides",
+      "authors": "Chip Huyen",
+      "publisher": "O'Reilly Media",
+      "year": 2022,
+      "verification": "Verified via publisher catalog URL check on 2026-12-30",
+      "used_in": [
+        "L16",
+        "L24"
+      ]
+    },
+    {
+      "source_id": "R.web.github-com-chiphuyen-dmls-book",
+      "url": "https://github.com/chiphuyen/dmls-book",
+      "title": "Designing Machine Learning Systems",
+      "kind": "repo",
+      "group": "textbooks_and_guides",
+      "authors": "Chip Huyen",
+      "verification": "Verified via GitHub repository URL check on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.oreilly-com-library-view-natural-language-processing-9781098136789",
+      "url": "https://www.oreilly.com/library/view/natural-language-processing/9781098136789/",
+      "title": "Natural Language Processing with Transformers (Revised Edition)",
+      "kind": "book",
+      "group": "textbooks_and_guides",
+      "authors": "Lewis Tunstall, Leandro von Werra & Thomas Wolf",
+      "publisher": "O'Reilly Media",
+      "year": 2022,
+      "verification": "Verified via publisher catalog URL check on 2026-12-30",
+      "used_in": [
+        "L22"
+      ]
+    },
+    {
+      "source_id": "R.yt.kYB8IZa5AuE",
+      "url": "https://www.youtube.com/watch?v=kYB8IZa5AuE",
+      "title": "Linear transformations and matrices | Chapter 3, Essence of linear algebra",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "kYB8IZa5AuE",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L07",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.XkY2DOUCWMU",
+      "url": "https://www.youtube.com/watch?v=XkY2DOUCWMU",
+      "title": "Matrix multiplication as composition | Chapter 4, Essence of linear algebra",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "XkY2DOUCWMU",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.rHLEWRxRGiM",
+      "url": "https://www.youtube.com/watch?v=rHLEWRxRGiM",
+      "title": "Three-dimensional linear transformations | Chapter 5, Essence of linear algebra",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "rHLEWRxRGiM",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.Ip3X9LOh2dk",
+      "url": "https://www.youtube.com/watch?v=Ip3X9LOh2dk",
+      "title": "The determinant | Chapter 6, Essence of linear algebra",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "Ip3X9LOh2dk",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.VmfTXVG9S0U",
+      "url": "https://www.youtube.com/watch?v=VmfTXVG9S0U",
+      "title": "Jacobian prerequisite knowledge",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "VmfTXVG9S0U",
+      "channel": "Khan Academy",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.bohL918kXQk",
+      "url": "https://www.youtube.com/watch?v=bohL918kXQk",
+      "title": "The Jacobian matrix",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "bohL918kXQk",
+      "channel": "Khan Academy",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L01",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.p46QWyHQE6M",
+      "url": "https://www.youtube.com/watch?v=p46QWyHQE6M",
+      "title": "The Jacobian Determinant",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "p46QWyHQE6M",
+      "channel": "Khan Academy",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.aircAruvnKk",
+      "url": "https://www.youtube.com/watch?v=aircAruvnKk",
+      "title": "But what is a neural network? | Deep learning chapter 1",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "aircAruvnKk",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.IHZwWFHWa-w",
+      "url": "https://www.youtube.com/watch?v=IHZwWFHWa-w",
+      "title": "Gradient descent, how neural networks learn | Deep Learning Chapter 2",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "IHZwWFHWa-w",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L06",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.tIeHLnjs5U8",
+      "url": "https://www.youtube.com/watch?v=tIeHLnjs5U8",
+      "title": "Backpropagation calculus | Deep Learning Chapter 4",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "tIeHLnjs5U8",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L01",
+        "L04",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.wjZofJX0v4M",
+      "url": "https://www.youtube.com/watch?v=wjZofJX0v4M",
+      "title": "Transformers, the tech behind LLMs | Deep Learning Chapter 5",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "wjZofJX0v4M",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L02",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.eMlx5fFNoYc",
+      "url": "https://www.youtube.com/watch?v=eMlx5fFNoYc",
+      "title": "Attention in transformers, step-by-step | Deep Learning Chapter 6",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "eMlx5fFNoYc",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L02",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.fNk_zzaMoSs",
+      "url": "https://www.youtube.com/watch?v=fNk_zzaMoSs",
+      "title": "Vectors | Chapter 1, Essence of linear algebra",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "fNk_zzaMoSs",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.k7RM-ot2NWY",
+      "url": "https://www.youtube.com/watch?v=k7RM-ot2NWY",
+      "title": "Linear combinations, span, and basis vectors | Chapter 2, Essence of linear algebra",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "k7RM-ot2NWY",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.LyGKycYT2v0",
+      "url": "https://www.youtube.com/watch?v=LyGKycYT2v0",
+      "title": "Dot products and duality | Chapter 9, Essence of linear algebra",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "LyGKycYT2v0",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.PFDu9oVAE-g",
+      "url": "https://www.youtube.com/watch?v=PFDu9oVAE-g",
+      "title": "Eigenvectors and eigenvalues | Chapter 14, Essence of linear algebra",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "PFDu9oVAE-g",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L05",
+        "L06",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.YG15m2VwSjA",
+      "url": "https://www.youtube.com/watch?v=YG15m2VwSjA",
+      "title": "Visualizing the chain rule and product rule | Chapter 4, Essence of calculus",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "YG15m2VwSjA",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.Vnga_psnCAo",
+      "url": "https://www.youtube.com/watch?v=Vnga_psnCAo",
+      "title": "Local linearity for a multivariable function",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "Vnga_psnCAo",
+      "channel": "Khan Academy",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L01",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.l6DKRf-fAAM",
+      "url": "https://www.youtube.com/watch?v=l6DKRf-fAAM",
+      "title": "How to invent entropy | Compression is Intelligence, part 1",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "l6DKRf-fAAM",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L03",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.GlYgs6v2YfU",
+      "url": "https://www.youtube.com/watch?v=GlYgs6v2YfU",
+      "title": "Cross-entropy: Compression ratios as loss functions | Compression is Intelligence, part 2",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "GlYgs6v2YfU",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L03",
+        "L18",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.v68zYyaEmEA",
+      "url": "https://www.youtube.com/watch?v=v68zYyaEmEA",
+      "title": "Solving Wordle using information theory",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "v68zYyaEmEA",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.Ilg3gGewQ5U",
+      "url": "https://www.youtube.com/watch?v=Ilg3gGewQ5U",
+      "title": "Backpropagation, intuitively | Deep Learning Chapter 3",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "Ilg3gGewQ5U",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L04",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.9-Jl0dxWQs8",
+      "url": "https://www.youtube.com/watch?v=9-Jl0dxWQs8",
+      "title": "How might LLMs store facts | Deep Learning Chapter 7",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "9-Jl0dxWQs8",
+      "channel": "3Blue1Brown",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.KJtZARuO3JY",
+      "url": "https://www.youtube.com/watch?v=KJtZARuO3JY",
+      "title": "Visualizing transformers and attention | Talk for TNG Big Tech Day '24",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "KJtZARuO3JY",
+      "channel": "Grant Sanderson",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30"
+    },
+    {
+      "source_id": "R.yt.VMj-3S1tku0",
+      "url": "https://www.youtube.com/watch?v=VMj-3S1tku0",
+      "title": "The spelled-out intro to neural networks and backpropagation: building micrograd",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "VMj-3S1tku0",
+      "channel": "Andrej Karpathy",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L01",
+        "L04",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.kCc8FmEb1nY",
+      "url": "https://www.youtube.com/watch?v=kCc8FmEb1nY",
+      "title": "Let's build GPT: from scratch, in code, spelled out.",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "kCc8FmEb1nY",
+      "channel": "Andrej Karpathy",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L02",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.zduSFxRajkE",
+      "url": "https://www.youtube.com/watch?v=zduSFxRajkE",
+      "title": "Let's build the GPT Tokenizer",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "zduSFxRajkE",
+      "channel": "Andrej Karpathy",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L01",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.7xTGNNLPyMI",
+      "url": "https://www.youtube.com/watch?v=7xTGNNLPyMI",
+      "title": "Deep Dive into LLMs like ChatGPT",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "7xTGNNLPyMI",
+      "channel": "Andrej Karpathy",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L17"
+      ]
+    },
+    {
+      "source_id": "R.yt.l8pRSuU81PU",
+      "url": "https://www.youtube.com/watch?v=l8pRSuU81PU",
+      "title": "Let's reproduce GPT-2 (124M)",
+      "kind": "video",
+      "group": "prerequisite_bridges",
+      "youtube_id": "l8pRSuU81PU",
+      "channel": "Andrej Karpathy",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L03",
+        "L05",
+        "L06",
+        "L12",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.1706.03762",
+      "url": "https://arxiv.org/abs/1706.03762",
+      "title": "Attention Is All You Need",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Vaswani et al.",
+      "year": 2017,
+      "arxiv_id": "1706.03762",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L02",
+        "L05",
+        "L06",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.1508.07909",
+      "url": "https://arxiv.org/abs/1508.07909",
+      "title": "Neural Machine Translation of Rare Words with Subword Units (BPE)",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Sennrich et al.",
+      "year": 2015,
+      "arxiv_id": "1508.07909",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L01",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.1910.07467",
+      "url": "https://arxiv.org/abs/1910.07467",
+      "title": "Root Mean Square Layer Normalization (RMSNorm)",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Zhang & Sennrich",
+      "year": 2019,
+      "arxiv_id": "1910.07467",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L02",
+        "L04",
+        "L05",
+        "L07",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.1911.02150",
+      "url": "https://arxiv.org/abs/1911.02150",
+      "title": "Fast Transformer Decoding: One Write-Head is All You Need (MQA)",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Noam Shazeer",
+      "year": 2019,
+      "arxiv_id": "1911.02150",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L07",
+        "L21",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2002.05202",
+      "url": "https://arxiv.org/abs/2002.05202",
+      "title": "GLU Variants Improve Transformer (SwiGLU)",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Noam Shazeer",
+      "year": 2020,
+      "arxiv_id": "2002.05202",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L07",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2104.09864",
+      "url": "https://arxiv.org/abs/2104.09864",
+      "title": "RoFormer: Enhanced Transformer with Rotary Position Embedding (RoPE)",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Su et al.",
+      "year": 2021,
+      "arxiv_id": "2104.09864",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L07",
+        "L23",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2305.13245",
+      "url": "https://arxiv.org/abs/2305.13245",
+      "title": "GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Ainslie et al.",
+      "year": 2023,
+      "arxiv_id": "2305.13245",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L07",
+        "L21",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2001.08361",
+      "url": "https://arxiv.org/abs/2001.08361",
+      "title": "Scaling Laws for Neural Language Models",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Kaplan et al.",
+      "year": 2020,
+      "arxiv_id": "2001.08361",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L01",
+        "L03",
+        "L04",
+        "L08",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2203.15556",
+      "url": "https://arxiv.org/abs/2203.15556",
+      "title": "Training Compute-Optimal Large Language Models (Chinchilla)",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Hoffmann et al.",
+      "year": 2022,
+      "arxiv_id": "2203.15556",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L01",
+        "L08",
+        "L24",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2203.03466",
+      "url": "https://arxiv.org/abs/2203.03466",
+      "title": "Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer (muP)",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Yang et al.",
+      "year": 2022,
+      "arxiv_id": "2203.03466",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L05",
+        "L06",
+        "L08",
+        "L24",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2205.14135",
+      "url": "https://arxiv.org/abs/2205.14135",
+      "title": "FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Dao et al.",
+      "year": 2022,
+      "arxiv_id": "2205.14135",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L04",
+        "L10",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2307.08691",
+      "url": "https://arxiv.org/abs/2307.08691",
+      "title": "FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Tri Dao",
+      "year": 2023,
+      "arxiv_id": "2307.08691",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L10",
+        "L23",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2407.08608",
+      "url": "https://arxiv.org/abs/2407.08608",
+      "title": "FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Shah et al.",
+      "year": 2024,
+      "arxiv_id": "2407.08608",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L10",
+        "L11",
+        "L22",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2211.05102",
+      "url": "https://arxiv.org/abs/2211.05102",
+      "title": "Efficiently Scaling Transformer Inference",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Pope et al.",
+      "year": 2022,
+      "arxiv_id": "2211.05102",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L09",
+        "L21",
+        "L22",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2105.04663",
+      "url": "https://arxiv.org/abs/2105.04663",
+      "title": "GSPMD: General and Scalable Parallelization for ML Computation Graphs",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Xu et al.",
+      "year": 2021,
+      "arxiv_id": "2105.04663",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L14",
+        "L16",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.1909.08053",
+      "url": "https://arxiv.org/abs/1909.08053",
+      "title": "Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Shoeybi et al.",
+      "year": 2019,
+      "arxiv_id": "1909.08053",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L14",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.1910.02054",
+      "url": "https://arxiv.org/abs/1910.02054",
+      "title": "ZeRO: Memory Optimizations Toward Training Trillion Parameter Models",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Rajbhandari et al.",
+      "year": 2019,
+      "arxiv_id": "1910.02054",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L01",
+        "L04",
+        "L06",
+        "L12",
+        "L13",
+        "L17",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2101.03961",
+      "url": "https://arxiv.org/abs/2101.03961",
+      "title": "Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Fedus et al.",
+      "year": 2021,
+      "arxiv_id": "2101.03961",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L15",
+        "L23",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2401.04088",
+      "url": "https://arxiv.org/abs/2401.04088",
+      "title": "Mixtral of Experts",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Jiang et al.",
+      "year": 2024,
+      "arxiv_id": "2401.04088",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L23",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2405.04434",
+      "url": "https://arxiv.org/abs/2405.04434",
+      "title": "DeepSeek-V2: A Strong, Economical, and Efficient Mixture-of-Experts Language Model (MLA)",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "DeepSeek-AI",
+      "year": 2024,
+      "arxiv_id": "2405.04434",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L07",
+        "L23",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2412.19437",
+      "url": "https://arxiv.org/abs/2412.19437",
+      "title": "DeepSeek-V3 Technical Report",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "DeepSeek-AI",
+      "year": 2024,
+      "arxiv_id": "2412.19437",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L08",
+        "L12",
+        "L15",
+        "L20",
+        "L22",
+        "L23",
+        "L24",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2501.12948v1",
+      "url": "https://arxiv.org/abs/2501.12948v1",
+      "title": "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "DeepSeek-AI",
+      "year": 2025,
+      "arxiv_id": "2501.12948v1",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L19",
+        "L20",
+        "L24",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2203.02155",
+      "url": "https://arxiv.org/abs/2203.02155",
+      "title": "Training language models to follow instructions with human feedback (InstructGPT)",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Ouyang et al.",
+      "year": 2022,
+      "arxiv_id": "2203.02155",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L17",
+        "L18",
+        "L19",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2305.18290",
+      "url": "https://arxiv.org/abs/2305.18290",
+      "title": "Direct Preference Optimization: Your Language Model is Secretly a Reward Model (DPO)",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Rafailov et al.",
+      "year": 2023,
+      "arxiv_id": "2305.18290",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L18",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2402.03300",
+      "url": "https://arxiv.org/abs/2402.03300",
+      "title": "DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models (GRPO)",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Shao et al.",
+      "year": 2024,
+      "arxiv_id": "2402.03300",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L18",
+        "L19",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2211.17192",
+      "url": "https://arxiv.org/abs/2211.17192",
+      "title": "Fast Inference from Transformers via Speculative Decoding",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Leviathan et al.",
+      "year": 2022,
+      "arxiv_id": "2211.17192",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L22",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2309.06180",
+      "url": "https://arxiv.org/abs/2309.06180",
+      "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention (vLLM)",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Kwon et al.",
+      "year": 2023,
+      "arxiv_id": "2309.06180",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L21",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.docs-jax-dev",
+      "url": "https://docs.jax.dev/",
+      "title": "JAX Documentation Home",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.docs-jax-dev-en-latest-101-index-html",
+      "url": "https://docs.jax.dev/en/latest/101/index.html",
+      "title": "JAX 101 Tutorial",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L01",
+        "L24",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.docs-jax-dev-en-latest-notebooks-common-gotchas-in-jax-html",
+      "url": "https://docs.jax.dev/en/latest/notebooks/Common_Gotchas_in_JAX.html",
+      "title": "JAX Sharp Bits (Common Gotchas)",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L01",
+        "L03",
+        "L05",
+        "L09",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.docs-jax-dev-en-latest-101-pytrees-html",
+      "url": "https://docs.jax.dev/en/latest/101/pytrees.html",
+      "title": "JAX Pytrees",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L01",
+        "L02",
+        "L06",
+        "L17",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.docs-jax-dev-en-latest-101-transformations-html",
+      "url": "https://docs.jax.dev/en/latest/101/transformations.html",
+      "title": "JAX Transformations (vmap & grad)",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L01",
+        "L03",
+        "L18",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.docs-jax-dev-en-latest-201-jit-html",
+      "url": "https://docs.jax.dev/en/latest/201/jit.html",
+      "title": "JAX JIT Compilation",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L01",
+        "L02",
+        "L03",
+        "L09",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.docs-jax-dev-en-latest-201-control-flow-html",
+      "url": "https://docs.jax.dev/en/latest/201/control-flow.html",
+      "title": "JAX Control Flow (lax.scan / cond)",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L02",
+        "L03",
+        "L05",
+        "L10",
+        "L12",
+        "L19",
+        "L22",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.docs-jax-dev-en-latest-notebooks-autodiff-cookbook-html",
+      "url": "https://docs.jax.dev/en/latest/notebooks/autodiff_cookbook.html",
+      "title": "JAX Autodiff Cookbook (grad / jvp / vjp / jacfwd / jacrev)",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L01",
+        "L04",
+        "L10",
+        "L11",
+        "L12",
+        "L18",
+        "L19",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.docs-jax-dev-en-latest-301-cookbook-html",
+      "url": "https://docs.jax.dev/en/latest/301/cookbook.html",
+      "title": "JAX Autodiff Cookbook (grad / jvp / vjp / jacfwd / jacrev)",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.docs-jax-dev-en-latest-sharding-html",
+      "url": "https://docs.jax.dev/en/latest/sharding.html",
+      "title": "JAX Distributed Arrays & Automatic Sharding",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L13",
+        "L14",
+        "L16",
+        "L17",
+        "L21",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.docs-jax-dev-en-latest-201-sharding-html",
+      "url": "https://docs.jax.dev/en/latest/201/sharding.html",
+      "title": "JAX Distributed Arrays & Automatic Sharding",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.docs-jax-dev-en-latest-notebooks-shard-map-html",
+      "url": "https://docs.jax.dev/en/latest/notebooks/shard_map.html",
+      "title": "JAX shard_map Manual Parallelism",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L14",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.docs-jax-dev-en-latest-201-shard-map-html",
+      "url": "https://docs.jax.dev/en/latest/201/shard-map.html",
+      "title": "JAX shard_map Manual Parallelism",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.pallas-jax-dev",
+      "url": "https://pallas.jax.dev/",
+      "title": "JAX Pallas Custom Kernels",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L10",
+        "L11",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.docs-jax-dev-en-latest-pallas-index-html",
+      "url": "https://docs.jax.dev/en/latest/pallas/index.html",
+      "title": "JAX Pallas Custom Kernels",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.flax-readthedocs-io-en-latest-nnx-index-html",
+      "url": "https://flax.readthedocs.io/en/latest/nnx/index.html",
+      "title": "Flax NNX Official Guide",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / Flax Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L05",
+        "L07",
+        "L12",
+        "L16",
+        "L17",
+        "L20"
+      ]
+    },
+    {
+      "source_id": "R.web.flax-readthedocs-io-en-latest-nnx-basics-html",
+      "url": "https://flax.readthedocs.io/en/latest/nnx_basics.html",
+      "title": "Flax NNX Official Guide",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / Flax Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.optax-readthedocs-io",
+      "url": "https://optax.readthedocs.io/",
+      "title": "Optax Official Documentation",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google DeepMind / Optax Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L03",
+        "L05",
+        "L06",
+        "L08",
+        "L12",
+        "L17",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.orbax-readthedocs-io",
+      "url": "https://orbax.readthedocs.io/",
+      "title": "Orbax Checkpointing Documentation",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / Orbax Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L03",
+        "L16",
+        "L20",
+        "L24"
+      ]
+    },
+    {
+      "source_id": "R.web.maxtext-readthedocs-io",
+      "url": "https://maxtext.readthedocs.io/",
+      "title": "Google MaxText (Docs)",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / AI-Hypercomputer",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L16",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.github-com-ai-hypercomputer-maxtext",
+      "url": "https://github.com/AI-Hypercomputer/maxtext",
+      "title": "Google MaxText (GitHub)",
+      "kind": "repo",
+      "group": "papers_and_docs",
+      "authors": "Google / AI-Hypercomputer",
+      "verification": "Verified via GitHub repository URL check on 2026-12-30",
+      "used_in": [
+        "L16"
+      ]
+    },
+    {
+      "source_id": "R.web.github-com-stanford-crfm-levanter",
+      "url": "https://github.com/stanford-crfm/levanter",
+      "title": "Stanford Levanter JAX (Docs & GitHub)",
+      "kind": "repo",
+      "group": "papers_and_docs",
+      "authors": "Stanford CRFM",
+      "verification": "Verified via GitHub repository URL check on 2026-12-30",
+      "used_in": [
+        "L16",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.levanter-readthedocs-io",
+      "url": "https://levanter.readthedocs.io/",
+      "title": "Stanford Levanter JAX (Docs & GitHub)",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Stanford CRFM",
+      "verification": "Verified via HTTP GET on 2026-12-30"
+    },
+    {
+      "source_id": "R.web.tunix-readthedocs-io",
+      "url": "https://tunix.readthedocs.io/",
+      "title": "Google Tunix JAX Post-Training (Docs)",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / Tunix Contributors",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L17",
+        "L18",
+        "L19",
+        "L20"
+      ]
+    },
+    {
+      "source_id": "R.web.github-com-google-tunix",
+      "url": "https://github.com/google/tunix",
+      "title": "Google Tunix JAX Post-Training (GitHub)",
+      "kind": "repo",
+      "group": "papers_and_docs",
+      "authors": "Google / Tunix Contributors",
+      "verification": "Verified via GitHub repository URL check on 2026-12-30",
+      "used_in": [
+        "L19",
+        "L20"
+      ]
+    },
+    {
+      "source_id": "R.yt.zYeIqzULzr0",
+      "url": "https://www.youtube.com/watch?v=zYeIqzULzr0",
+      "title": "Experimenting with Reinforcement Learning with Verifiable Rewards (RLVR)",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "zYeIqzULzr0",
+      "channel": "Nathan Lambert",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L18",
+        "L19",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.P6sfmUTpUmc",
+      "url": "https://www.youtube.com/watch?v=P6sfmUTpUmc",
+      "title": "Building makemore Part 3: Activations & Gradients, BatchNorm",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "P6sfmUTpUmc",
+      "channel": "Andrej Karpathy",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L05",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.hHpC9Sywh4U",
+      "url": "https://www.youtube.com/watch?v=hHpC9Sywh4U",
+      "title": "Mixed Precision Training | Explanation and PyTorch Implementation from Scratch",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "hHpC9Sywh4U",
+      "channel": "ExplainingAI",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L05",
+        "L12",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.Zy23dMqk_Rs",
+      "url": "https://www.youtube.com/watch?v=Zy23dMqk_Rs",
+      "title": "LLM Scaling Laws Explained: Kaplan vs. Chinchilla vs. Inference-Optimal (Why We Over-Train LLMs now)",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "Zy23dMqk_Rs",
+      "channel": "Ryan Rad",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L08",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.PZXN7jm9IC0",
+      "url": "https://www.youtube.com/watch?v=PZXN7jm9IC0",
+      "title": "Chinchilla Explained: Compute-Optimal Massive Language Models",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "PZXN7jm9IC0",
+      "channel": "Edan Meyer",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L08"
+      ]
+    },
+    {
+      "source_id": "R.yt.XpU3mDKJOak",
+      "url": "https://www.youtube.com/watch?v=XpU3mDKJOak",
+      "title": "Greg Yang - \"Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer\"",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "XpU3mDKJOak",
+      "channel": "AutoML Seminars",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L08",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.yt.9wNAgpX6z_4",
+      "url": "https://www.youtube.com/watch?v=9wNAgpX6z_4",
+      "title": "Lecture 22: Hacker's Guide to Speculative Decoding in VLLM",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "9wNAgpX6z_4",
+      "channel": "GPU MODE",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L21",
+        "L22"
+      ]
+    },
+    {
+      "source_id": "R.yt.8p0OjRkX8GA",
+      "url": "https://www.youtube.com/watch?v=8p0OjRkX8GA",
+      "title": "Data Exchange Podcast (Episode 163): Percy Liang of Stanford on evaluating language models.",
+      "kind": "video",
+      "group": "tutorials_and_videos",
+      "youtube_id": "8p0OjRkX8GA",
+      "channel": "Gradient Flow",
+      "verification": "Verified via YouTube oEmbed HTTP 200 on 2026-12-30",
+      "used_in": [
+        "L24"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2106.09685",
+      "url": "https://arxiv.org/abs/2106.09685",
+      "title": "LoRA: Low-Rank Adaptation of Large Language Models",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Hu et al.",
+      "year": 2021,
+      "arxiv_id": "2106.09685",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L17",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.1707.06347",
+      "url": "https://arxiv.org/abs/1707.06347",
+      "title": "Proximal Policy Optimization Algorithms",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Schulman et al.",
+      "year": 2017,
+      "arxiv_id": "1707.06347",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2309.00071",
+      "url": "https://arxiv.org/abs/2309.00071",
+      "title": "YaRN: Efficient Context Window Extension of Large Language Models",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Peng et al.",
+      "year": 2023,
+      "arxiv_id": "2309.00071",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L23",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2310.01889",
+      "url": "https://arxiv.org/abs/2310.01889",
+      "title": "Ring Attention with Blockwise Transformers for Near-Infinite Context",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Liu, Zaharia, Abbeel",
+      "year": 2023,
+      "arxiv_id": "2310.01889",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.1802.09568",
+      "url": "https://arxiv.org/abs/1802.09568",
+      "title": "Shampoo: Preconditioned Stochastic Tensor Optimization",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Gupta, Koren, Singer",
+      "year": 2018,
+      "arxiv_id": "1802.09568",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L06",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2409.11321",
+      "url": "https://arxiv.org/abs/2409.11321",
+      "title": "SOAP: Improving and Stabilizing Shampoo using Adam",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Vyas et al.",
+      "year": 2024,
+      "arxiv_id": "2409.11321",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L06",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2210.17323",
+      "url": "https://arxiv.org/abs/2210.17323",
+      "title": "GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Frantar et al.",
+      "year": 2022,
+      "arxiv_id": "2210.17323",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2306.00978",
+      "url": "https://arxiv.org/abs/2306.00978",
+      "title": "AWQ: Activation-aware Weight Quantization for On-Device LLM Compression and Acceleration",
+      "aliases": [
+        "AWQ: Activation-aware Weight Quantization for LLM Compression and Acceleration"
+      ],
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Lin et al.",
+      "year": 2023,
+      "arxiv_id": "2306.00978",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.1711.05101",
+      "url": "https://arxiv.org/abs/1711.05101",
+      "title": "Decoupled Weight Decay Regularization",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Loshchilov & Hutter",
+      "year": 2017,
+      "arxiv_id": "1711.05101",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L06",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.kellerjordan-github-io-posts-muon",
+      "url": "https://kellerjordan.github.io/posts/muon/",
+      "title": "Muon: An optimizer for hidden layers in neural networks",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Keller Jordan",
+      "verification": "Verified via HTTP GET on 2026-12-30",
+      "used_in": [
+        "L06",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2204.02311",
+      "url": "https://arxiv.org/abs/2204.02311",
+      "title": "PaLM: Scaling Language Modeling with Pathways",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Chowdhery et al.",
+      "year": 2022,
+      "arxiv_id": "2204.02311",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L09",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2410.08847",
+      "url": "https://arxiv.org/abs/2410.08847",
+      "title": "Unintentional Unalignment: Likelihood Displacement in Direct Preference Optimization",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Razin et al.",
+      "year": 2024,
+      "arxiv_id": "2410.08847",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L18",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2002.04745",
+      "url": "https://arxiv.org/abs/2002.04745",
+      "title": "On Layer Normalization in the Transformer Architecture",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Xiong et al.",
+      "year": 2020,
+      "arxiv_id": "2002.04745",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.1905.12322",
+      "url": "https://arxiv.org/abs/1905.12322",
+      "title": "A Study of BFLOAT16 for Deep Learning Training",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Kalamkar et al.",
+      "year": 2019,
+      "arxiv_id": "1905.12322",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.1604.06174",
+      "url": "https://arxiv.org/abs/1604.06174",
+      "title": "Training Deep Nets with Sublinear Memory Cost",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Chen et al.",
+      "year": 2016,
+      "arxiv_id": "1604.06174",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2205.05198",
+      "url": "https://arxiv.org/abs/2205.05198",
+      "title": "Reducing Activation Recomputation in Large Transformer Models",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Korthikanti et al.",
+      "year": 2022,
+      "arxiv_id": "2205.05198",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2104.04473",
+      "url": "https://arxiv.org/abs/2104.04473",
+      "title": "Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Narayanan et al.",
+      "year": 2021,
+      "arxiv_id": "2104.04473",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2311.09431",
+      "url": "https://arxiv.org/abs/2311.09431",
+      "title": "Striped Attention: Faster Ring Attention for Causal Transformers",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Brandon et al.",
+      "year": 2023,
+      "arxiv_id": "2311.09431",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2107.03374",
+      "url": "https://arxiv.org/abs/2107.03374",
+      "title": "Evaluating Large Language Models Trained on Code",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Chen et al.",
+      "year": 2021,
+      "arxiv_id": "2107.03374",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "L24",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.cdn-openai-com-better-language-models-language-models-are-unsupervised-multitask-learners",
+      "url": "https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf",
+      "title": "Language Models are Unsupervised Multitask Learners (GPT-2)",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Radford et al.",
+      "year": 2019,
+      "verification": "Verified via HTTP HEAD 200 on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2010.11929",
+      "url": "https://arxiv.org/abs/2010.11929",
+      "title": "An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale (ViT)",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Dosovitskiy et al.",
+      "year": 2020,
+      "arxiv_id": "2010.11929",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2304.08485",
+      "url": "https://arxiv.org/abs/2304.08485",
+      "title": "Visual Instruction Tuning (LLaVA)",
+      "kind": "paper",
+      "group": "papers_and_docs",
+      "authors": "Liu et al.",
+      "year": 2023,
+      "arxiv_id": "2304.08485",
+      "verification": "Verified via arXiv API and HTML/abstract on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.arxiv.2406.19146",
+      "url": "https://arxiv.org/abs/2406.19146",
+      "title": "Resolving Discrepancies in Compute-Optimal Scaling of Language Models",
+      "kind": "paper",
+      "group": "papers",
+      "authors": "Tomer Porian, Mitchell Wortsman, Jenia Jitsev, Ludwig Schmidt & Yair Carmon (2024)",
+      "arxiv_id": "2406.19146",
+      "year": 2024,
+      "verification": "Verified via arXiv abs/HTML section lookup on 2026-12-31",
+      "used_in": [
+        "L08",
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.docs-jax-dev-en-latest-notebooks-custom-derivative-rules-for-python-code-html",
+      "url": "https://docs.jax.dev/en/latest/notebooks/Custom_derivative_rules_for_Python_code.html",
+      "title": "Custom derivative rules for JAX-transformable Python functions",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET 200 on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.docs-jax-dev-en-latest-autosummary-jax-lax-scan-html",
+      "url": "https://docs.jax.dev/en/latest/_autosummary/jax.lax.scan.html",
+      "title": "JAX API Reference: jax.lax.scan",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET 200 on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.docs-jax-dev-en-latest-random-numbers-html",
+      "url": "https://docs.jax.dev/en/latest/random-numbers.html",
+      "title": "JAX Pseudorandom Numbers Guide",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET 200 on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.docs-jax-dev-en-latest-pallas-tpu-pipelining-html",
+      "url": "https://docs.jax.dev/en/latest/pallas/tpu/pipelining.html",
+      "title": "JAX Pallas TPU Pipelining",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / JAX Contributors",
+      "verification": "Verified via HTTP GET 200 on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.maxtext-readthedocs-io-en-latest-guides-monitoring-and-debugging-monitor-goodput-html",
+      "url": "https://maxtext.readthedocs.io/en/latest/guides/monitoring_and_debugging/monitor_goodput.html",
+      "title": "MaxText: ML Goodput measurement",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / AI-Hypercomputer",
+      "verification": "Verified via HTTP GET 200 on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.maxtext-readthedocs-io-en-latest-guides-optimization-sharding-html",
+      "url": "https://maxtext.readthedocs.io/en/latest/guides/optimization/sharding.html",
+      "title": "MaxText: Sharding on TPUs",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / AI-Hypercomputer",
+      "verification": "Verified via HTTP GET 200 on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    },
+    {
+      "source_id": "R.web.orbax-readthedocs-io-en-latest-guides-checkpoint-async-checkpointing-html",
+      "url": "https://orbax.readthedocs.io/en/latest/guides/checkpoint/async_checkpointing.html",
+      "title": "Orbax: Asynchronous Checkpointing",
+      "kind": "doc",
+      "group": "papers_and_docs",
+      "authors": "Google / Orbax Contributors",
+      "verification": "Verified via HTTP GET 200 on 2026-12-31",
+      "used_in": [
+        "concept_graph"
+      ]
+    }
+  ]
+}

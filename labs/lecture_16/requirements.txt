@@ -1,0 +1,5 @@
+# Standalone CPU lab dependencies (runs on 8 virtual CPU devices).
+jax>=0.9.0
+numpy>=1.26
+orbax-checkpoint>=0.11.0
+pytest>=8

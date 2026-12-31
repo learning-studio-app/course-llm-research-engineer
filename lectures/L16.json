@@ -1,0 +1,1331 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L16",
+  "number": 16,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P4",
+  "title": "Production JAX training stacks: MaxText and Levanter",
+  "short_title": "MaxText, Levanter, Orbax and profiling",
+  "subtitle": "Logical axis rules, named tensors, multi-host deterministic I/O, Orbax checkpoints, and MFU",
+  "expected_tier": 4,
+  "duration_min": 120,
+  "summary": "Compare MaxText and Levanter, then try their design ideas in a small CPU-mesh model: configure placement, test checkpoint recovery and interpret MFU and goodput. No production run is required.",
+  "builds_on": {
+    "lecture_ids": [
+      "L15"
+    ],
+    "math": "No new math: the plan from L15 and the MFU definition from L09 become acceptance criteria.",
+    "mental_model": "A production stack is the same pure functions and shardings, plus configuration, I/O and fault tolerance.",
+    "codebase": "Adapt the L15 dense plan to a MaxText-style rule table and compile the L13 step on a simulated CPU mesh. Use `nanolm` as the reference."
+  },
+  "feeds_into": {
+    "lecture_id": "L17",
+    "handoff_md": "L17 builds a supervised fine-tuning example around `nanolm` weights and an assistant-only loss. Reuse the state and cursor checks from EX3 when saving adapters; the tiny checkpoint here tests recovery, not pretrained quality."
+  },
+  "objectives": [
+    {
+      "objective_id": "L16.O1",
+      "bloom": "analyze",
+      "text": "Map `nanolm` components onto MaxText and Levanter modules, and compare MaxText's logical-to-mesh axis rules against Levanter/Haliax named tensors.",
+      "concept_ids": [
+        "dist.production_stacks",
+        "dist.gspmd_shard_map"
+      ]
+    },
+    {
+      "objective_id": "L16.O2",
+      "bloom": "apply",
+      "text": "Configure logical-to-mesh sharding rules and `ici_*`/`dcn_*` parallelism axes from an L15 plan, compile without allocating full tensors, and verify resulting placements and collectives.",
+      "concept_ids": [
+        "dist.production_stacks",
+        "dist.gspmd_shard_map",
+        "dist.pipeline_context_expert"
+      ]
+    },
+    {
+      "objective_id": "L16.O3",
+      "bloom": "apply",
+      "text": "Explain how hosts partition data, test deterministic replay after a simulated crash, and restore a tiny checkpoint with Orbax.",
+      "concept_ids": [
+        "dist.production_stacks",
+        "dist.data_parallel_fsdp"
+      ]
+    },
+    {
+      "objective_id": "L16.O4",
+      "bloom": "evaluate",
+      "text": "Use compiled memory estimates and example step times to compute MFU and goodput, identify bottlenecks and plan a trace to test the diagnosis.",
+      "concept_ids": [
+        "dist.production_stacks",
+        "sys.xla_fusion_profiling",
+        "sys.activation_checkpointing"
+      ]
+    }
+  ],
+  "teaches": [
+    "dist.production_stacks"
+  ],
+  "previews": [],
+  "reviews": [
+    "dist.gspmd_shard_map",
+    "sys.xla_fusion_profiling"
+  ],
+  "assumes": [
+    "dist.gspmd_shard_map",
+    "dist.data_parallel_fsdp",
+    "dist.pipeline_context_expert",
+    "sys.activation_checkpointing",
+    "sys.xla_fusion_profiling",
+    "sys.mixed_precision"
+  ],
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 48,
+    "manim": 2,
+    "paper": 12,
+    "quiz": 10,
+    "reading": 25,
+    "recap": 3,
+    "video": 15
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "segment_id": "L16.S01",
+      "order": 1,
+      "start_min": 0,
+      "duration_min": 2,
+      "kind": "reading",
+      "title": "Orientation: what changes in a production stack?",
+      "tier": 4,
+      "objective_ids": [],
+      "concept_ids": [
+        "dist.production_stacks"
+      ],
+      "content": {
+        "body_md": "**From a step to a training job.** A pure update is only one part of a long run. Hundreds of hosts must agree on data order, model placement and the last committed checkpoint. A slow input pipeline can idle an otherwise efficient accelerator.\n\nWe will read about MaxText and Levanter, then build small analogues in `nanolm` on one host with eight simulated CPU devices. Use the L13 setup before importing JAX. This checks semantics and compilation, not accelerator throughput.\n\n**Plan.** A · MaxText & Levanter architecture (0:00–0:39) → B · Sharding rules & compile-time verification (0:39–0:56) → break → C · Multi-host I/O & Orbax crash-safe checkpoints (0:59–1:26) → D · Profiling, MFU & goodput (1:26–1:57) → recap."
+      },
+      "tutor_context": "Learner is reading the Lecture 16 map framing why production stacks exist around the exact math of L01–L15."
+    },
+    {
+      "segment_id": "L16.S02",
+      "order": 2,
+      "start_min": 2,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "TPU/JAX scaling history: compilers versus custom kernels",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O1"
+      ],
+      "concept_ids": [
+        "dist.production_stacks"
+      ],
+      "content": {
+        "media_id": "L16.V1",
+        "start_s": 15,
+        "end_s": 315,
+        "notes_md": "Watch 0:15–5:15 ('Google's AI revival'). Choose one bottleneck a compiler might address and one you would investigate with a kernel trace. What measurement would distinguish them?"
+      },
+      "tutor_context": "Video excerpt on JAX/TPU production scaling history and compiler-vs-kernel philosophy."
+    },
+    {
+      "segment_id": "L16.S03",
+      "order": 3,
+      "start_min": 7,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Anatomy of MaxText: logical axes, ICI vs DCN, and scanned layers",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O1",
+        "L16.O2"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "dist.gspmd_shard_map"
+      ],
+      "content": {
+        "body_md": "**MaxText** (Google's open-source, pure-JAX reference LLM stack) targets maximum MFU across both TPUs and GPUs while staying readable enough to fork in an afternoon. Every file you wrote in `nanolm` maps straight onto it:\n\n| Your `nanolm` module | MaxText equivalent | What MaxText adds |\n|---|---|---|\n| `nanolm/model.py` (L07) | `layers/models.py`, `attentions.py`, `linears.py` | Llama, Gemma, DeepSeek, Qwen, Mistral flags; `lax.scan` over layers; Flax NNX/Linen |\n| `nanolm/kernels/flash_pallas.py` (L11) | `attention='flash'` (SplashAttention / cuDNN) | Backend dispatch via `shard_map` for TPU Pallas & GPU TransformerEngine/cuDNN |\n| `nanolm/train.py` v2 (L12) | `train.py` + `remat_policy` | Fine-grained `save_dot_except_mlpwi`, `save_qkv_proj`, `minimal`, FP8/bf16 |\n| `nanolm/dist/mesh.py`, `tp.py` (L13–14) | `base.yml` (`logical_axis_rules`, `ici_*`, `dcn_*`) | Single model file; sharding changed purely by YAML/CLI flags |\n| `nanolm/data.py` (L03) | `input_pipeline/` (Grain / ArrayRecord / TFDS) | Deterministic, multi-host sharded, packed sequences with resumable iterators |\n\n**The core design move: decoupling *logical* axes from *physical mesh* axes.** Inside a MaxText layer, you *never* write `P('fsdp', 'tp')`. Instead, you annotate tensors with **semantic logical names** like `('embed', 'mlp')` or `('activation_batch', 'activation_length', 'activation_embed')`. A config table called `logical_axis_rules` resolves each logical name to a tuple of physical mesh axes (`data`, `fsdp`, `fsdp_transpose`, `sequence`, `context`, `tensor`, `stage`, `expert`):\n\nThis teaching resolver assigns physical axes in **tensor-dimension order**. Do not assume identical precedence in a framework: Flax logical-axis rules resolve in rule order.\n\n```python\nLOGICAL_AXIS_RULES = [\n    ('activation_batch', ('data', 'fsdp')),\n    ('activation_length', ('context', 'sequence')),   # CP + Megatron SP!\n    ('activation_embed', None),\n    ('activation_mlp', ('tensor',)),\n    ('activation_heads', ('tensor',)),\n    ('activation_kv_heads', ('tensor',)),\n    ('embed', ('fsdp',)),                             # shard weights on fsdp\n    ('mlp', ('tensor',)),                             # shard MLP hidden on tensor\n    ('heads', ('tensor',)),\n    ('layers', ('stage',)),                           # PP along scanned layer axis\n    ('exp', ('expert',)),                             # EP along expert axis\n]\n\ndef logical_to_mesh_axes(logical_axes, rules, mesh):\n    rule_map = dict(rules)\n    used, out = set(), []\n    for name in logical_axes:\n        candidates = rule_map.get(name) or ()\n        # Drop mesh axes of size 1 or already used by an earlier tensor dim\n        active = tuple(a for a in candidates if mesh.shape.get(a, 1) > 1 and a not in used)\n        used.update(active)\n        out.append(None if not active else (active[0] if len(active) == 1 else active))\n    return tuple(out)\n```\n\n**ICI vs DCN parallelism flags.** MaxText builds a single mesh whose size along each logical role is `ici_<axis> × dcn_<axis>` (for example `ici_fsdp_parallelism=64 dcn_data_parallelism=4` for 4 slices × 64 chips), with `jax.experimental.mesh_utils.create_hybrid_device_mesh` placing `ici_*` axes onto fast intra-slice links and `dcn_*` onto slow inter-slice links. Setting one flag to `-1` auto-fills it from the remaining chip count. With an appropriate accelerator compiler and topology description, ahead-of-time compilation can estimate HBM use before allocation. Compiling for the simulated CPU mesh is not a TPU memory measurement. In MaxText, offline accelerator sizing passes topology flags such as `compile_topology` and `compile_topology_num_slices` so XLA lowers and runs `memory_analysis()` against the target chip's HBM and ICI model without reserving a physical pod (in plain JAX, construct a topology mesh via `jax.experimental.topologies` and call `.lower(abstract_state, abstract_batch).compile()`).",
+        "resource_ids": [
+          "R.web.maxtext-readthedocs-io",
+          "R.web.github-com-ai-hypercomputer-maxtext",
+          "R.web.flax-readthedocs-io-en-latest-nnx-index-html"
+        ]
+      },
+      "tutor_context": "Reading mapping nanolm onto MaxText, explaining logical_axis_rules, logical_to_mesh_axes resolution, ici_* vs dcn_* hybrid meshes, and AOT compilation.",
+      "prediction": {
+        "prompt_md": "Before reading: in MaxText, why does the model code annotate tensors with *logical* names like `('embed', 'mlp')` instead of hardcoding physical mesh axes like `('fsdp', 'tensor')`?",
+        "hint_md": "Imagine porting the same 70B model from one TPU pod (high ICI bandwidth) to a multi-slice DCN cluster (slower inter-slice links).",
+        "expected_key_idea_md": "Separating logical tensor axes from physical mesh axes lets a single `logical_axis_rules` config remap the exact same model to FSDP-only, FSDP+TP, or HSDP across ICI vs DCN—and adapt to different chip topologies—without touching a single line of model code."
+      },
+      "proposition_ids": [
+        "P-dist-goodput-axes",
+        "P-dist-gspmd-vs-shardmap"
+      ]
+    },
+    {
+      "segment_id": "L16.S04",
+      "order": 4,
+      "start_min": 12,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: 3D parallel cluster and Orbax async checkpointing",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O1",
+        "L16.O2"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "dist.gspmd_shard_map"
+      ],
+      "content": {
+        "media_id": "L16.M2",
+        "notes_md": "Study the diagram end-to-end (3D parallel cluster and Orbax async checkpointing), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L16: 3D parallel cluster and Orbax async checkpointing."
+    },
+    {
+      "segment_id": "L16.S05",
+      "order": 5,
+      "start_min": 14,
+      "duration_min": 7,
+      "kind": "reading",
+      "title": "Levanter: Haliax named tensors and reproducible replay",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O1"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "dist.gspmd_shard_map"
+      ],
+      "content": {
+        "body_md": "**Levanter** (Stanford CRFM, built on **Equinox** and **Haliax**) takes the opposite bet on ergonomics: instead of tracking positional integer axes like `axis=1` and hoping `einsum` letters never drift, **every array carries its axis names as first-class types**.\n\n```python\n# Conceptual Haliax / Levanter snippet (no positional axis indices!)\nBatch = Axis('batch', 64)\nPos   = Axis('position', 4096)\nEmbed = Axis('embed', 4096)\nMlp   = Axis('mlp', 11008)\n\ndef swiglu(x: NamedArray, w_gate: NamedArray, w_up: NamedArray, w_down: NamedArray) -> NamedArray:\n    # Haliax aligns axes by NAME; even if x is (Pos, Batch, Embed), dot contracts Embed safely!\n    gate = hnn.silu(hax.dot(x, w_gate, axis=Embed))\n    up   = hax.dot(x, w_up, axis=Embed)\n    return hax.dot(gate * up, w_down, axis=Mlp)\n\n# AxisMapping automatically maps NamedArray axes → PartitionSpec + with_sharding_constraint\nparameter_axis_mapping = {'embed': 'fsdp', 'mlp': 'model', 'heads': 'model'}\ncompute_axis_mapping   = {'batch': 'data', 'mlp': 'model', 'heads': 'model'}\n```\n\n**Two reasons to use these patterns:**\n1. **Fewer positional mistakes.** Binding `dot` and sharding to names avoids relying on a fixed axis order. Incorrectly assigned names can still be wrong.\n2. **Reproducible replay.** Derive per-example randomness from `(base_key, step, example_id)` and recover data by index. Verify the input order exactly. A different mesh can change the floating-point reduction order, so compare resumed model values with a tolerance.\n\n**MaxText vs Levanter — how to choose:**\n\n| Dimension | MaxText | Levanter |\n|---|---|---|\n| **Primary goal** | Peak turnkey MFU on TPUs & GPUs (100B–1T+ recipes) | Research velocity, legibility, reproducible experiments |\n| **Module / array stack** | Flax (NNX / Linen) + raw `jax.Array` | Equinox + Haliax `NamedArray` |\n| **Sharding abstraction** | `logical_axis_rules` + `with_sharding_constraint` | `parameter_axis_mapping` & `compute_axis_mapping` on `Axis` |\n| **Data pipeline** | Grain / ArrayRecord / TFDS | Async disk/cloud-cached random-access `AsyncDataset` |\n| **Checkpointing** | Orbax async OCDBT | TensorStore / Orbax-style sharded checkpoints |\n| **Best when** | Pretraining a known architecture to maximum MFU at scale | Prototyping new architectures/losses or needing strict step-exact ablations |",
+        "resource_ids": [
+          "R.web.github-com-stanford-crfm-levanter",
+          "R.web.oreilly-com-library-view-deep-learning-with-9781633438880"
+        ]
+      },
+      "tutor_context": "Compare named and positional axes, parameter and compute mappings, and deterministic data replay versus floating-point reproducibility."
+    },
+    {
+      "segment_id": "L16.S06",
+      "order": 6,
+      "start_min": 21,
+      "duration_min": 11,
+      "kind": "exercise",
+      "title": "Exercise 1: Logical-to-mesh axis rules and MaxText config mapping",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O1",
+        "L16.O2"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "dist.gspmd_shard_map"
+      ],
+      "content": {
+        "exercise_id": "L16.EX1"
+      },
+      "tutor_context": "Guide the in-class sketch of logical_to_partition_spec. Full implementation: logical_to_partition_spec, plan_to_hybrid_flags, validate_axis_mapping."
+    },
+    {
+      "segment_id": "L16.S07",
+      "order": 7,
+      "start_min": 32,
+      "duration_min": 4,
+      "kind": "paper",
+      "title": "Paper: how GSPMD reuses a model across layouts",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O2"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "dist.gspmd_shard_map"
+      ],
+      "content": {
+        "excerpt_md": "**Paper idea.** GSPMD starts from a global computation graph. The user annotates selected tensors, the compiler propagates shardings and partitions operations, and the resulting program coordinates devices with collectives. Why might annotating a few boundaries be easier to maintain than writing every local program?\n\n**JAX application, not a paper result.** Compare a Python loop over 126 layers with `jax.lax.scan` over stacked parameters. The loop can unroll into 126 copies; a scan can trace a single body. Record compile time and executable size instead of assuming a speedup. A persistent compilation cache may help a restarted job if the executable and environment still match.",
+        "attribution": "Xu et al., GSPMD: General and Scalable Parallelization for ML Computation Graphs, arXiv:2105.04663. JAX experiment added for this course.",
+        "resource_id": "R.arxiv.2105.04663",
+        "section": "§3 Tensor Sharding and Auto Completion & §4 The SPMD Partitioner"
+      },
+      "tutor_context": "Contrast GSPMD’s annotation model with an independent JAX exercise on scan and recompilation."
+    },
+    {
+      "segment_id": "L16.S08",
+      "order": 8,
+      "start_min": 36,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: MaxText logical axes and Levanter named tensors",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O1",
+        "L16.O2"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "dist.gspmd_shard_map"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L16.Q01",
+          "L16.Q02",
+          "L16.Q03"
+        ]
+      },
+      "tutor_context": "Check logical-axis priority, scan versus unrolling, and named-axis benefits."
+    },
+    {
+      "segment_id": "L16.S09",
+      "order": 9,
+      "start_min": 39,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Revisit: mapping logical mesh axes to hardware",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O2"
+      ],
+      "concept_ids": [
+        "dist.production_stacks"
+      ],
+      "content": {
+        "media_id": "L16.V2",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Return to the L13 parallelism discussion as a deployment exercise. Annotate a logical mesh with physical links. Which collective would you check first in a trace?"
+      },
+      "tutor_context": "Revisit: mapping logical mesh axes to hardware. Return to the L13 parallelism discussion as a deployment exercise. Annotate a logical mesh with physical links. Which collective would you check first in a trace?"
+    },
+    {
+      "segment_id": "L16.S10",
+      "order": 10,
+      "start_min": 44,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 2: Compile-time sharding audit and nanolm equivalence",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O2"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "dist.gspmd_shard_map"
+      ],
+      "content": {
+        "exercise_id": "L16.EX2"
+      },
+      "tutor_context": "Guide the in-class sketch of derive_param_shardings. Full implementation: derive_param_shardings, make_configured_step, audit_compiled_step. Optional: verify_equiv_to_nanolm."
+    },
+    {
+      "segment_id": "L16.S11",
+      "order": 11,
+      "start_min": 56,
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: three minutes before multi-host I/O and fault tolerance",
+      "tier": 4,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes off-screen. In the first hour we mapped our model and sharding onto MaxText and Levanter. Now ask: what happens at 3:00 AM on day 14 when host #137 reboots? The second hour covers multi-host JAX, deterministic data pipelines, Orbax async checkpointing, and profiling to an MFU target."
+      },
+      "tutor_context": "Mid-lecture break before multi-host JAX, Orbax checkpointing, and profiling."
+    },
+    {
+      "segment_id": "L16.S12",
+      "order": 12,
+      "start_min": 59,
+      "duration_min": 7,
+      "kind": "reading",
+      "title": "Multi-host JAX, deterministic data loading, and Orbax checkpointing",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O3"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "dist.data_parallel_fsdp"
+      ],
+      "content": {
+        "body_md": "**Multi-controller SPMD.** On a 256-chip pod (say 64 host VMs × 4 chips each, or 32 GPU nodes × 8 GPUs each), there is no single Python driver. You launch **one identical Python process per host** and call `jax.distributed.initialize()` at startup. Every host runs the same `@jax.jit` calls in lockstep! The key distinction:\n- `jax.devices()` / `jax.device_count()` → **all 256 global devices** across all hosts.\n- `jax.local_devices()` / `jax.local_device_count()` → **this host's 4 or 8 local devices**.\n- `x.addressable_shards` → **only this host's slices** of a global `jax.Array` (never call `np.asarray(x)` on a sharded multi-host array — it tries to gather non-addressable shards and raises an error!).\n\n**Feeding data in multi-host JAX (Grain / ArrayRecord).** Each host reads *only* its own shard of the dataset — never duplicate-reading the whole batch on all 64 hosts — and wraps the local slice into a global `jax.Array` with `jax.make_array_from_process_local_data(batch_sharding, local_batch)`. (Critical rule: hosts sharing the same `'tp'` or `'cp'` group MUST feed identical batch rows, so partition the dataloader by the host's data-replica index, not blindly by `jax.process_index()`!)\n\n**Preemption-safe, asynchronous checkpointing (Orbax).** For 70B parameters, fp32 masters and two Adam moments alone occupy `12 × 70B = 840 GB`. Writing them synchronously can stall the whole cluster. **Orbax** solves this with three mechanisms:\n\n1. **Direct per-shard OCDBT / TensorStore writes:** every host writes only its own local `1/N` shards in parallel into a single **OCDBT** (Optionally-Cooperative Distributed B-Tree) bundle instead of millions of tiny per-leaf files (avoiding metadata throttling on GCS/S3/Lustre).\n2. **Asynchronous snapshotting (`AsyncCheckpointer` / `CheckpointManager`):** at step `t`, Orbax copies the local shards from HBM to pinned **host RAM**, then immediately returns control so the accelerators compute step `t + 1` while a background thread streams RAM → storage! A save can be skipped under the interval policy. A `True` result means the save was accepted, not that it finished. Wait before immediate verification: `latest_step()` can advance before asynchronous finalization.\n3. **Atomic commit & complete state:** write to a temporary directory and atomically rename/finalize only after *every* host finishes, so a crash mid-save never corrupts the last valid checkpoint. Save **four** things together: `params`, `opt_state`, `step` (plus PRNG seed/key), and the **dataloader iterator state** — forgetting the dataloader cursor causes the resumed run to re-read step 0's tokens (data poisoning / overfitting spike!).\n\n**Single-host smoke test.** Use a fresh temporary location and interval one for this tiny round trip. In a distributed job all hosts must use the same shared checkpoint location and call the manager together.\n\n```python\nimport tempfile\nimport jax\nimport jax.numpy as jnp\nimport orbax.checkpoint as ocp\n\nstep = 2\ntrain_state = {'params': jnp.arange(8, dtype=jnp.float32),\n               'opt_state': jnp.zeros(8), 'step': jnp.array(step),\n               'seed': jnp.array(7)}\ncursor = {'epoch': 0, 'offset': 16}\noptions = ocp.CheckpointManagerOptions(max_to_keep=3, save_interval_steps=1)\nwith tempfile.TemporaryDirectory() as root, ocp.CheckpointManager(root, options=options) as mgr:\n    saved = mgr.save(step, args=ocp.args.Composite(\n        state=ocp.args.StandardSave(train_state),\n        data=ocp.args.JsonSave(cursor),\n    ))\n    if not saved:\n        raise RuntimeError('Checkpoint skipped; check the save interval')\n    mgr.wait_until_finished()\n    assert mgr.latest_step() == step\n    abstract_state = jax.tree_util.tree_map(ocp.utils.to_shape_dtype_struct, train_state)\n    restored = mgr.restore(step, args=ocp.args.Composite(\n        state=ocp.args.StandardRestore(abstract_state),\n        data=ocp.args.JsonRestore(),\n    ))\n    assert restored.data == cursor\n    for name, expected in train_state.items():\n        assert jnp.array_equal(restored.state[name], expected)\n```\n\nFor a new topology, supply `StandardRestore` with the same global shapes and dtypes but **target** shardings. Check each restored array’s placement as well as its values. In a real training loop, overlap independent work with an accepted save rather than blocking after every step.\n\n**Preemption-recovery checklist (verify on a simulated kill before a long run):**\n1. Call `mgr.save(...)` and check the boolean return before assuming a save started; wait on `mgr.wait_until_finished()` before process shutdown (e.g., on `SIGTERM`).\n2. Confirm all hosts run identical collective steps (`jax.process_count()` matches across workers) and point at the same shared storage prefix, so Orbax commits only once every host finishes its shards.\n3. On restart, restore `latest_step()` for both model/optimizer state and the Grain/dataloader cursor, then verify the next batch's step index and `example_id` sequence match an uninterrupted run (no skipped window, no duplicate re-read).",
+        "resource_ids": [
+          "R.web.orbax-readthedocs-io",
+          "R.web.docs-jax-dev-en-latest-sharding-html",
+          "R.web.oreilly-com-library-view-designing-machine-learning-systems-9781098107956"
+        ]
+      },
+      "tutor_context": "Reading covering multi-controller SPMD, jax.distributed.initialize, make_array_from_process_local_data, Orbax async OCDBT checkpointing, atomic commit, saving dataloader state, and resharding on restore."
+    },
+    {
+      "segment_id": "L16.S13",
+      "order": 13,
+      "start_min": 66,
+      "duration_min": 4,
+      "kind": "paper",
+      "title": "Reading and design exercise: where did the step time go?",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O2",
+        "L16.O4"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "sys.activation_checkpointing"
+      ],
+      "content": {
+        "excerpt_md": "**Reading question.** In the Scaling Book’s applied training chapter, identify the assumptions behind one training-time estimate. How would you distinguish a memory limit from a bandwidth limit?\n\n**Three course experiments.** Keep the hardware and global token count fixed, change one choice at a time and measure useful tokens per second:\n\n- **Rematerialization.** Recomputing a whole layer adds roughly `2·P` FLOPs/token to the usual `6·P` model. If memory permits, keep expensive projections and compare peak bytes and time.\n- **Packing.** Replace padding with additional documents. Reset positions, mask attention across segment boundaries and mask loss across document transitions. Count non-padding targets.\n- **Prefetch.** Stage the next batch while the current step executes. Check whether input gaps shrink in the trace rather than assuming overlap.",
+        "attribution": "Austin et al., How to Scale Your Model: A Systems View of LLMs on TPUs, applied training chapter. Experimental prompts by the course authors.",
+        "resource_id": "R.web.jax-ml-github-io-scaling-book-applied-training",
+        "section": "Part 6: Training LLaMA 3 on TPUs"
+      },
+      "tutor_context": "Use the applied training chapter to motivate three independent experiments on remat, sequence packing and input prefetch."
+    },
+    {
+      "segment_id": "L16.S14",
+      "order": 14,
+      "start_min": 70,
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 3: Checkpoint recovery: tiny Orbax round trip and simulated crash",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O3"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "dist.data_parallel_fsdp"
+      ],
+      "content": {
+        "exercise_id": "L16.EX3"
+      },
+      "tutor_context": "Guide the in-class sketch of atomic_save_checkpoint. Full implementation: DeterministicDataCursor, atomic_save_checkpoint, restore_and_reshard, run_with_simulated_crash. Optional: orbax_async_save_restore."
+    },
+    {
+      "segment_id": "L16.S15",
+      "order": 15,
+      "start_min": 83,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: multi-host JAX, data loading, and Orbax resumption",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O3"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "sys.xla_fusion_profiling"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L16.Q04",
+          "L16.Q05",
+          "L16.Q06"
+        ]
+      },
+      "tutor_context": "Check asynchronous checkpoint writes, data-cursor replay and timing asynchronous dispatch."
+    },
+    {
+      "segment_id": "L16.S16",
+      "order": 16,
+      "start_min": 86,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "High-performance FSDP on GPUs (PyTorch Conf 2025 contrast)",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O4"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "sys.xla_fusion_profiling"
+      ],
+      "content": {
+        "media_id": "L16.V3",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Compare FSDP across frameworks. Identify a symptom of exposed communication and name the timing measurement you would use to test for it in JAX."
+      },
+      "tutor_context": "Short video excerpt contrasting GPU FSDP performance engineering with JAX/MaxText."
+    },
+    {
+      "segment_id": "L16.S17",
+      "order": 17,
+      "start_min": 91,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "Profiling to an MFU target — throughput versus fleet goodput",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O4"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "sys.xla_fusion_profiling"
+      ],
+      "content": {
+        "body_md": "**Always warm up, block, and capture 3–5 steady-state steps.** Never time step 0 (includes JIT compilation!) and never forget `jax.block_until_ready((state, metrics))` (JAX dispatch is asynchronous; without it you measure Python enqueue microseconds, not device seconds).\n\n```python\n# 1. Static compile-time analysis (zero runtime needed!)\ncompiled = step_fn.lower(state, batch).compile()\ncost = compiled.cost_analysis()           # FLOPs, bytes accessed, transcendentals\nmem  = compiled.memory_analysis()         # generated_code, argument, output, temp, alias sizes\n\n# 2. Live trace capture (view in XProf / TensorBoard)\nfor step in range(10):\n    if step == 5:\n        jax.profiler.start_trace('/tmp/jax_trace')\n    state, metrics = step_fn(state, next_batch())\n    jax.block_until_ready((state, metrics))\n    if step == 8:\n        jax.profiler.stop_trace()\n```\n\n**Note on `memory_analysis()` peak bytes:** `peak_bytes = mem.argument_size_in_bytes + mem.output_size_in_bytes - mem.alias_size_in_bytes + mem.temp_size_in_bytes + mem.generated_code_size_in_bytes`. Watching `alias_size_in_bytes` immediately proves whether `donate_argnums=(0,)` succeeded (if `alias ≈ argument`, state was donated in place; if `alias ≈ 0`, check donation flags and input/output shape, dtype and sharding compatibility).\n\n**Reading the trace like a systems engineer — four signature patterns:**\n1. **Idle white gaps *between* steps:** input pipeline stall or synchronous Python host logging (`float(metrics['loss'])` every single step forces a full device-to-host barrier — log asynchronously or every `N` steps!).\n2. **Exposed `all-gather` / `all-reduce` bars with idle MXU/TensorCore:** communication-bound (increase `b_local`, lower `tp`, enable async collective prefetch, or switch to HSDP).\n3. **Elementwise `fusion` ops dominating HBM bandwidth while the MXU stalls:** memory-bound elementwise/attention ops (enable SplashAttention/FlashAttention, check sequence length / padding).\n4. **High HFU, lower MFU (`MFU = 0.42`, `HFU = 0.56`):** `MFU / HFU = 0.75 = 6/8` is *consistent* with full rematerialization (though not uniquely diagnostic—always confirm recomputed forward ops in the profiler/HLO trace first, then switch to selective remat if HBM allows).\n\n**MFU versus Goodput (the real fleet metric):**\n- `MFU = (6 · N_params · B_global_tokens / t_step) / (N_chips · C_peak)` (and include the exact `12 · L · B_global · T² · d_model` attention term when `S` is long!).\n- `Effective Goodput = useful_training_time / total_wall_time = max(0, 1 − downtime_frac − rollback_frac − ckpt_stall_frac − compile_frac)` (additive wall-time decomposition matching the worked example and lab `effective_goodput`; some papers approximate small independent losses multiplicatively).\n- `Effective MFU = MFU × Effective Goodput`.\n\n**Operational tuning rules:** enable JAX's persistent compilation cache (`jax.config.update('jax_compilation_cache_dir', path)`) so restarts skip repeated XLA compilation, and balance checkpoint overhead against rollback loss with the **Young–Daly** interval `t_ckpt* ≈ √(2 · MTBF · C_ckpt)` (where `C_ckpt` is the *blocking* stall per save, which async host-RAM snapshotting cuts from minutes to seconds). For example, at `MTBF = 6 h` (`21,600 s`), cutting `C_ckpt` from `300 s` to `10 s` drops `t_ckpt*` from `≈ 3,600 s` (1 h) to `≈ 657 s` (~11 min) and slashes total rollback + checkpoint waste by over 5×.\n\nA run with `55%` MFU that crashes every 6 hours, loses 30 minutes of uncheckpointed progress, and spends 20 minutes recompiling loses `50/360 = 13.9%` of wall time (`Effective MFU = 47.4%`) — beaten by a rock-solid `50%` MFU run with async checkpoints and a warm compilation cache (`Effective MFU = 49.5%`)!",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-profiling",
+          "R.web.maxtext-readthedocs-io"
+        ]
+      },
+      "tutor_context": "Reading covering compiled.cost_analysis()/memory_analysis(), jax.profiler.start_trace/stop_trace, the 4 trace-viewer signatures, MFU vs HFU, and Effective Goodput.",
+      "prediction": {
+        "prompt_md": "Before reading: Run A achieves 52% MFU with 75% uptime (frequent stalls, synchronous checkpointing, and lost steps after crashes). Run B achieves 46% MFU with 94% uptime via async checkpointing and fast recovery. Which run finishes the 15-trillion-token training job first?",
+        "hint_md": "Compare Effective MFU = MFU × goodput (here goodput ≈ uptime fraction).",
+        "expected_key_idea_md": "Run B wins easily! Effective MFU_A = 0.52 × 0.75 = 39.0%, while Effective MFU_B = 0.46 × 0.94 = 43.2% (~11% faster end-to-end). At scale, raising goodput (uptime minus rollback, checkpoint, and compile stalls) often beats squeezing a few extra points of raw MFU."
+      },
+      "proposition_ids": [
+        "P-dist-goodput-axes",
+        "P-sys-mfu-vs-hfu"
+      ]
+    },
+    {
+      "segment_id": "L16.S18",
+      "order": 18,
+      "start_min": 95,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: 3D parallel clusters, axis rules, and Orbax async checkpointing",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O4"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "sys.xla_fusion_profiling"
+      ],
+      "content": {
+        "media_id": "L16.M1",
+        "notes_md": "Watch this narrated animation (45s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L16: 3D parallel clusters, axis rules, and Orbax async checkpointing."
+    },
+    {
+      "segment_id": "L16.S19",
+      "order": 19,
+      "start_min": 97,
+      "duration_min": 4,
+      "kind": "paper",
+      "title": "Reading excerpt: How to profile TPU and JAX programs (Scaling Book)",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O4"
+      ],
+      "concept_ids": [
+        "sys.xla_fusion_profiling",
+        "dist.production_stacks"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (Ch. 9, *How to Profile TPU Programs*):** open XProf in a strict top-down order instead of zooming into random kernels. First check the **Overview Page** for step-time breakdown (device compute vs input time vs host-to-device vs infeed/outfeed) and overall MXU duty cycle. Second check the **HLO Op Profile** sorted by self-time and roof-status (FLOP-bound vs HBM-bound vs ICI-bound) — the top 5 ops almost always account for `> 70%` of step time. Third open the **Trace Viewer** and check whether `all-reduce-start` / `all-reduce-done` pairs actually overlap with the `fusion` matmul bars, and check the **Memory Viewer** to find the exact peak-memory HLO op (usually the `log-softmax` / logits tensor when the LM head is not chunked or vocab-parallel).",
+        "attribution": "Austin et al., How to Scale Your Model: A Systems View of LLMs on TPUs, Ch. 9 (How to Profile TPU Programs). Paraphrased, not quoted.",
+        "resource_id": "R.web.jax-ml-github-io-scaling-book-profiling",
+        "section": "Part 9: How to Profile TPU Programs"
+      },
+      "tutor_context": "Paraphrased excerpt of JAX Scaling Book Ch. 9 detailing the top-down profiling workflow (Overview, Op Profile, Trace Viewer, Memory Viewer)."
+    },
+    {
+      "segment_id": "L16.S20",
+      "order": 20,
+      "start_min": 101,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 4: Compiled cost/memory audit and MFU + goodput report",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O4"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "sys.xla_fusion_profiling"
+      ],
+      "content": {
+        "exercise_id": "L16.EX4"
+      },
+      "tutor_context": "Guide the in-class sketch of compute_mfu_hfu. Full implementation: peak_memory_bytes, compute_mfu_hfu, effective_goodput, diagnose_step_breakdown. Optional: young_daly_checkpoint_interval_s."
+    },
+    {
+      "segment_id": "L16.S21",
+      "order": 21,
+      "start_min": 113,
+      "duration_min": 4,
+      "kind": "quiz",
+      "title": "Exit check: production stacks, goodput, and Phase 4 synthesis",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O1",
+        "L16.O3",
+        "L16.O4"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "sys.xla_fusion_profiling"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L16.Q07",
+          "L16.Q08",
+          "L16.Q09",
+          "L16.Q10"
+        ]
+      },
+      "tutor_context": "Two baseline questions on peak memory/donation and effective goodput, plus two stretch questions on Young-Daly optimal checkpoint interval and trace diagnosis (MFU vs HFU)."
+    },
+    {
+      "segment_id": "L16.S22",
+      "order": 22,
+      "start_min": 117,
+      "duration_min": 3,
+      "kind": "recap",
+      "title": "Recap, Phase 4 milestone, and bridge to Lecture 17",
+      "tier": 4,
+      "objective_ids": [
+        "L16.O1",
+        "L16.O2",
+        "L16.O3",
+        "L16.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**Phase 4 recap.** The CPU mesh checks semantics. A production performance claim still needs a run and trace on the intended hardware.\n\n- **L13:** `Mesh`, `NamedSharding`, collective rooflines (`C/W`), pure DP, ZeRO 1–3, FSDP (`b_local ≥ C/W`), and HSDP.\n- **L14:** Sharded-matmul algebra, Megatron-LM TP + Sequence Parallelism, GSPMD/Shardy auto-partitioning, and manual `jax.shard_map`.\n- **L15:** PP (1F1B, interleaved, Zero-Bubble/DualPipe), CP (zig-zag Ring Attention & Ulysses), EP (AllToAll, skew, aux-loss-free balancing), and the 5D planner.\n- **L16:** MaxText logical axes & `ici_*`/`dcn_*`, Levanter/Haliax named tensors, multi-host SPMD data loading, async OCDBT Orbax checkpointing, and top-down MFU + goodput profiling.\n\n**Before Lecture 17.** Record which outputs were measured locally and which came from a cost model. Keep the EX3 recovery log. Running and profiling MaxText or Levanter on accelerators is an optional extension.\n\n**Next: Lecture 17.** Apply assistant-only loss masking and LoRA adapters to a base model. Preserve the data cursor and adapter state when testing recovery."
+      },
+      "tutor_context": "Recap of Lecture 16 and Phase 4 completion, handing off to Phase 5 / Lecture 17 (SFT and LoRA)."
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L16.M1",
+      "kind": "manim",
+      "title": "3D parallel clusters, axis rules, and Orbax async checkpointing",
+      "file": "lecture_16/l16_cluster_3d_orbax.mp4",
+      "duration_s": 45,
+      "alt": "Narrated Manim animation: 3D parallel clusters, axis rules, and Orbax async checkpointing.",
+      "bytes": 952123,
+      "transcript_md": "In Act 1, a 3D parallel cluster maps communication-heavy parallelism onto the fastest interconnects: TP = 4 inside NVLink/ICI, FSDP/DP across the pod slice’s ICI, and pipeline/data parallelism across slower inter-slice DCN links. In Act 2, MaxText decouples model code from cluster topology using logical-to-physical axis rules mapping logical axes (batch, embed, FFN hidden) onto mesh axes (data, fsdp, tensor) with zero model-code edits. In Act 3, synchronous checkpointing stalls HBM training between steps 100 and 101, whereas Orbax asynchronously snapshots state to host RAM and writes OCDBT storage in the background while steps 101–103 keep running—maximizing effective Goodput = MFU x (T_useful / T_wall)."
+    },
+    {
+      "media_id": "L16.M2",
+      "kind": "diagram",
+      "title": "3D parallel cluster and Orbax async checkpointing",
+      "file": "lecture_16/l16_3d_parallel_orbax_cluster.png",
+      "alt": "Technical architecture diagram: 3D parallel cluster and Orbax async checkpointing.",
+      "bytes": 918362
+    },
+    {
+      "media_id": "L16.V1",
+      "kind": "youtube",
+      "title": "Reiner Pope of MatX on accelerating AI with transformer-optimized chips",
+      "youtube_id": "qvrdCpLPbuQ",
+      "url": "https://www.youtube.com/watch?v=qvrdCpLPbuQ",
+      "resource_id": "R.yt.qvrdCpLPbuQ",
+      "start_s": 15,
+      "end_s": 315,
+      "speaker": "Reiner Pope (Cheeky Pint)",
+      "window_verified": true,
+      "chapters": [
+        {
+          "t_s": 0,
+          "title": "Introduction"
+        },
+        {
+          "t_s": 15,
+          "title": "Google's AI revival"
+        },
+        {
+          "t_s": 474,
+          "title": "MatX"
+        },
+        {
+          "t_s": 1308,
+          "title": "Designing chips"
+        }
+      ],
+      "alt": "Reiner Pope discussing TPU/JAX scaling history, compilers versus custom kernels, and frontier hardware economics."
+    },
+    {
+      "media_id": "L16.V2",
+      "kind": "youtube",
+      "title": "CMU Advanced NLP Spring 2025 (16): Parallelism and Scaling",
+      "youtube_id": "Mpg1YJfAEH0",
+      "url": "https://www.youtube.com/watch?v=Mpg1YJfAEH0",
+      "resource_id": "R.yt.Mpg1YJfAEH0",
+      "start_s": 0,
+      "end_s": 300,
+      "speaker": "CMU LTI",
+      "window_verified": false,
+      "chapters": [],
+      "alt": "CMU lecture on distributed training, parallelism dimensions and scaling."
+    },
+    {
+      "media_id": "L16.V3",
+      "kind": "youtube",
+      "title": "Enabling Lightweight, High-Performance FSDP With NVIDIA GPU - J. Chang CN, C. Ye, X. Chen & S. Lym",
+      "youtube_id": "EoePOh9bTKs",
+      "url": "https://www.youtube.com/watch?v=EoePOh9bTKs",
+      "resource_id": "R.yt.EoePOh9bTKs",
+      "start_s": 0,
+      "end_s": 300,
+      "speaker": "NVIDIA",
+      "window_verified": false,
+      "chapters": [],
+      "alt": "NVIDIA PyTorch Conf 2025 talk on high-performance FSDP on GPUs, used as a cross-framework production contrast."
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.web.maxtext-readthedocs-io",
+      "kind": "doc",
+      "title": "Google MaxText (Docs)",
+      "url": "https://maxtext.readthedocs.io/",
+      "verified": true,
+      "note": "Official MaxText documentation: configuration, sharding rules, AOT compilation, and recipes."
+    },
+    {
+      "resource_id": "R.web.github-com-ai-hypercomputer-maxtext",
+      "kind": "doc",
+      "title": "Google MaxText (GitHub)",
+      "url": "https://github.com/AI-Hypercomputer/maxtext",
+      "verified": true,
+      "note": "Source repository for MaxText layers, base.yml, train.py, and input pipelines."
+    },
+    {
+      "resource_id": "R.web.github-com-stanford-crfm-levanter",
+      "kind": "doc",
+      "title": "Stanford Levanter JAX (Docs & GitHub)",
+      "url": "https://github.com/stanford-crfm/levanter",
+      "verified": true,
+      "note": "Stanford CRFM's Equinox/Haliax JAX training stack emphasizing named axes and bitwise determinism."
+    },
+    {
+      "resource_id": "R.web.orbax-readthedocs-io",
+      "kind": "doc",
+      "title": "Orbax Checkpointing Documentation",
+      "url": "https://orbax.readthedocs.io/",
+      "verified": true,
+      "note": "Official docs for CheckpointManager, AsyncCheckpointer, OCDBT, and resharding on restore."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-applied-training",
+      "kind": "book",
+      "title": "Training LLaMA 3 on TPUs",
+      "url": "https://jax-ml.github.io/scaling-book/applied-training/",
+      "verified": true,
+      "note": "Use this applied training chapter as background for the course’s own worked examples and experiments."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-profiling",
+      "kind": "book",
+      "title": "How to Profile TPU Programs",
+      "url": "https://jax-ml.github.io/scaling-book/profiling/",
+      "verified": true,
+      "note": "Top-down XProf workflow: Overview, Op Profile, Trace Viewer, and Memory Viewer."
+    },
+    {
+      "resource_id": "R.arxiv.2105.04663",
+      "kind": "paper",
+      "title": "GSPMD: General and Scalable Parallelization for ML Computation Graphs",
+      "url": "https://arxiv.org/abs/2105.04663",
+      "verified": true,
+      "authors": "Xu et al.",
+      "year": 2021,
+      "note": "§4–§5 cover scaling evaluations and reusing one annotated model across many parallelism modes.",
+      "snippet_md": "Paraphrase: sparse logical sharding annotations let one model span DP, FSDP, TP, PP, and MoE without code rewrites, while scanned layers keep compilation time bounded."
+    },
+    {
+      "resource_id": "R.yt.qvrdCpLPbuQ",
+      "kind": "video",
+      "title": "Reiner Pope of MatX on accelerating AI with transformer-optimized chips",
+      "url": "https://www.youtube.com/watch?v=qvrdCpLPbuQ",
+      "verified": true,
+      "authors": "Reiner Pope (Cheeky Pint)",
+      "year": 2026,
+      "youtube_id": "qvrdCpLPbuQ",
+      "note": "Covers TPU/JAX scaling history and compilers vs custom kernels."
+    },
+    {
+      "resource_id": "R.yt.Mpg1YJfAEH0",
+      "kind": "video",
+      "title": "CMU Advanced NLP Spring 2025 (16): Parallelism and Scaling",
+      "url": "https://www.youtube.com/watch?v=Mpg1YJfAEH0",
+      "verified": true,
+      "authors": "CMU LTI",
+      "youtube_id": "Mpg1YJfAEH0",
+      "note": "CMU lecture on distributed training, parallelism dimensions and scaling."
+    },
+    {
+      "resource_id": "R.yt.EoePOh9bTKs",
+      "kind": "video",
+      "title": "Enabling Lightweight, High-Performance FSDP With NVIDIA GPU - J. Chang CN, C. Ye, X. Chen & S. Lym",
+      "url": "https://www.youtube.com/watch?v=EoePOh9bTKs",
+      "verified": true,
+      "authors": "NVIDIA",
+      "year": 2025,
+      "youtube_id": "EoePOh9bTKs",
+      "note": "PyTorch FSDP performance contrast on NVIDIA GPUs."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-jax-stuff",
+      "kind": "book",
+      "title": "All About JAX (Programming TPUs in JAX)",
+      "url": "https://jax-ml.github.io/scaling-book/jax-stuff/",
+      "verified": true,
+      "note": "Practical JAX patterns: multi-host arrays, AOT lowering, and memory analysis."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-sharding-html",
+      "kind": "doc",
+      "title": "JAX Distributed Arrays & Automatic Sharding",
+      "url": "https://docs.jax.dev/en/latest/sharding.html",
+      "verified": true,
+      "note": "Multi-host `make_array_from_process_local_data` and sharding API docs."
+    },
+    {
+      "resource_id": "R.web.flax-readthedocs-io-en-latest-nnx-index-html",
+      "kind": "doc",
+      "title": "Flax NNX Official Guide",
+      "url": "https://flax.readthedocs.io/en/latest/nnx/index.html",
+      "verified": true,
+      "note": "Flax NNX module API used alongside MaxText."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-deep-learning-with-9781633438880",
+      "kind": "book",
+      "title": "Deep Learning with JAX",
+      "url": "https://www.oreilly.com/library/view/deep-learning-with/9781633438880/",
+      "verified": true,
+      "authors": "Grigory Sapunov",
+      "note": "Ch 8 (tensor sharding) and Ch 12 (JAX ecosystem: Flax, Optax, Orbax)."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-designing-machine-learning-systems-9781098107956",
+      "kind": "book",
+      "title": "Designing Machine Learning Systems",
+      "url": "https://www.oreilly.com/library/view/designing-machine-learning/9781098107956/",
+      "verified": true,
+      "authors": "Chip Huyen",
+      "note": "Production ML reliability, data pipelines, and reproducibility."
+    },
+    {
+      "resource_id": "R.web.cs336-playlist",
+      "kind": "doc",
+      "title": "Stanford CS336 Spring 2025 Official YouTube Playlist (Stanford Online)",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_",
+      "verified": true,
+      "note": "Optional companion: the official Stanford CS336 lecture series."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L16.EX1",
+      "title": "Logical-to-mesh axis rules and MaxText config mapping",
+      "objective_ids": [
+        "L16.O1",
+        "L16.O2"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "dist.gspmd_shard_map"
+      ],
+      "est_min": 11,
+      "homework_min": 0,
+      "difficulty": "warm-up",
+      "test_class": "LogicalAxesTest",
+      "functions": [
+        "logical_to_partition_spec",
+        "plan_to_hybrid_flags",
+        "validate_axis_mapping"
+      ],
+      "stretch_functions": [],
+      "brief_md": "**In class (11 min):** sketch `logical_to_partition_spec` and trace one example. **Independent implementation:** allow another 30–45 min for the full specification and checks below; this is outside the lecture. No homework block is reserved.\n\nBuild `nanolm/dist/config_rules.py`, modeling MaxText-style logical-axis resolution and hybrid `ici_*`/`dcn_*` configuration.\n\n- `logical_to_partition_spec(logical_axes, rules, mesh_shape)`: given a tuple of logical axis names (e.g. `('layers', 'embed', 'mlp')`), a list/dict of `(logical, tuple_of_mesh_axes)` rules, and `mesh_shape` dict, resolve each dim in left-to-right order: keep only candidate mesh axes with `mesh_shape[a] > 1` that have not already been assigned to an earlier dim; emit `None` if empty, `a` if 1 axis, or `tuple(active)` if `≥ 2`, returning `PartitionSpec(*out)`.\n- `plan_to_hybrid_flags(plan, slice_size)`: given an L15 `(dp, fsdp, tp, pp, cp)` tuple and single-slice device count `slice_size`, assign axes innermost-first (`tp`, `cp`, `fsdp`, `pp`, `dp`) into `ici_*` until their product equals `slice_size`, splitting an axis across `ici_*` and `dcn_*` if needed (raising `ValueError` if product does not match).\n- `validate_axis_mapping(tensor_shape, spec, mesh_shape)`: verify `len(spec) <= len(tensor_shape)`, no duplicate mesh axis names across dims, and exact divisibility of every sharded dimension by the product of its assigned mesh axis sizes.",
+      "hints_md": "- Example: if `mesh_shape = {'data': 2, 'fsdp': 4, 'tensor': 1}`, then `('activation_batch', 'activation_mlp')` resolves to `PartitionSpec(('data', 'fsdp'), None)` because `'tensor'` has size 1.\n- Example: if `logical_axes = ('embed', 'embed')` and `'embed' -> ('fsdp',)` (`size 4`), the first dim claims `'fsdp'` and the second becomes `None` (no duplicate mesh axis error!).\n- For `plan_to_hybrid_flags((2, 8, 4, 2, 1), slice_size=16)`: `tp=4`, `cp=1`, `fsdp` gets `ici_fsdp=4, dcn_fsdp=2`, `dcn_pp=2`, `dcn_dp=2`.",
+      "done_when_md": "`LogicalAxesTest` passes against your code (`LAB_STARTER=1`): Self-check: For `('embed', 'embed')` mapped to a four-way `fsdp`, return `P('fsdp', None)`. For `(2, 8, 4, 2, 1)` on 16-chip slices, split FSDP as 4 local × 2 remote.",
+      "starter_file": "labs/lecture_16/exercises.py",
+      "test_file": "labs/lecture_16/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::LogicalAxesTest",
+      "test_command_cwd": "labs/lecture_16",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "LogicalAxesTest",
+      "target_module": "nanolm/dist/config_rules.py"
+    },
+    {
+      "exercise_id": "L16.EX2",
+      "title": "Abstract-shape compilation, sharding audit, and nanolm parity",
+      "objective_ids": [
+        "L16.O2"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "dist.gspmd_shard_map"
+      ],
+      "est_min": 12,
+      "homework_min": 10,
+      "difficulty": "core",
+      "test_class": "ConfigCompileTest",
+      "functions": [
+        "derive_param_shardings",
+        "make_configured_step",
+        "audit_compiled_step"
+      ],
+      "stretch_functions": [
+        "verify_equiv_to_nanolm"
+      ],
+      "brief_md": "**In class (12 min):** sketch `derive_param_shardings` and trace one example. **Independent implementation:** allow another 45–75 min for the full specification and checks below; this is outside the lecture. The 10 min homework block starts the optional extension.\n\nWire `logical_to_partition_spec` into a small scanned `nanolm` model so changing one YAML-like rule dict switches between DP, FSDP, and FSDP+TP without editing model code. Use the L07 `ModelConfig`, with `n_q_heads` query heads, `n_kv_heads` KV heads and `head_dim` features per head. Bind `cfg` in `forward(params, ids, cfg)`; use L13’s `(master_params, opt_state)` update and replicate the metrics. Keep the leading scan dimension unsharded, and use L13’s Auto mesh helper.\n\n- `derive_param_shardings(init_fn, logical_spec_tree, rules, mesh, key)`: call `jax.eval_shape(init_fn, key)` (zero allocation!), map `logical_spec_tree` through `logical_to_partition_spec`, validate divisibility against the abstract shapes, and return a matching pytree of `NamedSharding`s.\n- `make_configured_step(step_fn, state_shardings, batch_sharding, mesh)`: return `jax.jit(step_fn, in_shardings=(state_shardings, batch_sharding), out_shardings=(state_shardings, NamedSharding(mesh, P())), donate_argnums=(0,))`.\n- `audit_compiled_step(jitted_step, abstract_state, abstract_batch)`: call `.lower(abstract_state, abstract_batch).compile()` on `jax.ShapeDtypeStruct`s with shardings attached, returning `{'collectives': ..., 'memory': ..., 'output_shardings': ...}`.\n- After class: `verify_equiv_to_nanolm` confirming 2 steps match under `(1, 8, 1)` FSDP, `(2, 4, 1)` HSDP, and `(1, 2, 4)` FSDP+TP.",
+      "hints_md": "- Attach sharding to an abstract leaf with `jax.ShapeDtypeStruct(x.shape, x.dtype, sharding=s)` so `.lower(...)` does not allocate real arrays.\n- Reuse `count_hlo_collectives` from `L13.EX3`.\n- If the backend reports memory statistics, record `alias_size_in_bytes`. Donation permits but does not guarantee reuse.",
+      "done_when_md": "`ConfigCompileTest` passes against your code (`LAB_STARTER=1`): Self-check: Compile two placements from identical abstract shapes. Record output shardings and HLO collectives; verify the requested state layout and that a nondivisible axis is rejected before compilation.",
+      "starter_file": "labs/lecture_16/exercises.py",
+      "test_file": "labs/lecture_16/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::ConfigCompileTest",
+      "test_command_cwd": "labs/lecture_16",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "ConfigCompileTest",
+      "target_module": "nanolm/dist/config_rules.py"
+    },
+    {
+      "exercise_id": "L16.EX3",
+      "title": "Checkpoint recovery: tiny Orbax round trip and simulated crash",
+      "objective_ids": [
+        "L16.O3"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "dist.data_parallel_fsdp"
+      ],
+      "est_min": 13,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "CheckpointResumeTest",
+      "functions": [
+        "DeterministicDataCursor",
+        "atomic_save_checkpoint",
+        "restore_and_reshard",
+        "run_with_simulated_crash"
+      ],
+      "stretch_functions": [
+        "orbax_async_save_restore"
+      ],
+      "brief_md": "**In class (13 min):** sketch `atomic_save_checkpoint` and trace one example. **Independent implementation:** allow another 60–90 min for the full specification and checks below; this is outside the lecture. The 15 min homework block starts the optional extension.\n\nRun the tiny Orbax round trip in the reading and record the restored step, tensors and cursor. Then model local atomic publication in a separate single-host exercise. This simulation is not a distributed checkpoint implementation.\n\n- `DeterministicDataCursor(dataset_ids, batch_size, seed)`: stateless random-access cursor where `next_batch()` indexes deterministically from `(seed, epoch, offset)` (using `jax.random.permutation` keyed by `fold_in(jax.random.key(seed), epoch)`), with `get_state()` and `set_state(d)`.\n- `atomic_save_checkpoint(root_dir, step, state, cursor_state, simulate_failure=False)`: write `state` arrays and `metadata.json` (`step`, `cursor_state`, leaf shapes/dtypes) into a temporary directory `step_<step>.tmp`, flush, and atomically rename with `os.replace` to `step_<step>` (if `simulate_failure=True`, raise after partial write and leave no final `step_<step>` directory).\n- `restore_and_reshard(root_dir, target_shardings, step=None)`: load the latest *committed* step (ignoring any `.tmp` dir!), place each leaf onto its `target_shardings` (even if the mesh changed from `(8, 1)` to `(2, 4)`!), and return `(step, state, cursor_state)`.\n- `run_with_simulated_crash(step_fn, init_state, cursor, ckpt_dir, total_steps=6, crash_at=4)`: run steps `0..3` saving every 2 steps (so step 2 committed, step 4 crashes mid-save), restore latest committed checkpoint onto a **different** mesh shape `(2, 4)`, finish to step 6, and return final `(state, losses)` — compare input IDs and cursor exactly and floating results to `1e-6` against an uninterrupted run. Record step and seed with the state; resume at the next unprocessed batch.\n- After class: `orbax_async_save_restore(root_dir, step, state, cursor_state, abstract_target)` extends the real example to target shardings. Check the save result, wait for completion, confirm the intended step and restore it explicitly.",
+      "hints_md": "- Also derive any per-step dropout/noise key via `jax.random.fold_in(base_key, step)` so randomness depends only on `step`, never on mutable RNG drift across crashes.\n- When comparing the interrupted run's `losses` against the uninterrupted run, replace rolled-back steps `2, 3` with the resumed values and assert `np.allclose` to `1e-6`.\n- Always save `params` AND `opt_state` together — restoring only `params` with fresh zero Adam moments causes a sharp post-resume loss spike.",
+      "done_when_md": "`CheckpointResumeTest` passes against your code (`LAB_STARTER=1`): Self-check: Restore the tiny Orbax snapshot and verify all leaves and the cursor. A failed local step-4 save must leave step 2 as the last committed checkpoint. After resharding, match all six input batches exactly and losses within `1e-6`.",
+      "starter_file": "labs/lecture_16/exercises.py",
+      "test_file": "labs/lecture_16/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::CheckpointResumeTest",
+      "test_command_cwd": "labs/lecture_16",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "CheckpointResumeTest",
+      "target_module": "nanolm/dist/checkpoint.py"
+    },
+    {
+      "exercise_id": "L16.EX4",
+      "title": "Compiled cost/memory audit and MFU + goodput report",
+      "objective_ids": [
+        "L16.O4"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "sys.xla_fusion_profiling"
+      ],
+      "est_min": 12,
+      "homework_min": 10,
+      "difficulty": "core",
+      "test_class": "ProfileReportTest",
+      "functions": [
+        "peak_memory_bytes",
+        "compute_mfu_hfu",
+        "effective_goodput",
+        "diagnose_step_breakdown"
+      ],
+      "stretch_functions": [
+        "young_daly_checkpoint_interval_s"
+      ],
+      "brief_md": "**In class (12 min):** sketch `compute_mfu_hfu` and trace one example. **Independent implementation:** allow another 30–45 min for the full specification and checks below; this is outside the lecture. The 10 min homework block starts the optional extension.\n\nBuild `nanolm/dist/report.py` to turn raw JAX compilation analysis and trace breakdowns into an actionable performance report.\n\n- `peak_memory_bytes(arg_bytes, out_bytes, alias_bytes, temp_bytes, code_bytes)`: return `arg_bytes + out_bytes - alias_bytes + temp_bytes + code_bytes` plus a boolean `donation_effective = (alias_bytes >= 0.8 * arg_bytes)` when `arg_bytes > 0`.\n- `compute_mfu_hfu(n_params, global_batch_tokens, step_time_s, n_chips, chip_peak_flops, remat_factor=1.0, attn_flops=0.0)`: return `(mfu, hfu)` where model FLOPs `= 6 * n_params * global_batch_tokens + attn_flops` and hardware FLOPs `= (6 + 2 * (remat_factor - 1.0)) * n_params * global_batch_tokens + attn_flops` (so `remat_factor=2.0` gives full-remat `8·P`, `1.0` gives `6·P`).\n- `effective_goodput(uptime, mtbf_s, ckpt_interval_s, ckpt_stall_s, restart_overhead_s)`: assume each failure loses `0.5 * ckpt_interval_s` of work plus `restart_overhead_s` (restart + recompile), and each checkpoint adds `ckpt_stall_s` (near 0 for async Orbax); return `uptime * max(0.0, 1.0 - (0.5 * ckpt_interval_s + restart_overhead_s) / mtbf_s - ckpt_stall_s / ckpt_interval_s)`.\n- `diagnose_step_breakdown(compute_s, exposed_comm_s, input_stall_s, hbm_bound_s, mfu, hfu)`: classify the dominant bottleneck (`'INPUT_BOUND'`, `'COMM_BOUND'`, `'MEMORY_BOUND'`, `'REMAT_OVERHEAD'`, or `'COMPUTE_BOUND'`) and emit a concise actionable recommendation.\n- After class: `young_daly_checkpoint_interval_s(mtbf_s, ckpt_stall_s)` = `sqrt(2 * mtbf_s * ckpt_stall_s)` minimizing lost work plus checkpoint stall.",
+      "hints_md": "- Sanity check `compute_mfu_hfu`: `70e9` params, `4_194_304` tokens, `step_time_s = 7.5`, `512` TPU v5p (`459e12`), `remat_factor=1.0` → `mfu = (6 * 70e9 * 4_194_304 / 7.5) / (512 * 459e12) ≈ 0.999` (so realistic `step_time_s = 15.0` gives `mfu ≈ 0.50`).\n- For `effective_goodput`: compare `ckpt_stall_s = 0.5` (async Orbax) vs `120.0` (sync write) at `ckpt_interval_s = 1800`, `mtbf_s = 21600`, `restart_overhead_s = 600`.\n- Trigger `'REMAT_OVERHEAD'` when compute dominates (`compute_s` is largest) AND `hfu > 1.25 * mfu`.",
+      "done_when_md": "`ProfileReportTest` passes against your code (`LAB_STARTER=1`): Self-check: For 70B parameters, 4,194,304 tokens, 15 seconds, 512 chips at 459 TFLOP/s and no extra attention cost, obtain MFU ≈ 0.50. Full remat gives HFU ≈ 0.67. A dominant input stall should trigger `INPUT_BOUND`.",
+      "starter_file": "labs/lecture_16/exercises.py",
+      "test_file": "labs/lecture_16/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::ProfileReportTest",
+      "test_command_cwd": "labs/lecture_16",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "ProfileReportTest",
+      "target_module": "nanolm/dist/report.py"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L16.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L16.S08",
+      "objective_ids": [
+        "L16.O2"
+      ],
+      "concept_ids": [
+        "dist.production_stacks"
+      ],
+      "prompt": "In our left-to-right model of `logical_axis_rules`, `'activation_batch' -> ('data', 'fsdp')` and `'embed' -> ('fsdp',)`. On a mesh `{'data': 2, 'fsdp': 4, 'tensor': 1}`, what `PartitionSpec` does `('activation_batch', 'embed')` resolve to?",
+      "choices": [
+        "`PartitionSpec(('data', 'fsdp'), 'fsdp')`",
+        "`PartitionSpec(('data', 'fsdp'), None)`",
+        "`PartitionSpec('data', 'fsdp')`",
+        "`PartitionSpec(None, 'fsdp')`"
+      ],
+      "answer_index": 1,
+      "explanation": "Left-to-right resolution assigns both `'data'` and `'fsdp'` to dim 0; `'fsdp'` is then already used, so dim 1 falls back to `None` to avoid a duplicate mesh axis.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L16.Q02",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L16.S08",
+      "objective_ids": [
+        "L16.O2"
+      ],
+      "concept_ids": [
+        "dist.production_stacks"
+      ],
+      "prompt": "Why do production JAX stacks like MaxText apply a 126-layer Transformer stack with `jax.lax.scan` instead of a Python `for` loop?",
+      "choices": [
+        "`jax.lax.scan` increases hardware peak FLOP/s by 126×",
+        "`jax.lax.scan` eliminates all collective communication",
+        "It traces one loop body rather than 126 copies",
+        "Python `for` loops cannot run inside `@jax.jit`"
+      ],
+      "answer_index": 2,
+      "explanation": "A Python loop unrolls 126 copies into the jaxpr/HLO graph, exploding compile time and code size; `lax.scan` traces and compiles one layer body once.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L16.Q03",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L16.S08",
+      "objective_ids": [
+        "L16.O1"
+      ],
+      "concept_ids": [
+        "dist.gspmd_shard_map"
+      ],
+      "prompt": "What is the main advantage of Levanter/Haliax's `NamedArray` over raw positional `jax.Array`s?",
+      "choices": [
+        "Naming axes reduces silent positional mistakes",
+        "It skips XLA compilation completely",
+        "It automatically halves the number of parameters in a Transformer",
+        "It removes the need for a device `Mesh`"
+      ],
+      "answer_index": 0,
+      "explanation": "A named contraction specifies which dimensions correspond even after a transpose. Correct naming still matters: the library cannot infer the intended meaning of a mislabeled axis.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L16.Q01"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "dist.gspmd_shard_map"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "dist.gspmd_shard_map",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L16.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L16.S15",
+      "objective_ids": [
+        "L16.O3"
+      ],
+      "concept_ids": [
+        "dist.production_stacks"
+      ],
+      "prompt": "How does Orbax's `AsyncCheckpointer` save a 1 TB checkpoint without stalling the training cluster for minutes?",
+      "choices": [
+        "It saves only 1% of the weights each time",
+        "It discards the optimizer state and saves only bf16 weights",
+        "It snapshots shards and writes them in the background",
+        "It compresses fp32 weights into 1-bit integers on the GPU"
+      ],
+      "answer_index": 2,
+      "explanation": "After staging a snapshot, the training loop can proceed while storage writes finish. Staging still costs time, and verification must wait for finalization.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L16.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L16.S15",
+      "objective_ids": [
+        "L16.O3"
+      ],
+      "concept_ids": [
+        "dist.production_stacks"
+      ],
+      "prompt": "In a multi-host JAX run, what happens if you restore a checkpoint containing `params` and `opt_state` after a preemption, but forget to save and restore the dataloader cursor?",
+      "choices": [
+        "JAX automatically reconstructs the dataloader cursor from `opt_state`",
+        "The loader may restart and replay already-seen batches",
+        "XLA raises a compile-time sharding error",
+        "Nothing changes because AdamW ignores duplicate batches"
+      ],
+      "answer_index": 1,
+      "explanation": "Optimizer state need not encode the input position. Restore the cursor and deterministic shuffle state or derive an equivalent position explicitly.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L16.Q06",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L16.S15",
+      "objective_ids": [
+        "L16.O4"
+      ],
+      "concept_ids": [
+        "sys.xla_fusion_profiling"
+      ],
+      "prompt": "Why does timing a `@jax.jit` training step without `jax.block_until_ready` report an unrealistically tiny duration (microseconds)?",
+      "choices": [
+        "JAX compiles steps to run in zero time on TPUs",
+        "The host times dispatch, not device completion",
+        "`time.perf_counter()` pauses during GPU execution",
+        "Without it, JAX skips the backward pass"
+      ],
+      "answer_index": 1,
+      "explanation": "JAX uses asynchronous dispatch so Python can enqueue the next op while the device runs. `block_until_ready` forces Python to wait for actual device completion.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L16.Q04"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "sys.xla_fusion_profiling"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "sys.xla_fusion_profiling",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L16.Q07",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L16.S21",
+      "objective_ids": [
+        "L16.O4"
+      ],
+      "concept_ids": [
+        "dist.production_stacks",
+        "sys.xla_fusion_profiling"
+      ],
+      "prompt": "In `compiled.memory_analysis()`, `argument_size_in_bytes = 20 GB`, `output_size_in_bytes = 20 GB`, and `alias_size_in_bytes = 0 GB` after adding `donate_argnums=(0,)`. What does `alias ≈ 0` indicate?",
+      "choices": [
+        "No input bytes were reused for outputs",
+        "The model fits in 0 GB of HBM",
+        "All weights were automatically cast to bf16",
+        "XLA fused the entire optimizer into host RAM"
+      ],
+      "answer_index": 0,
+      "explanation": "`alias_size_in_bytes` tracks donated input buffers reused for outputs. When it is 0, `arg + out − alias` doubles from 20 GB to 40 GB.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L16.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L16.S21",
+      "objective_ids": [
+        "L16.O4"
+      ],
+      "concept_ids": [
+        "dist.production_stacks"
+      ],
+      "prompt": "Run A achieves `56%` raw MFU with `80%` effective goodput (frequent crashes/recompiles). Run B achieves `50%` raw MFU with `96%` effective goodput. Which finishes pretraining a fixed token budget sooner?",
+      "choices": [
+        "Run A: its peak MFU is higher",
+        "They tie after adjusting for downtime",
+        "The vocabulary size determines the winner",
+        "Run B: its effective MFU is higher"
+      ],
+      "answer_index": 3,
+      "explanation": "Effective MFU = MFU × goodput: Run A = `0.56 × 0.80 = 0.448` (`44.8%`); Run B = `0.50 × 0.96 = 0.480` (`48.0%`).",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L16.Q09",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L16.S21",
+      "objective_ids": [
+        "L16.O4"
+      ],
+      "concept_ids": [
+        "sys.xla_fusion_profiling",
+        "sys.activation_checkpointing"
+      ],
+      "prompt": "Your XProf trace shows dense MXU utilization, zero input gaps, zero exposed collectives, `HFU = 60%`, `MFU = 45%`, and 25 GB of unused HBM headroom per chip. What is the single highest-leverage optimization?",
+      "choices": [
+        "Increase TP to lower activation memory",
+        "Use spare HBM to reduce recomputation",
+        "Increase precision to raise hardware utilization",
+        "Add input workers to hide batch preparation"
+      ],
+      "answer_index": 1,
+      "explanation": "`MFU / HFU = 45 / 60 = 0.75 = 6 / 8` is consistent with full remat (`8·P` vs `6·P`)—after confirming recomputed forward ops in the XProf trace, spending the 25 GB of spare HBM on selective remat converts recompute time into useful MFU.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L16.Q07"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L16.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L16.S21",
+      "objective_ids": [
+        "L16.O3"
+      ],
+      "concept_ids": [
+        "dist.production_stacks"
+      ],
+      "prompt": "Using the Young–Daly formula `T_ckpt* = √(2 · MTBF · t_stall)`, a cluster has `MTBF = 20,000 s`. Switching from sync checkpointing (`t_stall = 180 s`) to async Orbax (`t_stall = 2 s`) changes the optimal checkpoint interval by what factor?",
+      "choices": [
+        "`√90 ≈ 9.5×` shorter (≈ 283 s)",
+        "`90×` longer (≈ 241,500 s)",
+        "No change (≈ 2,683 s per save)",
+        "`90×` shorter (≈ 30 s per save)"
+      ],
+      "answer_index": 0,
+      "explanation": "`T* ∝ √t_stall`. Cutting `t_stall` by `180/2 = 90×` cuts the optimal interval from `√(7.2×10⁶) ≈ 2,683 s` to `√(8×10⁴) ≈ 283 s` (`√90 ≈ 9.5×` shorter).",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L16.Q08"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for Lecture 16, verified against course.json gap_policy at the mastery prior (0.3).",
+    "contrasts": [
+      {
+        "segment_id": "L16.S16",
+        "question": "What is activation checkpointing?",
+        "primary_concept_id": "sys.activation_checkpointing",
+        "probe": "definitional",
+        "t_lec": 4,
+        "t_q": 4,
+        "contrast_delta": 0,
+        "relation": "assumed",
+        "gap_score": 0.35,
+        "severity": "minor",
+        "response": "Minor same-tier gap: briefly recap discarding intermediate activations and recomputing them in backward (saving HBM at ~33% extra FLOPs for full remat), then add one pop check."
+      },
+      {
+        "segment_id": "L16.S06",
+        "question": "What is lax.scan?",
+        "primary_concept_id": "jax.control_flow",
+        "probe": "definitional",
+        "t_lec": 4,
+        "t_q": 2,
+        "contrast_delta": 2,
+        "relation": "ancestor",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe gap (2 tiers below): pause for a bridge on `lax.scan` (carrying state across stacked array slices while tracing the body once) before explaining why MaxText scans layers."
+      },
+      {
+        "segment_id": "L16.S11",
+        "question": "What is a training loop?",
+        "primary_concept_id": "train.training_loop",
+        "probe": "definitional",
+        "t_lec": 4,
+        "t_q": 3,
+        "contrast_delta": 1,
+        "relation": "ancestor",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate gap: trace the pure `(state, batch) → (new_state, metrics)` loop and identify the state and input cursor needed to continue."
+      },
+      {
+        "segment_id": "L16.S04",
+        "question": "What is the difference between MaxText and Levanter?",
+        "primary_concept_id": "dist.production_stacks",
+        "probe": "conceptual",
+        "t_lec": 4,
+        "t_q": 4,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: contrast MaxText logical rules with Levanter named tensors and reproducible replay. No intervention needed."
+      },
+      {
+        "segment_id": "L16.S20",
+        "question": "How does LoRA adapt a checkpoint in Lecture 17?",
+        "primary_concept_id": "post.sft_lora",
+        "probe": "conceptual",
+        "t_lec": 4,
+        "t_q": 5,
+        "contrast_delta": -1,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: explain in two sentences that LoRA freezes the base weights and trains tiny low-rank `(A, B)` adapter pytrees added to each linear layer, add a stretch card pointing to L17, and finish."
+      }
+    ]
+  },
+  "lab": {
+    "title": "labs/lecture_16 (nanolm/dist/config_rules.py)",
+    "starter_status": "bundled_runnable",
+    "deliverable": "The four core test classes (`LogicalAxesTest`, `ConfigCompileTest`, `CheckpointResumeTest`, `ProfileReportTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`ConfigCompileStretchTest`, `CheckpointResumeStretchTest`, `ProfileReportStretchTest`) verify after-class functions."
+  }
+}

@@ -1,0 +1,1314 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L13",
+  "number": 13,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P4",
+  "title": "Meshes, sharding and data parallelism: from all-reduce to FSDP / ZeRO",
+  "short_title": "Meshes, collectives, DP and FSDP",
+  "subtitle": "Global arrays on device meshes, collective rooflines, and sharding model state",
+  "expected_tier": 4,
+  "duration_min": 120,
+  "summary": "Introduce the device mesh and sharded arrays, cost the collective operations, then implement data parallelism and fully sharded parameters and optimizer state.",
+  "builds_on": {
+    "lecture_ids": [
+      "L12",
+      "L09"
+    ],
+    "math": "The roofline gains a third axis: communication time = bytes / link bandwidth, compared with compute time per step.",
+    "mental_model": "A sharded array is one logical array with a placement; parallelism strategies are choices of placement.",
+    "codebase": "Adds `nanolm/dist/mesh.py`; wrap the L12 update in a two-component state, then vary the input and output placements."
+  },
+  "feeds_into": {
+    "lecture_id": "L14",
+    "handoff_md": "L14 extends `nanolm/dist/mesh.py` into `nanolm/dist/tp.py`: the 2D `Mesh` and `NamedSharding` helpers (EX1) add a `'tp'` axis alongside `'fsdp'`; the collective cost functions `all_gather_time` and `all_reduce_time` (EX2) price intra-layer Megatron-LM matmuls; and the FSDP-sharded `train_step` (EX4) becomes the outer loop around tensor-parallel blocks."
+  },
+  "objectives": [
+    {
+      "objective_id": "L13.O1",
+      "bloom": "apply",
+      "text": "Create a `jax.sharding.Mesh`, place arrays and pytrees with `NamedSharding`, and read back how a result is sharded across devices.",
+      "concept_ids": [
+        "dist.sharding_collectives",
+        "jax.pytrees"
+      ]
+    },
+    {
+      "objective_id": "L13.O2",
+      "bloom": "analyze",
+      "text": "Cost all-gather, all-reduce, reduce-scatter, and all-to-all in bytes and seconds for a given interconnect, and compute the critical per-chip batch size where compute hides communication.",
+      "concept_ids": [
+        "dist.sharding_collectives",
+        "sys.roofline_model"
+      ]
+    },
+    {
+      "objective_id": "L13.O3",
+      "bloom": "apply",
+      "text": "Implement data-parallel training by sharding the batch axis, inspect where the compiler inserts the gradient all-reduce, and verify step-for-step equivalence with single-device training.",
+      "concept_ids": [
+        "dist.data_parallel_fsdp",
+        "dist.sharding_collectives"
+      ]
+    },
+    {
+      "objective_id": "L13.O4",
+      "bloom": "analyze",
+      "text": "Model ZeRO stages 1–3 and their communication costs, shard parameters and optimizer state, and check the predicted local array sizes on a simulated mesh.",
+      "concept_ids": [
+        "dist.data_parallel_fsdp",
+        "train.flop_memory_arithmetic",
+        "sys.mixed_precision"
+      ]
+    }
+  ],
+  "teaches": [
+    "dist.sharding_collectives",
+    "dist.data_parallel_fsdp"
+  ],
+  "previews": [],
+  "reviews": [
+    "train.flop_memory_arithmetic",
+    "sys.roofline_model"
+  ],
+  "assumes": [
+    "sys.roofline_model",
+    "jax.pytrees",
+    "sys.mixed_precision",
+    "train.flop_memory_arithmetic",
+    "sys.activation_checkpointing"
+  ],
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 48,
+    "manim": 2,
+    "paper": 8,
+    "quiz": 10,
+    "reading": 29,
+    "recap": 3,
+    "video": 15
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "segment_id": "L13.S01",
+      "order": 1,
+      "start_min": 0,
+      "duration_min": 2,
+      "kind": "reading",
+      "title": "Orientation: scaling past a single chip",
+      "tier": 4,
+      "objective_ids": [],
+      "concept_ids": [
+        "dist.sharding_collectives",
+        "dist.data_parallel_fsdp"
+      ],
+      "content": {
+        "body_md": "**Welcome to Phase 4.** In Phase 3 you pushed one accelerator to its roofline with FlashAttention, Pallas, activation checkpointing, and bf16 mixed precision. Even with zero activations, a 7B model still needs 16 × 7×10⁹ = 112 GB of training state — too big for one 80 GB H100 — and a 70B model needs 1.12 TB. Scaling past one chip turns a single-device program into a **placement problem**.\n\n**Notation note.** Distributed-training references (including the Scaling Book) often write `S` for sequence length; we keep `T` here (and `T_loc = T / cp` for a context-parallel shard) to match Lectures 1–12 and avoid colliding with attention scores `S` or sharding helpers.\n\n**Plan.** A · Meshes and sharded arrays (0:00–0:23) → B · Collective cost model (0:23–0:49) → C · Data parallelism (0:49–0:55) → break → D · ZeRO 1–3, FSDP, and hybrid meshes (0:58–1:57) → recap.\n\n**Simulate eight devices on a CPU.** Before importing JAX in any exercise, set `XLA_FLAGS=--xla_force_host_platform_device_count=8` (or `jax.config.update('jax_num_cpu_devices', 8)`). JAX exposes 8 logical devices that run the same sharding APIs for checking layouts and local array sizes. Compiler rewrites and physical overlap can differ on accelerators."
+      },
+      "tutor_context": "Learner is reading the Lecture 13 map and the 8-device CPU simulation setup."
+    },
+    {
+      "segment_id": "L13.S02",
+      "order": 2,
+      "start_min": 2,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Interconnects and collectives in distributed training",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O1",
+        "L13.O2"
+      ],
+      "concept_ids": [
+        "dist.sharding_collectives"
+      ],
+      "content": {
+        "media_id": "L13.V1",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Which data must leave each accelerator when training replicas see different examples? Draw the route on a fast local fabric and then on a slower inter-node link."
+      },
+      "tutor_context": "Interconnects and collectives in distributed training. Which data must leave each accelerator when training replicas see different examples? Draw the route on a fast local fabric and then on a slower inter-node link."
+    },
+    {
+      "segment_id": "L13.S03",
+      "order": 3,
+      "start_min": 7,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "The global-array mental model: Mesh, PartitionSpec, NamedSharding",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O1"
+      ],
+      "concept_ids": [
+        "dist.sharding_collectives",
+        "jax.pytrees"
+      ],
+      "content": {
+        "body_md": "**One array, many chips.** Modern JAX abandons the old mental model of writing separate per-rank tensors and stitching them together with manual `send`/`recv` calls. Instead, every `jax.Array` has a **global logical shape** (say `(64, 4096)`) and a **sharding** describing which device owns which slice.\n\nThree objects express every placement in JAX:\n\n1. **`Mesh(devices, axis_names)`** (or `jax.make_mesh(mesh_shape, axis_names, axis_types=(jax.sharding.AxisType.Auto,) * len(mesh_shape))`): reshapes your flat device list into a named N-dimensional grid, such as `('fsdp', 'tp')` of shape `(4, 2)`.\n2. **`PartitionSpec(*specs)`** (commonly aliased `P`): has one entry per array dimension. A string names the mesh axis splitting that dimension; a tuple of strings `('dp', 'fsdp')` splits one dimension across multiple mesh axes; `None` replicates that dimension across the remaining unused mesh axes. Trailing `None`s may be omitted.\n3. **`NamedSharding(mesh, spec)`**: binds a `PartitionSpec` to a specific `Mesh`.\n\n```python\nimport jax\nimport jax.numpy as jnp\nfrom jax.sharding import NamedSharding, PartitionSpec as P\n\n# 8 devices arranged as a 4 × 2 grid\nshape = (4, 2)\nmesh = jax.make_mesh(shape, ('fsdp', 'tp'),\n                     axis_types=(jax.sharding.AxisType.Auto,) * len(shape))\n\n# Global shape (64, 4096): rows split 4-way, cols split 2-way → local (16, 2048)\nsharding = NamedSharding(mesh, P('fsdp', 'tp'))\nx = jax.device_put(jnp.ones((64, 4096), dtype=jnp.bfloat16), sharding)\n\nprint(x.shape)                        # (64, 4096)  — global shape\nprint(x.addressable_shards[0].data.shape)  # (16, 2048) — local shard\njax.debug.visualize_array_sharding(x)\n```\n\nWe request `AxisType.Auto` so the compiler can choose intermediate layouts. Since JAX 0.9, `jax.make_mesh` defaults to Explicit, whereas the low-level `jax.sharding.Mesh` defaults to Auto.\n\n**Divisibility and replication.** Every sharded array dimension must be divisible by the size of its assigned mesh axis. A scalar has `P()` and is replicated on every device. A weight matrix `W` of shape `(4096, 16384)` with `P('fsdp', None)` puts a `(1024, 16384)` slice on each row of the mesh and replicates that slice across the 2 devices of `'tp'`. Notice how a **pytree of shardings** has the exact same structure as `params`, so `jax.tree_util.tree_map` constructs and checks placements over an entire Transformer in three lines.\n\n**Avoid host OOM when initializing.** Calling `jnp.ones(big)` on a single device before `device_put` briefly allocates the full array on one chip. Compile initialization with `jax.jit(init_fn, out_shardings=param_shardings)` so the compiler can produce sharded outputs directly. Inspect memory use: output placement alone does not bound intermediate allocations.\n\n**2027 Research-Engineer Callout — JAX Explicit Sharding Mode (`AxisType.Explicit`):** Our CPU labs construct meshes with `AxisType.Auto` so GSPMD/Shardy propagates shardings automatically. Modern JAX (`≥0.9`) also supports **Explicit sharding mode** (`AxisType.Explicit`), where sharding becomes part of every array’s static type (`jax.typeof(x).sharding`)—any operation with ambiguous or mismatched sharding raises immediately at trace time rather than silently inserting hidden collectives, giving you `shard_map`-level predictability with global-array ergonomics.",
+        "resource_ids": [
+          "R.web.docs-jax-dev-en-latest-sharding-html",
+          "R.web.jax-ml-github-io-scaling-book-sharding"
+        ]
+      },
+      "tutor_context": "Reading explaining JAX global arrays, jax.make_mesh, PartitionSpec, NamedSharding, addressable_shards, pytree sharding specs, and out_shardings initialization."
+    },
+    {
+      "segment_id": "L13.S04",
+      "order": 4,
+      "start_min": 13,
+      "duration_min": 10,
+      "kind": "exercise",
+      "title": "Exercise 1: Build a mesh and inspect sharded pytrees",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O1"
+      ],
+      "concept_ids": [
+        "dist.sharding_collectives",
+        "jax.pytrees"
+      ],
+      "content": {
+        "exercise_id": "L13.EX1"
+      },
+      "tutor_context": "Guide the in-class sketch of make_device_mesh. Full implementation: make_device_mesh, shard_tree, local_tree_bytes, sharded_init."
+    },
+    {
+      "segment_id": "L13.S05",
+      "order": 5,
+      "start_min": 23,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Collective communication cost: the third axis of the roofline",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O2"
+      ],
+      "concept_ids": [
+        "dist.sharding_collectives",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "body_md": "**Four collectives carry almost all LLM traffic.** Suppose a logical tensor holds **V total bytes** across **N devices** on one mesh axis, and each device can transmit at egress bandwidth **W bytes/s** (and simultaneously receive at **W bytes/s** across its bidirectional links) with per-hop latency **α**.\n\n| Collective | Before (per chip) | After (per chip) | Bandwidth term (1D ring / torus) | JAX primitive |\n|---|---|---|---|---|\n| **AllGather** | shard `V/N` | full `V` | `((N − 1)/N) · V / W ≈ V / W` | `lax.all_gather` |\n| **ReduceScatter** | partial `V` | reduced shard `V/N` | `((N − 1)/N) · V / W ≈ V / W` | `lax.psum_scatter` |\n| **AllReduce** | partial `V` | reduced full `V` | `2 · ((N − 1)/N) · V / W ≈ 2·V / W` | `lax.psum` |\n| **AllToAll** | `V/N` split for all `N` peers | `V/N` gathered from all `N` | `≈ V / (4·W)` (1D ring) or `((N−1)/N²) · V / W` (NVSwitch) | `lax.all_to_all` |\n\n**Why AllGather is nearly independent of N.** Each chip sends the equivalent of `N − 1` shards of `V/N` bytes, including forwarded data. Total egress per chip is `((N−1)/N)·V` bytes at aggregate rate `W`. As `N` grows, `N` chips move more total byte-hops, and `N` chips supply proportionally more aggregate link bandwidth, so `N` cancels out! The latency term `α · (N/2)` still grows with `N` on a ring, which is why tiny 4 KB bias tensors are latency-bound and get fused into larger buckets.\n\n**AllReduce = ReduceScatter + AllGather.** This identity is the backbone of FSDP and Megatron-LM. Reducing a full `V`-byte gradient into shards costs `V/W`, and gathering those reduced shards back everywhere costs another `V/W`, totaling `2·V/W`.\n\n**Two anchor interconnects (paired with L01 peak FLOP/s C):**\n- **H100 SXM (NVLink 4.0 within an 8-GPU node):** `C = 989e12` FLOP/s bf16, `W = 450e9` B/s egress (900 GB/s total bidirectional) → **network ridge** `C / W ≈ 2,198` FLOPs/byte. Across nodes on 400 Gbps InfiniBand (`W = 50e9` B/s): `C / W = 19,780` FLOPs/byte.\n- **TPU v5p (3D torus ICI):** `C = 459e12` FLOP/s bf16. The JAX Scaling Book reports `9e10` B/s unidirectional per link = **`1.8e11` B/s** per 2-link torus axis (`C / W ≈ 2,550` FLOPs/byte on 1 axis, or `≈ 850` across all 3 axes). In our worked examples and labs (L13–L15) we adopt a conservative, clean **course working anchor** of **`W = 100e9` B/s** effective 1-axis egress (`C / W ≈ 4,590` FLOPs/byte, `≈ 1,530` across 3 axes) to reflect realistic collective overhead and keep lab test anchors round—always substitute the actual measured link bandwidth for your cluster.\n\nCompare `C / W` (thousands of FLOPs/byte) against the HBM ridge `C / BW_HBM` from L01 (`295` on H100, `166` on TPU v5p): **moving a byte across a link is 7–67× more expensive than reading it from HBM.** Distributed efficiency boils down to keeping `T_comm ≤ T_math` when collectives overlap with compute.",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-sharding",
+          "R.web.jax-ml-github-io-scaling-book-tpus",
+          "R.web.jax-ml-github-io-scaling-book-gpus"
+        ]
+      },
+      "tutor_context": "Reading deriving bandwidth terms for AllGather, ReduceScatter, AllReduce, and AllToAll, plus H100 NVLink/IB and TPU v5p ICI network ridge ratios C/W.",
+      "prediction": {
+        "prompt_md": "Before reading: you want to AllReduce a gradient buffer of M = 10 GB across N = 8 chips connected in a bidirectional ring. Roughly how many GB does each chip send/receive for ReduceScatter alone, and for the full AllReduce—and why does it NOT grow linearly with N?",
+        "hint_md": "In a ring, each chip reduces/gathers N−1 chunks of size M/N; AllReduce = ReduceScatter + AllGather.",
+        "expected_key_idea_md": "ReduceScatter moves ((N−1)/N)·M ≈ 8.75 GB per chip; full AllReduce moves 2·((N−1)/N)·M ≈ 17.5 GB per chip. Because work is pipelined around the ring across all N chunks, per-chip bandwidth volume approaches 2·M independent of N (only latency scales with N)!"
+      },
+      "proposition_ids": [
+        "P-dist-collective-cost"
+      ]
+    },
+    {
+      "segment_id": "L13.S06",
+      "order": 6,
+      "start_min": 28,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: FSDP / ZeRO-3 sharding and collectives",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O2"
+      ],
+      "concept_ids": [
+        "dist.sharding_collectives",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "media_id": "L13.M2",
+        "notes_md": "Study the diagram end-to-end (FSDP / ZeRO-3 sharding and collectives), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L13: FSDP / ZeRO-3 sharding and collectives.",
+      "prediction": {
+        "prompt_md": "Before inspecting the FSDP/ZeRO-3 diagram: moving from pure DP to FSDP (ZeRO-3) across N_d = 64 chips cuts model-state memory from 16·Ψ to 16·Ψ/64 bytes per chip. Does total communication volume per rank go down, stay at ~2·Ψ elements (~4·Ψ bf16 bytes), or go up—and what extra collective appears?",
+        "hint_md": "Pure DP runs one AllReduce (~2·Ψ elements, or ~4·Ψ bytes in bf16) on gradients. In ZeRO-3, weights live sharded, so each layer needs full weights for forward AND again for backward before reducing gradients.",
+        "expected_key_idea_md": "Communication goes UP by 1.5×—from ~2·Ψ to ~3·Ψ elements per rank (~4·Ψ to ~6·Ψ bytes in bf16, omitting the (N_d−1)/N_d factor): AllGather weights in forward (+Ψ elements), AllGather weights again in backward (+Ψ elements, since weights are discarded after forward to save memory), and ReduceScatter gradients (+Ψ elements). Because it happens layer-by-layer, it can be overlapped with compute when local batch size is large enough."
+      }
+    },
+    {
+      "segment_id": "L13.S07",
+      "order": 7,
+      "start_min": 30,
+      "duration_min": 4,
+      "kind": "paper",
+      "title": "Reading excerpt: Sharded matrices and collective timing",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O2"
+      ],
+      "concept_ids": [
+        "dist.sharding_collectives",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (Ch. 3, *Sharded Matrices and How to Multiply Them*):** treat the interconnect exactly like HBM in a single-chip roofline. A collective takes `max(T_latency, T_bandwidth)` rather than adding the two blindly when pipelined, and its bandwidth time depends on the *total* logical tensor size `V` divided by the *egress* bandwidth `W` of the mesh axes participating in the collective. When an array is sharded over a `d`-dimensional sub-torus (say `d = 2` axes on a TPU pod), the compiler splits the collective across `2d` links simultaneously, dividing bandwidth time by `d` — while the latency estimate depends on the sum of participating axis lengths.\n\n**Why it matters here:** two 64-chip meshes — `(64,)` versus `(8, 8)` — hold the same number of devices, yet sharding an FSDP axis across `('x', 'y')` on `(8, 8)` doubles effective ICI bandwidth and cuts the hop estimate by 4× (`64 / (8 + 8)`) compared with a 1D line of 64.",
+        "attribution": "Austin et al., How to Scale Your Model: A Systems View of LLMs on TPUs, Ch. 3 (Sharded Matrices and How to Multiply Them). Paraphrased, not quoted.",
+        "resource_id": "R.web.jax-ml-github-io-scaling-book-sharding",
+        "section": "Part 3: Sharded Matrices and How to Multiply Them"
+      },
+      "tutor_context": "Paraphrased excerpt from JAX Scaling Book Ch. 3 on 1D vs multi-axis torus collective scaling and max(latency, bandwidth) modeling."
+    },
+    {
+      "segment_id": "L13.S08",
+      "order": 8,
+      "start_min": 34,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: meshes, PartitionSpec, and collective cost",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O1",
+        "L13.O2"
+      ],
+      "concept_ids": [
+        "dist.sharding_collectives",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L13.Q01",
+          "L13.Q02",
+          "L13.Q03"
+        ]
+      },
+      "tutor_context": "Two baseline questions on local shard shapes and AllReduce time, plus a remedial roofline ridge-point question."
+    },
+    {
+      "segment_id": "L13.S09",
+      "order": 9,
+      "start_min": 37,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 2: Collective cost model and overlap roofline",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O2"
+      ],
+      "concept_ids": [
+        "dist.sharding_collectives",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "exercise_id": "L13.EX2"
+      },
+      "tutor_context": "Guide the in-class sketch of all_gather_time. Full implementation: all_gather_time, reduce_scatter_time, all_reduce_time, all_to_all_time, critical_link_tokens. Optional: torus_all_reduce_time."
+    },
+    {
+      "segment_id": "L13.S10",
+      "order": 10,
+      "start_min": 49,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Pure data parallelism: the batch split and gradient reduction",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O3"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp",
+        "dist.sharding_collectives"
+      ],
+      "content": {
+        "body_md": "**Split the batch, replicate the model.** Let `batch['ids']` and `batch['targets']` each be `(B_global, T)`. With `P('data', None)` over `N` devices, each gets `B_global / N` sequences, or `b_local = B_global · T / N` tokens. Masters and optimizer state stay replicated.\n\n**Adapt the L12 step once.** Bind the L07 `ModelConfig` and optimizer outside the compiled call. Use `update = make_mixed_precision_step(forward, optimizer, cfg)` from L12. This callable takes `(master_params, opt_state, batch)` and returns `(new_master_params, new_opt_state, loss)`. The update math stays the same; the wrapper packs `state = (master_params, opt_state)` and returns `(state, metrics)`. If starting from the L03 named tuple, keep its step and PRNG key in the outer loop, advance them once per update and checkpoint them with the pair. If passed through JIT, give both extra scalar leaves replicated `P()` shardings.\n\n```python\nshape = (8,)\nmesh = jax.make_mesh(shape, ('data',),\n                     axis_types=(jax.sharding.AxisType.Auto,) * len(shape))\nreplicated = NamedSharding(mesh, P())\ndata_sharding = NamedSharding(mesh, P('data', None))\n\n\ndef make_train_step(update):\n    # update is the L12 function with forward(params, ids, cfg) and optimizer bound.\n\n    def train_step(state, batch):\n        master_params, opt_state = state\n        params, opt, loss = update(master_params, opt_state, batch)\n        return (params, opt), {'loss': loss}\n\n    return train_step\n\n\nupdate = make_mixed_precision_step(forward, optimizer, cfg)\ntrain_step = make_train_step(update)\ndp_step = jax.jit(train_step, in_shardings=(replicated, data_sharding),\n                  out_shardings=(replicated, replicated))\nstate = jax.device_put((master_params, opt_state), replicated)\nbatch = jax.device_put(batch, data_sharding)\nstate, metrics = dp_step(state, batch)\n```\n\n**Where is the communication?** With replicated weights, each chip can compute `X @ W` on its own examples. But the weight gradient `dW = Xᵀ @ dY` contracts over the split batch. A global mean loss needs the partial sums combined. Expect an AllReduce or equivalent reduction. Check compiled HLO for the actual operations and dtypes; only a trace can show whether reductions overlap later backward work.\n\n**DP roofline.** For `P` parameters, a bf16 gradient payload is `2·P` bytes. A ring AllReduce sends `4·P·(N−1)/N` bytes per rank per step. This is a cost model; an fp32 reduction, as may occur in the L12 step, doubles the traffic. For large `N`:\n\n- Forward and backward cost `6·b_local·P/C`. Equating this to `4·P/W` gives the optimistic whole-step balance point `b_local ≈ (2/3)·C/W`: about 1,465 tokens on H100 NVLink or 13,187 on 400 Gb/s InfiniBand.\n- If only backward compute is available for overlap, compare `4·b_local·P/C` instead. The corresponding bf16 bound is `b_local ≥ C/W`, before latency and the final reduction tail.\n\nIncreasing `b_local` helps only if accumulation defers communication. It does not change pure DP’s replicated model-state footprint.",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-training",
+          "R.web.docs-jax-dev-en-latest-sharding-html"
+        ]
+      },
+      "tutor_context": "Wrap the L12 update in a tuple state. Distinguish gradient payload from ring egress and optimistic step balance from backward-only overlap."
+    },
+    {
+      "segment_id": "L13.S11",
+      "order": 11,
+      "start_min": 55,
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: stand up, then price what pure DP wastes",
+      "tier": 4,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. Before you sit back down, recall the 16 bytes/parameter breakdown from L01: 2 (bf16 weights) + 2 (bf16 grads) + 4 (fp32 master) + 4 (Adam m) + 4 (Adam v). On 8 GPUs, pure DP stores **128 bytes** of cluster memory for every single parameter. In the second half we eliminate all 8× of that duplication."
+      },
+      "tutor_context": "Mid-lecture 3-minute break transitioning from DP to ZeRO/FSDP."
+    },
+    {
+      "segment_id": "L13.S12",
+      "order": 12,
+      "start_min": 58,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "The Ultra-Scale Playbook: why FSDP replaces pure DP",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O4"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp"
+      ],
+      "content": {
+        "media_id": "L13.V2",
+        "start_s": 3110,
+        "end_s": 3410,
+        "notes_md": "Watch 51:50–56:50 ('Data Parallelism'). Compare the Ultra-Scale Playbook's vocabulary with JAX: which weights must be gathered for a layer, and which collective returns gradients to shard owners?"
+      },
+      "tutor_context": "GPU MODE Lecture 48 opening introducing the Ultra-Scale Playbook and FSDP/ZeRO."
+    },
+    {
+      "segment_id": "L13.S13",
+      "order": 13,
+      "start_min": 63,
+      "duration_min": 4,
+      "kind": "paper",
+      "title": "Paper: ZeRO stages 1–3 (Rajbhandari et al.)",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O4"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp",
+        "train.flop_memory_arithmetic"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§§3.1, 5 and 7, *ZeRO-DP*):** standard data parallelism replicates three model-state tensors totaling `16·Ψ` bytes for mixed-precision Adam: fp16/bf16 weights (`2·Ψ`), fp16/bf16 gradients (`2·Ψ`), and fp32 master weights plus momentum and variance (`12·Ψ`). For large `N` we omit the common `(N−1)/N` ring factor in per-rank traffic below. ZeRO removes redundancy in three cumulative stages across `N` data-parallel workers:\n\n- **Stage 1 (`P_os`):** shard only the `12·Ψ` optimizer state. Each worker stores `4·Ψ + 12·Ψ / N` bytes (up to 4× reduction). Because an AllReduce already splits into ReduceScatter + AllGather, ZeRO-1 runs ReduceScatter on gradients, updates only its `1/N` shard of fp32 optimizer state and master weights, and AllGathers the updated bf16 weights. **Total communication equals pure DP (`4·Ψ` bytes in bf16).**\n- **Stage 2 (`P_os+g`):** also discard non-owned gradients right after each layer's ReduceScatter. Memory drops to `2·Ψ + 14·Ψ / N` bytes (up to 8× reduction). **Total communication still equals pure DP (`4·Ψ` bytes).**\n- **Stage 3 (`P_os+g+p`, i.e. FSDP):** shard the bf16 weights too. Memory drops to `16·Ψ / N` bytes (linear `N×` reduction), plus a small temporary buffer for the layer currently executing. If gathered weights are released after use, the two weight AllGathers and one gradient ReduceScatter total **approximately `6·Ψ` bytes per rank across all layers per step, 1.5× pure DP.**\n\n**Hands-on replication prompt (Rajbhandari et al. §3.1 & §7):** Tabulate per-chip static memory (`16Ψ`, `4Ψ + 12Ψ/N_d`, `2Ψ + 14Ψ/N_d`, `16Ψ/N_d`) and communication volume (`2Ψ` vs `3Ψ` elements) across ZeRO-0/1/2/3 for a 70B model on `N_d ∈ {8, 64, 256}` chips, and match your numbers against `labs/lecture_13`.",
+        "attribution": "Rajbhandari, Rasley, Ruwase & He, ZeRO: Memory Optimizations Toward Training Trillion Parameter Models, arXiv:1910.02054, §§3.1, 5 and 7. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.1910.02054",
+        "section": "§3.1 Model States, §5 Deep Dive into ZeRO-DP & §7 Communication Analysis of ZeRO-DP"
+      },
+      "tutor_context": "Paraphrased excerpt of ZeRO §§3.1, 5 and 7 explaining Stage 1 (P_os), Stage 2 (P_os+g), and Stage 3 (P_os+g+p / FSDP) memory and communication volumes.",
+      "proposition_ids": [
+        "P-dist-zero-fsdp"
+      ]
+    },
+    {
+      "segment_id": "L13.S14",
+      "order": 14,
+      "start_min": 67,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "FSDP in JAX: shard weights on the batch axis",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O4"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp",
+        "dist.sharding_collectives",
+        "sys.mixed_precision"
+      ],
+      "content": {
+        "body_md": "**Expressing a target FSDP layout.** In JAX, FSDP is not a wrapper class that monkey-patches parameter modules. You simply shard each 2D+ weight matrix — *and* its matching fp32 master weight and Adam `m, v` leaves in `opt_state` — along the **same** `'fsdp'` mesh axis as the batch:\n\n```python\nshape = (8,)\nmesh = jax.make_mesh(shape, ('fsdp',),\n                     axis_types=(jax.sharding.AxisType.Auto,) * len(shape))\n\ndef fsdp_spec(leaf):\n    # In this model, rank-three projections are stacked as (layers, D, F).\n    first = 1 if leaf.ndim == 3 else 0\n    candidates = [i for i in range(first, leaf.ndim)\n                  if leaf.shape[i] % mesh.shape['fsdp'] == 0]\n    if leaf.ndim < 2 or not candidates:\n        return P()\n    axis = max(candidates, key=lambda i: leaf.shape[i])\n    spec = [None] * leaf.ndim\n    spec[axis] = 'fsdp'\n    return P(*spec)\n\n\ndef placement(path, leaf):\n    # In the v2 tree, only these matrices lack a leading layer axis.\n    name = getattr(path[-1], 'key', None) if path else None\n    if leaf.ndim == 2 and name not in {'wte', 'wpe', 'lm_head'}:\n        return NamedSharding(mesh, P())  # stacked norm gains and biases\n    return NamedSharding(mesh, fsdp_spec(leaf))\n\nparam_shardings = jax.tree_util.tree_map_with_path(placement, abstract_params)\nopt_shardings = jax.tree_util.tree_map_with_path(placement, abstract_opt)\nbatch_sharding  = NamedSharding(mesh, P('fsdp', None))\n\nstep = jax.jit(\n    train_step,\n    in_shardings=((param_shardings, opt_shardings), batch_sharding),\n    out_shardings=((param_shardings, opt_shardings), NamedSharding(mesh, P())),\n    donate_argnums=(0,),  # permit reuse of state buffers\n)\n```\n\nThese shardings match the `(master_params, opt_state)` pair and replicated metrics from the DP wrapper. The rank-three rule assumes stacked projections. The path check keeps stacked `(L, D)` norm gains and their moments replicated. Adapt the key set when changing the model tree.\n\n**A target schedule for `Y = X @ W`.** Suppose `X` is batch-sharded and `W` row-sharded on the same axis. With `P_layer` parameters in this weight and bf16 communication:\n\n1. AllGather `W`, run the local forward matmul and release the gathered copy.\n2. AllGather `W` again for `dX`, compute the local partial `dW` and ReduceScatter the gradients into the layout of `W`.\n3. Apply local AdamW updates to corresponding shards. Global gradient clipping may require an extra reduction.\n\nEach of the three collectives has payload `2·P_layer` bytes. Summed over the full model, egress per rank per step is `6·P·(N−1)/N` bytes, versus `4·P·(N−1)/N` in pure DP. The 1.5× ratio assumes the same bf16 widths and no cached gathered weights across passes. Inspect the HLO: the compiler may keep weights, cast at another point, or use an AllReduce and slice. Measure overlap rather than assuming it.\n\n**FSDP balance point.** For large `N`, compare `2·b_local·P/C` to `2·P/W` in forward, and `4·b_local·P/C` to `4·P/W` in backward. Both give `b_local ≥ C/W` under ideal overlap. That is about 2,198 tokens per H100 on NVLink. At scale, `N × b_local` may exceed a statistically useful global batch, motivating TP.\n\nDonation lets XLA reuse eligible buffers. Feed each returned state into the next step; do not time repeated calls on the old donated state.",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-training",
+          "R.web.docs-jax-dev-en-latest-sharding-html"
+        ]
+      },
+      "tutor_context": "Match state and metric shardings. Explain the intended FSDP schedule, compare modeled ring egress with DP, and verify the actual lowering."
+    },
+    {
+      "segment_id": "L13.S15",
+      "order": 15,
+      "start_min": 72,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: FSDP / ZeRO-3 sharding and AllGather / ReduceScatter collectives",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O4"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp",
+        "dist.sharding_collectives",
+        "sys.mixed_precision"
+      ],
+      "content": {
+        "media_id": "L13.M1",
+        "notes_md": "Watch this narrated animation (39s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L13: FSDP / ZeRO-3 sharding and AllGather / ReduceScatter collectives."
+    },
+    {
+      "segment_id": "L13.S16",
+      "order": 16,
+      "start_min": 74,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: DP, ZeRO stages, and FSDP communication",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O3",
+        "L13.O4"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp",
+        "train.flop_memory_arithmetic"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L13.Q04",
+          "L13.Q05",
+          "L13.Q06"
+        ]
+      },
+      "tutor_context": "Two baseline questions on ZeRO-3 memory and FSDP communication ratio (1.5× DP), plus a remedial 16 bytes/param memory question."
+    },
+    {
+      "segment_id": "L13.S17",
+      "order": 17,
+      "start_min": 77,
+      "duration_min": 14,
+      "kind": "exercise",
+      "title": "Exercise 3: Data-parallel train_step on an 8-device mesh",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O3"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp",
+        "dist.sharding_collectives"
+      ],
+      "content": {
+        "exercise_id": "L13.EX3"
+      },
+      "tutor_context": "Guide the in-class sketch of make_dp_step. Full implementation: make_dp_step, count_hlo_collectives."
+    },
+    {
+      "segment_id": "L13.S18",
+      "order": 18,
+      "start_min": 91,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Revisit: place communication on the right links",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O2",
+        "L13.O4"
+      ],
+      "concept_ids": [
+        "dist.sharding_collectives",
+        "dist.data_parallel_fsdp"
+      ],
+      "content": {
+        "media_id": "L13.V3",
+        "start_s": 2822,
+        "end_s": 3122,
+        "notes_md": "Watch 47:02–52:02 ('How pipeline parallelism spreads model layers across racks'). Sketch two nodes with a fast link inside each and a slower link between them; where would you place a parameter gather versus a stage boundary, and why?"
+      },
+      "tutor_context": "Revisit: place communication on the right links. Revisit this interview from L09 with a network question. Sketch two nodes with a fast link inside each and a slower link between them. Where would you place a parameter gather, and why?"
+    },
+    {
+      "segment_id": "L13.S19",
+      "order": 19,
+      "start_min": 96,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Production FSDP nuances: remat, scan, and Hybrid DP (HSDP)",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O4"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp",
+        "sys.activation_checkpointing",
+        "sys.mixed_precision"
+      ],
+      "content": {
+        "body_md": "**Three real-world traps when scaling FSDP beyond a toy test.**\n\n**1. Hybrid Sharded Data Parallel (HSDP) for multi-node/multi-slice clusters.** Suppose you have 16 GPU nodes (128 H100s). Flat 128-way FSDP models `6·P·127/128` bytes of egress per rank per step across all layers. Traffic that crosses a 50 GB/s InfiniBand hop faces a 9× higher `C/W` than on 450 GB/s NVLink; the fraction crossing depends on topology. With a 2D mesh `('dp', 'fsdp')` of shape `(16, 8)`:\n- Batch is sharded `P(('dp', 'fsdp'), None)` (128-way data parallelism!).\n- Weights and optimizer state are sharded `P('fsdp', None)` — sharded 8-way *inside* each NVLink node, and *replicated* across the 16 nodes.\n- Intra-node NVLink carries the per-layer FSDP AllGathers and ReduceScatters; inter-node InfiniBand carries only **one** AllReduce per step on the `1/8`-sized gradient shard (`V = 2·P/8`), provided you defer this reduction until all microsteps finish. Per GPU it sends `4·P/8 × 15/16` bytes. Reducing on every microstep would multiply that traffic by the microstep count.\n\n**2. FSDP + `jax.checkpoint` (remat) + `lax.scan`.** When you checkpoint a `lax.scan` Transformer block (L12), the backward pass already re-runs the forward pass of that layer, which increases backward compute from `4·b_local·P` to `6·b_local·P` per step — making it *easier* to hide the backward weight AllGather and gradient ReduceScatter! Shard a divisible **non-scan** dimension of stacked weights `(L, D, F)` as `P(None, 'fsdp', None)` (never `P('fsdp', None, None)`), because sharding along `L` turns every scan iteration into an asymmetric gather of one layer.\n\n**3. Precision of the AllGather and ReduceScatter.** Even when `master_w` is fp32, cast `W` to bf16 **before** AllGathering (`2·P_layer` payload bytes instead of `4·P_layer` for that layer) — halving FSDP bandwidth cost. On very large clusters (thousands of chips), engineers sometimes keep the gradient ReduceScatter in fp32 (or bf16 with stochastic rounding) to prevent rounding drift in the sum across thousands of terms.",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-training",
+          "R.web.huggingface-co-spaces-nanotron-ultrascale-playbook"
+        ]
+      },
+      "tutor_context": "Reading covering HSDP 2D ('dp', 'fsdp') meshes, FSDP interaction with lax.scan and jax.checkpoint, and bf16 vs fp32 collective precision."
+    },
+    {
+      "segment_id": "L13.S20",
+      "order": 20,
+      "start_min": 101,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 4: FSDP-sharded state and memory audit",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O4"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp",
+        "train.flop_memory_arithmetic",
+        "sys.mixed_precision"
+      ],
+      "content": {
+        "exercise_id": "L13.EX4"
+      },
+      "tutor_context": "Guide the in-class sketch of build_fsdp_shardings. Full implementation: zero_memory_bytes, build_fsdp_shardings, make_fsdp_step. Optional: build_hsdp_shardings."
+    },
+    {
+      "segment_id": "L13.S21",
+      "order": 21,
+      "start_min": 113,
+      "duration_min": 4,
+      "kind": "quiz",
+      "title": "Exit check: FSDP roofs, HSDP, and ZeRO trade-offs",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O2",
+        "L13.O4"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp",
+        "dist.sharding_collectives"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L13.Q07",
+          "L13.Q08",
+          "L13.Q09",
+          "L13.Q10"
+        ]
+      },
+      "tutor_context": "Check the FSDP balance point, hybrid sharding specs, placement of stacked layers and deferred inter-node gradient reduction."
+    },
+    {
+      "segment_id": "L13.S22",
+      "order": 22,
+      "start_min": 117,
+      "duration_min": 3,
+      "kind": "recap",
+      "title": "Recap and the bridge to Lecture 14",
+      "tier": 4,
+      "objective_ids": [
+        "L13.O1",
+        "L13.O2",
+        "L13.O3",
+        "L13.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**What you can now do.**\n\n- Place global arrays and nested pytrees across a named `Mesh` with `NamedSharding` and `PartitionSpec`, and initialize directly into shards via `out_shardings`.\n- Price AllGather (`≈ V/W`), ReduceScatter (`≈ V/W`), AllReduce (`≈ 2·V/W`), and AllToAll against `C/W` on NVLink, InfiniBand, and TPU ICI.\n- Run pure DP and FSDP (ZeRO-3) with the *same* `train_step` body by changing only sharding annotations.\n- Budget ZeRO-1 (`4P + 12P/N`), ZeRO-2 (`2P + 14P/N`), and ZeRO-3 (`16P/N`), check the FSDP overlap bound `b_local ≥ C/W`, and compose 2D HSDP across fast/slow interconnects.\n\n**Before Lecture 14.** Finish the after-class stretch of EX2 and EX4 (multi-axis torus bandwidth and HSDP `('dp', 'fsdp')`), and skim Ch. 3 of the JAX Scaling Book.\n\n**Next: Lecture 14.** When `b_local` can no longer stay above `C/W` — or when even a single layer's activations exceed one chip's HBM — we stop splitting only the batch and split **inside** the matmuls with tensor parallelism, comparing automatic GSPMD/Shardy partitioning against explicit `jax.shard_map`."
+      },
+      "tutor_context": "Recap of Lecture 13 objectives and handoff to Lecture 14 (tensor parallelism and shard_map)."
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L13.M1",
+      "kind": "manim",
+      "title": "FSDP / ZeRO-3 sharding and AllGather / ReduceScatter collectives",
+      "file": "lecture_13/l13_fsdp_collectives.mp4",
+      "duration_s": 39,
+      "alt": "Narrated Manim animation: FSDP / ZeRO-3 sharding and AllGather / ReduceScatter collectives.",
+      "bytes": 1061332,
+      "transcript_md": "In Act 1, pure Distributed Data Parallel (DDP) replicates the entire 16 bytes/param model and optimizer state on every GPU, creating 4x redundant HBM usage across four devices. In Act 2, FSDP (ZeRO-3) shards parameters, gradients, and optimizer states across all N devices so each GPU permanently stores only 16/N bytes/param—freeing 75% of static HBM on 4 GPUs. In Act 3, the layer-by-layer collective schedule runs three overlapped collectives per step: (1) AllGather layer weights W before forward, (2) re-AllGather W during backward to compute dX and dW, and (3) ReduceScatter dW_i to update each rank’s 1/N Adam shard—totaling 3 Psi elements of communication."
+    },
+    {
+      "media_id": "L13.M2",
+      "kind": "diagram",
+      "title": "FSDP / ZeRO-3 sharding and collectives",
+      "file": "lecture_13/l13_fsdp_zero_sharding_topology.png",
+      "alt": "Technical architecture diagram: FSDP / ZeRO-3 sharding and collectives.",
+      "bytes": 969924
+    },
+    {
+      "media_id": "L13.V1",
+      "kind": "youtube",
+      "title": "CMU Advanced NLP Spring 2025 (16): Parallelism and Scaling",
+      "youtube_id": "Mpg1YJfAEH0",
+      "url": "https://www.youtube.com/watch?v=Mpg1YJfAEH0",
+      "resource_id": "R.yt.Mpg1YJfAEH0",
+      "start_s": 0,
+      "end_s": 300,
+      "speaker": "CMU LTI",
+      "window_verified": false,
+      "chapters": [],
+      "alt": "CMU lecture on distributed training, parallelism dimensions and scaling."
+    },
+    {
+      "media_id": "L13.V2",
+      "kind": "youtube",
+      "title": "Lecture 48: The Ultra Scale Playbook",
+      "youtube_id": "1E8GDR8QXKw",
+      "url": "https://www.youtube.com/watch?v=1E8GDR8QXKw",
+      "resource_id": "R.yt.1E8GDR8QXKw",
+      "start_s": 3110,
+      "end_s": 3410,
+      "speaker": "Nouamane Tazi (Hugging Face)",
+      "window_verified": true,
+      "chapters": [
+        {
+          "t_s": 0,
+          "title": "High Level Overview"
+        },
+        {
+          "t_s": 3110,
+          "title": "Data Parallelism"
+        },
+        {
+          "t_s": 5531,
+          "title": "Tensor Parallelism"
+        }
+      ],
+      "alt": "GPU MODE Lecture 48 walkthrough of Hugging Face's Ultra-Scale Playbook covering data parallelism, ZeRO, and FSDP."
+    },
+    {
+      "media_id": "L13.V3",
+      "kind": "youtube",
+      "title": "How GPT, Claude, and Gemini are actually trained and served – Reiner Pope",
+      "youtube_id": "xmkSf5IS-zw",
+      "url": "https://www.youtube.com/watch?v=xmkSf5IS-zw",
+      "resource_id": "R.yt.xmkSf5IS-zw",
+      "start_s": 2822,
+      "end_s": 3122,
+      "speaker": "Reiner Pope (with Dwarkesh Patel)",
+      "window_verified": true,
+      "chapters": [
+        {
+          "t_s": 1919,
+          "title": "How MoE models are laid out across GPU racks"
+        },
+        {
+          "t_s": 2822,
+          "title": "How pipeline parallelism spreads model layers across racks"
+        }
+      ],
+      "alt": "Reiner Pope discussing scale-up (NVLink/ICI) versus scale-out interconnects and frontier training systems."
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-sharding",
+      "kind": "book",
+      "title": "Sharded Matmuls (Sharded Matrices and How to Multiply Them)",
+      "url": "https://jax-ml.github.io/scaling-book/sharding/",
+      "verified": true,
+      "note": "Primary reference for collective communication formulas and multi-axis torus scaling."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-training",
+      "kind": "book",
+      "title": "Training (How to Parallelize a Transformer for Training)",
+      "url": "https://jax-ml.github.io/scaling-book/training/",
+      "verified": true,
+      "note": "Sections on pure data parallelism, FSDP (ZeRO-1/3), and critical per-chip batch size."
+    },
+    {
+      "resource_id": "R.arxiv.1910.02054",
+      "kind": "paper",
+      "title": "ZeRO: Memory Optimizations Toward Training Trillion Parameter Models",
+      "url": "https://arxiv.org/abs/1910.02054",
+      "verified": true,
+      "authors": "Rajbhandari et al.",
+      "year": 2019,
+      "note": "§§3.1, 5, and 7 derive ZeRO stages 1–3 memory savings and communication volumes.",
+      "snippet_md": "Paraphrase: partitioning optimizer state, gradients, and parameters sequentially across N workers cuts 16·Ψ model state to 16·Ψ/N; stages 1–2 match DP communication while stage 3 increases it by 1.5×."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-sharding-html",
+      "kind": "doc",
+      "title": "JAX Distributed Arrays & Automatic Sharding",
+      "url": "https://docs.jax.dev/en/latest/sharding.html",
+      "verified": true,
+      "note": "Official API reference for Mesh, PartitionSpec, NamedSharding, and in_shardings/out_shardings."
+    },
+    {
+      "resource_id": "R.yt.Mpg1YJfAEH0",
+      "kind": "video",
+      "title": "CMU Advanced NLP Spring 2025 (16): Parallelism and Scaling",
+      "url": "https://www.youtube.com/watch?v=Mpg1YJfAEH0",
+      "verified": true,
+      "authors": "CMU LTI",
+      "youtube_id": "Mpg1YJfAEH0",
+      "note": "CMU lecture on distributed training, parallelism dimensions and scaling."
+    },
+    {
+      "resource_id": "R.yt.1E8GDR8QXKw",
+      "kind": "video",
+      "title": "Lecture 48: The Ultra Scale Playbook",
+      "url": "https://www.youtube.com/watch?v=1E8GDR8QXKw",
+      "verified": true,
+      "authors": "Nouamane Tazi (Hugging Face)",
+      "year": 2025,
+      "youtube_id": "1E8GDR8QXKw",
+      "note": "Companion walkthrough of the Ultra-Scale Playbook's DP, ZeRO, and FSDP sections."
+    },
+    {
+      "resource_id": "R.yt.xmkSf5IS-zw",
+      "kind": "video",
+      "title": "How GPT, Claude, and Gemini are actually trained and served – Reiner Pope",
+      "url": "https://www.youtube.com/watch?v=xmkSf5IS-zw",
+      "verified": true,
+      "authors": "Reiner Pope (with Dwarkesh Patel)",
+      "year": 2026,
+      "youtube_id": "xmkSf5IS-zw",
+      "note": "Covers scale-up vs scale-out interconnects and system-level rooflines."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-tpus",
+      "kind": "book",
+      "title": "All About TPUs",
+      "url": "https://jax-ml.github.io/scaling-book/tpus/",
+      "verified": true,
+      "note": "TPU v5e/v5p 2D/3D torus ICI bandwidth and topology details."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-gpus",
+      "kind": "book",
+      "title": "How to Think About GPUs",
+      "url": "https://jax-ml.github.io/scaling-book/gpus/",
+      "verified": true,
+      "note": "H100 NVLink/NVSwitch intra-node and InfiniBand inter-node bandwidth numbers."
+    },
+    {
+      "resource_id": "R.web.huggingface-co-spaces-nanotron-ultrascale-playbook",
+      "kind": "doc",
+      "title": "The Ultra-Scale Playbook: Training LLMs on GPU Clusters (Hugging Face)",
+      "url": "https://huggingface.co/spaces/nanotron/ultrascale-playbook",
+      "verified": true,
+      "authors": "Nouamane Tazi, Ferdinand Mom, Haojun Zhao, Phuc Nguyen, Mohamed Mekkouri, Leandro von Werra, Thomas Wolf",
+      "note": "Detailed PyTorch-side diagrams of ZeRO 1–3 overlap and HSDP."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-deep-learning-with-9781633438880",
+      "kind": "book",
+      "title": "Deep Learning with JAX",
+      "url": "https://www.oreilly.com/library/view/deep-learning-with/9781633438880/",
+      "verified": true,
+      "authors": "Grigory Sapunov",
+      "note": "Ch 7 (Parallelizing your computations) and Ch 8 (Using tensor sharding)."
+    },
+    {
+      "resource_id": "R.yt.5G4ymk-JuF4",
+      "kind": "video",
+      "title": "How distributed LLM training actually works (DDP, FSDP)",
+      "url": "https://www.youtube.com/watch?v=5G4ymk-JuF4",
+      "verified": true,
+      "year": 2026,
+      "youtube_id": "5G4ymk-JuF4",
+      "note": "Optional concise explainer contrasting DDP and FSDP."
+    },
+    {
+      "resource_id": "R.web.cs336-playlist",
+      "kind": "doc",
+      "title": "Stanford CS336 Spring 2025 Official YouTube Playlist (Stanford Online)",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_",
+      "verified": true,
+      "note": "Optional companion: the official Stanford CS336 lecture series."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L13.EX1",
+      "title": "Build a mesh and inspect sharded pytrees",
+      "objective_ids": [
+        "L13.O1"
+      ],
+      "concept_ids": [
+        "dist.sharding_collectives",
+        "jax.pytrees"
+      ],
+      "est_min": 10,
+      "homework_min": 0,
+      "difficulty": "warm-up",
+      "test_class": "MeshPytreeTest",
+      "functions": [
+        "make_device_mesh",
+        "shard_tree",
+        "local_tree_bytes",
+        "sharded_init"
+      ],
+      "stretch_functions": [],
+      "brief_md": "**In class (10 min):** sketch `make_device_mesh` and trace one example. **Independent implementation:** allow another 30–45 min for the full specification and checks below; this is outside the lecture. No homework block is reserved.\n\nStart `nanolm/dist/mesh.py` on a simulated 8-device CPU mesh (`XLA_FLAGS=--xla_force_host_platform_device_count=8`).\n\n- `make_device_mesh(mesh_shape, axis_names)`: validate that `prod(mesh_shape) == jax.device_count()` and return `jax.make_mesh(mesh_shape, axis_names, axis_types=(jax.sharding.AxisType.Auto,) * len(mesh_shape))`.\n- `shard_tree(tree, mesh, spec_tree)`: wrap each `PartitionSpec` leaf in `NamedSharding(mesh, spec)` and apply `jax.device_put` over the pytree.\n- `local_tree_bytes(tree)`: sum `shard.data.size * shard.data.dtype.itemsize` over `leaf.addressable_shards[0]` for every array leaf (bytes held on one device, as a Python `int`).\n- `sharded_init(init_fn, key, shardings)`: compile `jax.jit(init_fn, out_shardings=shardings)` so arrays are allocated directly on their target shards without materializing on one device.",
+      "hints_md": "- Check `len(leaf.addressable_shards)` equals `jax.local_device_count()`; for an evenly sharded array, every device holds the same byte count.\n- `jax.tree_util.tree_map(lambda a, s: jax.device_put(a, NamedSharding(mesh, s)), tree, spec_tree)` keeps dict/list/tuple structure identical.\n- Verify that sharding a `(64, 128)` bf16 array with `P('fsdp', 'tp')` on a `(4, 2)` mesh yields `local_tree_bytes == 2048` (vs 16,384 global bytes).",
+      "done_when_md": "`MeshPytreeTest` passes against your code (`LAB_STARTER=1`): Self-check: On a `(4, 2)` mesh a sharded `(64, 128)` bf16 array has local shape `(16, 64)` and occupies 2,048 bytes per device. Compare direct placement with compiled initialization. Reject an incompatible mesh size.",
+      "starter_file": "labs/lecture_13/exercises.py",
+      "test_file": "labs/lecture_13/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::MeshPytreeTest",
+      "test_command_cwd": "labs/lecture_13",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "MeshPytreeTest",
+      "target_module": "nanolm/dist/mesh.py"
+    },
+    {
+      "exercise_id": "L13.EX2",
+      "title": "Collective communication cost model and overlap roofline",
+      "objective_ids": [
+        "L13.O2"
+      ],
+      "concept_ids": [
+        "dist.sharding_collectives",
+        "sys.roofline_model"
+      ],
+      "est_min": 12,
+      "homework_min": 10,
+      "difficulty": "core",
+      "test_class": "CollectiveCostTest",
+      "functions": [
+        "all_gather_time",
+        "reduce_scatter_time",
+        "all_reduce_time",
+        "all_to_all_time",
+        "critical_link_tokens"
+      ],
+      "stretch_functions": [
+        "torus_all_reduce_time"
+      ],
+      "brief_md": "**In class (12 min):** sketch `all_gather_time` and trace one example. **Independent implementation:** allow another 30–45 min for the full specification and checks below; this is outside the lecture. The 10 min homework block starts the optional extension.\n\nExtend the L01/L09 roofline with a communication axis inside `nanolm/dist/mesh.py`.\n\n- `all_gather_time(total_bytes, n_devices, bw_bps, latency_s=0.0)`: return `max(latency_s * (n_devices / 2.0), ((n_devices - 1) / n_devices) * total_bytes / bw_bps)` for `n_devices > 1` (else `0.0`).\n- `reduce_scatter_time(...)`: symmetric to `all_gather_time`.\n- `all_reduce_time(...)`: `2.0 * all_gather_time(...)` (ReduceScatter + AllGather).\n- `all_to_all_time(total_bytes, n_devices, bw_bps, topology='ring', latency_s=0.0)`: `'ring'` returns `max(latency_s * (n_devices / 2.0), total_bytes / (4.0 * bw_bps))`; `'switch'` returns `max(latency_s, ((n_devices - 1) / (n_devices ** 2)) * total_bytes / bw_bps)` (for `n_devices > 1`).\n- `critical_link_tokens(peak_flops, bw_bps, mode='fsdp', grad_bytes=2, weight_bytes=2)`: large-`N` whole-step balance in tokens (float), not a guarantee of overlap. Find the per-chip tokens `b_local` so `6·b_local·P / peak_flops ≥ T_comm_step`. For `'dp'`, `T_comm_step = 2 * grad_bytes * P / bw_bps`; for `'fsdp'`, `T_comm_step = (2 * weight_bytes + grad_bytes) * P / bw_bps`.\n- Keep L09’s `critical_batch_tokens(spec, bytes_per_elem=2)` for the **HBM** ridge; `critical_link_tokens` instead models network traffic.\n- After class: `torus_all_reduce_time` taking a tuple of torus axis lengths `(nx, ny, nz)` and scaling bandwidth by the number of participating axes.",
+      "hints_md": "- Return `0.0` cleanly whenever `n_devices == 1` or `total_bytes == 0`.\n- Sanity check: on H100 NVLink (`989e12`, `450e9`), `critical_link_tokens(..., 'dp') ≈ 1465.2` and `critical_link_tokens(..., 'fsdp') ≈ 2197.8`.\n- Notice that `P` cancels out inside `critical_link_tokens` — your formula needs only FLOP/s, bandwidth, and byte widths.",
+      "done_when_md": "`CollectiveCostTest` passes against your code (`LAB_STARTER=1`): Self-check: For 1.6 GB on eight devices at 400 GB/s with no latency, get 3.5 ms for AllGather and 7 ms for AllReduce. A single device needs no transfer. Check the NVLink DP and FSDP thresholds against the hints.",
+      "starter_file": "labs/lecture_13/exercises.py",
+      "test_file": "labs/lecture_13/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::CollectiveCostTest",
+      "test_command_cwd": "labs/lecture_13",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "CollectiveCostTest",
+      "target_module": "nanolm/dist/mesh.py"
+    },
+    {
+      "exercise_id": "L13.EX3",
+      "title": "Data-parallel train_step on an 8-device mesh",
+      "objective_ids": [
+        "L13.O3"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp",
+        "dist.sharding_collectives"
+      ],
+      "est_min": 14,
+      "homework_min": 0,
+      "difficulty": "core",
+      "test_class": "DataParallelTest",
+      "functions": [
+        "make_dp_step",
+        "count_hlo_collectives"
+      ],
+      "stretch_functions": [],
+      "brief_md": "**In class (14 min):** sketch `make_dp_step` and trace one example. **Independent implementation:** allow another 40–60 min for the full specification and checks below; this is outside the lecture. No homework block is reserved.\n\nRun the tiny `nanolm` L13 wrapper around the L12 update (pure function `(state, batch) -> (new_state, metrics)`) across 8 simulated devices using pure data parallelism without rewriting its math.\n\n- `make_dp_step(train_step, mesh, axis_name='data')`: return a `jax.jit`-compiled function expecting replicated `state` (`NamedSharding(mesh, P())`) and batch-sharded `batch` (`NamedSharding(mesh, P(axis_name, None))` for every array leaf), returning replicated `(new_state, metrics)`.\n- `count_hlo_collectives(compiled_fn, *sample_args)`: inspect `compiled_fn.lower(*sample_args).compile().as_text()` and return a dict `{'all-reduce': ..., 'all-gather': ..., 'reduce-scatter': ..., 'all-to-all': ...}` counting occurrences of each collective op.\n- Verify that 3 steps of 8-way DP match 3 steps of single-device `train_step` on the identical global batch to within `1e-5` on a small, well-scaled float32 fixture (set the compute cast to float32 for this control). Repeat in mixed precision and report the observed deviation separately.",
+      "hints_md": "- Passing a single `NamedSharding(mesh, P())` to `in_shardings` for the `state` slot broadcasts to every leaf of the `state` pytree (or construct a matching tree with `tree_map`).\n- Inside HLO text, match `all-reduce(` or `= all-reduce(` with regex so comments or names containing `all-reduce` are not double-counted.\n- Look for an AllReduce or equivalent reduction. Note fused or asynchronous variants separately; textual counts need not equal runtime calls.",
+      "done_when_md": "`DataParallelTest` passes against your code (`LAB_STARTER=1`): Self-check: Match the reference losses and parameters after three fp32 steps within `1e-5`. Save the HLO counts and explain how the per-chip contributions become a global gradient.",
+      "starter_file": "labs/lecture_13/exercises.py",
+      "test_file": "labs/lecture_13/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::DataParallelTest",
+      "test_command_cwd": "labs/lecture_13",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "DataParallelTest",
+      "target_module": "nanolm/dist/mesh.py"
+    },
+    {
+      "exercise_id": "L13.EX4",
+      "title": "FSDP-sharded state and predicted versus observed memory",
+      "objective_ids": [
+        "L13.O4"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp",
+        "train.flop_memory_arithmetic",
+        "sys.mixed_precision"
+      ],
+      "est_min": 12,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "FsdpTest",
+      "functions": [
+        "zero_memory_bytes",
+        "build_fsdp_shardings",
+        "make_fsdp_step"
+      ],
+      "stretch_functions": [
+        "build_hsdp_shardings"
+      ],
+      "brief_md": "**In class (12 min):** sketch `build_fsdp_shardings` and trace one example. **Independent implementation:** allow another 45–75 min for the full specification and checks below; this is outside the lecture. The 15 min homework block starts the optional extension.\n\nEliminate redundant model state across the 8-device mesh using FSDP (ZeRO-3).\n\n- `zero_memory_bytes(num_params, n_devices, stage)`: return exact per-device model-state bytes (excluding activations) for mixed-precision AdamW (`2 + 2 + 12 = 16` bytes/param): stage `0` → `16·P`, stage `1` → `4·P + 12·P/N`, stage `2` → `2·P + 14·P/N`, stage `3` → `16·P/N` (raise `ValueError` for invalid stages).\n- `build_fsdp_shardings(abstract_tree, mesh, axis_name='fsdp', min_ndim=2)`: for each leaf with `ndim >= min_ndim`, shard the largest dimension divisible by `mesh.shape[axis_name]` (exclude axis 0 of stacked 3D projections **before** ranking; keep stacked norm vectors replicated by key path); replicate everything else with `P()`.\n- `make_fsdp_step(train_step, state_shardings, mesh, axis_name='fsdp')`: return `jax.jit(train_step, in_shardings=(state_shardings, batch_sharding), out_shardings=(state_shardings, replicated), donate_argnums=(0,))`.\n- Confirm `local_tree_bytes(fsdp_state)` matches the sum of actual leaf byte sizes divided by their individual shard counts, not the idealized 16-byte training budget, and that updated parameters still match single-device training.\n- After class: `build_hsdp_shardings` on a 2D `('dp', 'fsdp')` mesh, keeping batch sharded across `('dp', 'fsdp')` and weights sharded only along `'fsdp'`.",
+      "hints_md": "- Use `jax.eval_shape(init_fn, key)` to obtain `abstract_tree` without allocating a single byte of real memory.\n- Because `donate_argnums=(0,)` invalidates the old `state` buffer, copy or re-initialize before comparing against `dp_state`.\n- Compare the observed collectives with the two-gather, one-reduction schedule. The `ReduceScatterCreator` rewrite (`all-reduce` + `dynamic-slice` → `reduce-scatter`) is an accelerator backend pass (GPU/TPU), not run in XLA's CPU pipeline, so simulated 8-CPU HLO may show `all-reduce` plus slicing instead of `reduce-scatter`.",
+      "done_when_md": "`FsdpTest` passes against your code (`LAB_STARTER=1`): Self-check: On eight devices, split a `wte` matrix of shape `(10, 8)` along axis 1 and `(32, 8, 10)` along axis 1, not the scan axis. Verify local bytes leaf by leaf. Compare DP and FSDP parameters on the same tiny fp32 fixture within `1e-5`.",
+      "starter_file": "labs/lecture_13/exercises.py",
+      "test_file": "labs/lecture_13/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::FsdpTest",
+      "test_command_cwd": "labs/lecture_13",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "FsdpTest",
+      "target_module": "nanolm/dist/mesh.py"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L13.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L13.S08",
+      "objective_ids": [
+        "L13.O1"
+      ],
+      "concept_ids": [
+        "dist.sharding_collectives"
+      ],
+      "prompt": "A mesh has shape `(4, 2)` with axes `('fsdp', 'tp')`. An array `W` has global shape `(1024, 4096)` and `PartitionSpec(None, 'fsdp')`. What is each device's local shard shape?",
+      "choices": [
+        "(256, 4096)",
+        "(1024, 1024)",
+        "(1024, 2048)",
+        "(256, 2048)"
+      ],
+      "answer_index": 1,
+      "explanation": "Axis 0 is unsharded (1024); axis 1 is split 4-way across `'fsdp'` (4096 ÷ 4 = 1024). The `'tp'` axis replicates each `(1024, 1024)` shard.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L13.Q02",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L13.S08",
+      "objective_ids": [
+        "L13.O2"
+      ],
+      "concept_ids": [
+        "dist.sharding_collectives"
+      ],
+      "prompt": "Ignoring latency, a ring of `N = 8` devices with egress bandwidth `W = 400 GB/s` performs an AllReduce on a tensor of total size `V = 1.6 GB`. Using `2·((N−1)/N)·V/W`, roughly how long does it take?",
+      "choices": [
+        "1.0 ms",
+        "3.5 ms",
+        "7.0 ms",
+        "14.0 ms"
+      ],
+      "answer_index": 2,
+      "explanation": "AllGather takes (7/8)·(1.6/400) = 3.5 ms; AllReduce equals ReduceScatter plus AllGather, so 2 × 3.5 ms = 7.0 ms.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L13.Q03",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L13.S08",
+      "objective_ids": [
+        "L13.O2"
+      ],
+      "concept_ids": [
+        "sys.roofline_model"
+      ],
+      "prompt": "An accelerator has peak compute `C = 459 TFLOP/s` and interconnect egress `W = 100 GB/s`. What is its compute-to-network ridge ratio `C / W` in FLOPs per byte?",
+      "choices": [
+        "4,590 FLOPs/byte",
+        "459 FLOPs/byte",
+        "45.9 FLOPs/byte",
+        "45,900 FLOPs/byte"
+      ],
+      "answer_index": 0,
+      "explanation": "459×10¹² ÷ 100×10⁹ = 4.59×10³ = 4,590 FLOPs/byte. Each byte moved over the link costs 4,590 potential FLOPs of compute time.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L13.Q02"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "sys.roofline_model"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "sys.roofline_model",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L13.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L13.S16",
+      "objective_ids": [
+        "L13.O4"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp"
+      ],
+      "prompt": "Pure DP AllReduces a `2·P`-byte bf16 gradient payload, sending about `4·P` bytes per rank per step. What is FSDP egress relative to DP if weights are gathered in both passes and gradients ReduceScattered in bf16? Ignore the common `(N−1)/N` factor.",
+      "choices": [
+        "0.5× (`2·P` bytes)",
+        "1.0× (`4·P` bytes)",
+        "2.0× (`8·P` bytes)",
+        "1.5× (`6·P` bytes)"
+      ],
+      "answer_index": 3,
+      "explanation": "Pure DP moves 4·P bytes (AllReduce = 2·2·P). FSDP moves 2·P (fwd AllGather) + 2·P (bwd AllGather) + 2·P (bwd ReduceScatter) = 6·P, or 1.5×.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L13.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L13.S16",
+      "objective_ids": [
+        "L13.O4"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp"
+      ],
+      "prompt": "A 10B-parameter model is trained with mixed-precision AdamW (`16·P` total) across `N = 8` GPUs using **ZeRO-1** (optimizer state sharded only). Roughly how much model state sits on each GPU?",
+      "choices": [
+        "20 GB",
+        "55 GB",
+        "37.5 GB",
+        "160 GB"
+      ],
+      "answer_index": 1,
+      "explanation": "ZeRO-1 stores 4·P + 12·P/N = 40 GB (bf16 weights + grads) + 120/8 GB (fp32 optimizer state) = 55 GB per GPU.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L13.Q06",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L13.S16",
+      "objective_ids": [
+        "L13.O4"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic"
+      ],
+      "prompt": "In mixed-precision AdamW training (`16` bytes/parameter total), how many of those 16 bytes belong to the fp32 master weights and Adam first/second moments combined?",
+      "choices": [
+        "4 bytes",
+        "8 bytes",
+        "12 bytes",
+        "14 bytes"
+      ],
+      "answer_index": 2,
+      "explanation": "4 (fp32 master weights) + 4 (Adam m) + 4 (Adam v) = 12 bytes; the remaining 4 bytes are bf16 weights (2) and bf16 gradients (2).",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L13.Q05"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "train.flop_memory_arithmetic"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "train.flop_memory_arithmetic",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L13.Q07",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L13.S21",
+      "objective_ids": [
+        "L13.O4"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp",
+        "sys.roofline_model"
+      ],
+      "prompt": "With perfectly overlapped bf16 FSDP on a TPU v5p (using our L13 1-axis working anchor `C/W ≈ 4,590` FLOPs/byte), what happens to the minimum per-chip batch size `b_local` needed to stay compute-bound if you double the model's parameter count `P`?",
+      "choices": [
+        "It stays unchanged at ≈ 4,590 tokens/chip",
+        "It doubles to ≈ 9,180 tokens/chip",
+        "It halves to ≈ 2,295 tokens/chip",
+        "It quadruples to ≈ 18,360 tokens/chip"
+      ],
+      "answer_index": 0,
+      "explanation": "Both compute (6·b_local·P/C) and FSDP communication (6·P/W) scale linearly with P, so P cancels and the bound remains b_local ≥ C/W.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L13.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L13.S21",
+      "objective_ids": [
+        "L13.O4"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp"
+      ],
+      "prompt": "In JAX HSDP on a 2D mesh `('dp', 'fsdp')` of shape `(16, 8)` (16 nodes × 8 GPUs), which `PartitionSpec` pair shards the batch across all 128 GPUs while sharding weights only inside each node?",
+      "choices": [
+        "batch `P('dp', None)`, weight `P('fsdp', None)`",
+        "batch `P('fsdp', None)`, weight `P(('dp', 'fsdp'), None)`",
+        "batch `P(('dp', 'fsdp'), None)`, weight `P('dp', None)`",
+        "batch `P(('dp', 'fsdp'), None)`, weight `P('fsdp', None)`"
+      ],
+      "answer_index": 3,
+      "explanation": "Sharding batch on `('dp', 'fsdp')` gives 128-way data parallelism; sharding weight on `'fsdp'` only splits it 8-way inside each node and replicates across `'dp'`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L13.Q09",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L13.S21",
+      "objective_ids": [
+        "L13.O4"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp"
+      ],
+      "prompt": "Why should you shard stacked `lax.scan` Transformer weights of shape `(L, D, F)` as `P(None, 'fsdp', None)` rather than `P('fsdp', None, None)`?",
+      "choices": [
+        "The scan axis must be unsharded for JAX to trace the loop",
+        "Splitting `D` distributes each layer across all devices",
+        "Sharding `L` doubles the optimizer memory on each device",
+        "Sharding `D` removes every backward weight AllGather"
+      ],
+      "answer_index": 1,
+      "explanation": "Inside `lax.scan`, only one layer slice `l` runs at a time; sharding `L` puts that entire slice on a single device (broadcast bottleneck) rather than evenly across all N devices.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L13.Q07"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L13.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L13.S21",
+      "objective_ids": [
+        "L13.O2",
+        "L13.O4"
+      ],
+      "concept_ids": [
+        "dist.data_parallel_fsdp",
+        "dist.sharding_collectives"
+      ],
+      "prompt": "In HSDP on 16 nodes × 8 GPUs (`('dp', 'fsdp') = (16, 8)`), you accumulate `K = 4` micro-steps and defer the inter-node AllReduce until all four have finished. How many inter-node bf16 bytes per GPU cross `'dp'` per optimizer step for a `P`-param model (ignoring `(16−1)/16`)?",
+      "choices": [
+        "`4.00·P` bytes",
+        "`0.50·P` bytes",
+        "`6.00·P` bytes",
+        "`0.75·P` bytes"
+      ],
+      "answer_index": 1,
+      "explanation": "After intra-node ReduceScatter, each GPU holds a `2·P/8` byte gradient shard; one inter-node AllReduce at the end of `K` micro-steps moves `2 × (2·P/8) = 0.5·P` bytes per GPU.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L13.Q08"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for Lecture 13, verified against course.json gap_policy at the mastery prior (0.3).",
+    "contrasts": [
+      {
+        "segment_id": "L13.S05",
+        "question": "What is a roofline model?",
+        "primary_concept_id": "sys.roofline_model",
+        "probe": "definitional",
+        "t_lec": 4,
+        "t_q": 4,
+        "contrast_delta": 0,
+        "relation": "reviewed",
+        "gap_score": 0.35,
+        "severity": "minor",
+        "response": "Minor same-tier gap: remind the learner that attainable FLOP/s = min(peak, intensity × bandwidth), map the link ridge C/W directly onto that slope, and add one pop check."
+      },
+      {
+        "segment_id": "L13.S03",
+        "question": "What is a pytree in JAX?",
+        "primary_concept_id": "jax.pytrees",
+        "probe": "definitional",
+        "t_lec": 4,
+        "t_q": 2,
+        "contrast_delta": 2,
+        "relation": "assumed",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe gap (2 tiers below): use a bridge card to illustrate pytree leaves and `tree_map`. Ask the learner to pair two parameter leaves with their sharding specs before continuing."
+      },
+      {
+        "segment_id": "L13.S12",
+        "question": "Remind me what the 16 bytes per parameter rule is?",
+        "primary_concept_id": "train.flop_memory_arithmetic",
+        "probe": "definitional",
+        "t_lec": 4,
+        "t_q": 3,
+        "contrast_delta": 1,
+        "relation": "reviewed",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate gap: insert the 16 bytes/param breakdown bridge (2 bf16 w + 2 bf16 g + 4 fp32 master + 4 m + 4 v) and two pop questions before deriving ZeRO stages 1–3."
+      },
+      {
+        "segment_id": "L13.S13",
+        "question": "Why does FSDP move 1.5 times as many bytes as data parallelism?",
+        "primary_concept_id": "dist.data_parallel_fsdp",
+        "probe": "conceptual",
+        "t_lec": 4,
+        "t_q": 4,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: compare three FSDP operations with one DP AllReduce on a `2·P`-byte payload. Per-rank egress is `6·P·(N−1)/N` versus `4·P·(N−1)/N` bytes per step. No intervention needed."
+      },
+      {
+        "segment_id": "L13.S13",
+        "question": "How does tensor parallelism help when the FSDP batch gets too small?",
+        "primary_concept_id": "dist.tensor_parallel",
+        "probe": "conceptual",
+        "t_lec": 4,
+        "t_q": 4,
+        "contrast_delta": 0,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: explain in two sentences that TP splits inside the hidden dimension so b_local stays larger, add a stretch card pointing to L14, and continue."
+      }
+    ]
+  },
+  "lab": {
+    "title": "labs/lecture_13 (nanolm/dist/mesh.py)",
+    "starter_status": "bundled_runnable",
+    "deliverable": "The four core test classes (`MeshPytreeTest`, `CollectiveCostTest`, `DataParallelTest`, `FsdpTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`CollectiveCostStretchTest`, `FsdpStretchTest`) verify after-class functions."
+  }
+}

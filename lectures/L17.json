@@ -1,0 +1,1415 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L17",
+  "number": 17,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P5",
+  "title": "Supervised fine-tuning, chat templates and LoRA",
+  "short_title": "SFT, chat templates and LoRA",
+  "subtitle": "Role boundaries, assistant-only loss masking, low-rank adapters as JAX pytrees, and held-out evaluation",
+  "expected_tier": 5,
+  "duration_min": 120,
+  "summary": "Adapt a pretrained model with supervised data: prompt formatting, loss masking, low-rank adapters as pytrees, and an evaluation harness.",
+  "builds_on": {
+    "lecture_ids": [
+      "L16",
+      "L03"
+    ],
+    "math": "Use L03 cross-entropy with an active-token denominator. SVD motivates a low-rank approximation to the weight update: ΔW = (α/r) · A · B in our row-vector convention.",
+    "mental_model": "Post-training changes the data distribution and objective, not the engine: the same pure `train_step` runs over a masked loss and a split `(trainable, frozen)` pytree.",
+    "codebase": "Adds `nanolm/post/sft.py` and `nanolm/post/eval.py` on top of the L01 BPE tokenizer, L07 modern `nanolm` model, and L12/L16 mixed-precision training step."
+  },
+  "feeds_into": {
+    "lecture_id": "L18",
+    "handoff_md": "L18 starts with the same SFT checkpoint for policy and frozen reference. Use `encode_chat_turns` to get `(ids, token_mask)` and `format_generation_prompt` for the common prefix. For LoRA SFT, merge the SFT adapter once or keep it frozen and active on both paths. Add a fresh DPO adapter; disable only that new adapter to evaluate the reference."
+  },
+  "lab": {
+    "title": "labs/lecture_17 (nanolm/post/sft.py)",
+    "deliverable": "The four core test classes (`ChatMaskTest`, `LoraPytreeTest`, `SftTrainTest`, `SftEvalTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`ChatMaskStretchTest`, `LoraPytreeStretchTest`, `SftTrainStretchTest`, `SftEvalStretchTest`) verify after-class functions.",
+    "starter_status": "bundled_runnable"
+  },
+  "objectives": [
+    {
+      "objective_id": "L17.O1",
+      "bloom": "apply",
+      "text": "Format instruction data with a chat template and mask the loss to assistant tokens.",
+      "concept_ids": [
+        "post.sft_lora",
+        "tfm.lm_objective"
+      ]
+    },
+    {
+      "objective_id": "L17.O2",
+      "bloom": "apply",
+      "text": "Implement LoRA adapters as a separate pytree merged at call time, and count the trainable parameters.",
+      "concept_ids": [
+        "post.sft_lora",
+        "math.svd_low_rank",
+        "sys.mixed_precision"
+      ]
+    },
+    {
+      "objective_id": "L17.O3",
+      "bloom": "analyze",
+      "text": "Fine-tune and compare full fine-tuning with LoRA at equal data.",
+      "concept_ids": [
+        "post.sft_lora",
+        "train.adamw",
+        "train.training_loop"
+      ]
+    },
+    {
+      "objective_id": "L17.O4",
+      "bloom": "evaluate",
+      "text": "Build a small evaluation harness with held-out prompts and exact-match or graded metrics.",
+      "concept_ids": [
+        "post.sft_lora"
+      ]
+    }
+  ],
+  "teaches": [
+    "post.sft_lora"
+  ],
+  "previews": [],
+  "reviews": [
+    "tfm.lm_objective",
+    "math.svd_low_rank"
+  ],
+  "assumes": [
+    "tfm.lm_objective",
+    "train.adamw",
+    "math.svd_low_rank",
+    "train.training_loop",
+    "sys.mixed_precision"
+  ],
+  "segments": [
+    {
+      "segment_id": "L17.S01",
+      "order": 1,
+      "start_min": 0,
+      "duration_min": 2,
+      "kind": "reading",
+      "title": "Orientation: from document predictor to assistant",
+      "tier": 5,
+      "objective_ids": [],
+      "concept_ids": [
+        "post.sft_lora"
+      ],
+      "content": {
+        "body_md": "**Welcome to Phase 5: Post-Training and Reasoning RL.** A pretrained base model from Phase 4 already holds vast linguistic and factual structure, yet when you hand it a question it often continues with *another* question from a quiz website. In the next two hours you turn that document completer into an instruction-following assistant using the exact same JAX machinery.\n\n**Four questions drive today:**\n\n1. *Where does a turn start and stop?* (chat templates, special tokens, and assistant-only loss masks)\n2. *How do we adapt a 7B model without storing 112 GB of AdamW state?* (LoRA as a separate JAX pytree)\n3. *When does LoRA match or lag full fine-tuning?* (gradient flow, learning-rate scaling, forgetting)\n4. *How do we know SFT actually helped?* (deterministic held-out evaluation and leakage checks)\n\n**Plan.** A · Templates & masking (0:00–0:32) → B · LoRA math & pytrees (0:32–0:59) → break → C · Full FT vs LoRA loop (1:02–1:32) → D · Evaluation, packing & production caveats (1:32–1:58) → recap."
+      },
+      "tutor_context": "Lecture 17 orientation opening Phase 5 (Post-training). Sets up the four blocks: templates/masking, LoRA, full-vs-LoRA training, and evaluation."
+    },
+    {
+      "segment_id": "L17.S02",
+      "order": 2,
+      "start_min": 2,
+      "duration_min": 6,
+      "kind": "video",
+      "title": "What instruction tuning changes (CMU 11-711, opening)",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O1"
+      ],
+      "concept_ids": [
+        "post.sft_lora"
+      ],
+      "content": {
+        "media_id": "L17.V1",
+        "start_s": 0,
+        "end_s": 360,
+        "notes_md": "Write a sample instruction and response. Mark which tokens supply context and which should contribute to the training loss."
+      },
+      "tutor_context": "Opening clip of Graham Neubig's CMU 11-711 lecture on instruction tuning: SFT vs pretraining, prompt templates, and multi-task generalization."
+    },
+    {
+      "segment_id": "L17.S03",
+      "order": 3,
+      "start_min": 8,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "Chat templates, special tokens, and assistant-only loss masking",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O1"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "tfm.lm_objective"
+      ],
+      "content": {
+        "body_md": "**A chat template is a strict serialization protocol between data, training, and serving.** A single mismatched newline or missing stop token between training and inference silently collapses generation quality—the most common SFT bug in practice.\n\n**Special role tokens.** Rather than relying on plain text like `User:`, assign dedicated atomic token IDs (never split by BPE merges) such as `<|im_start|>` and `<|im_end|>`. Every turn follows one canonical grammar:\n\n```text\n<|im_start|>system\nYou are a concise math tutor.<|im_end|>\n<|im_start|>user\nWhat is 17 * 23?<|im_end|>\n<|im_start|>assistant\n17 * 23 = 391.<|im_end|>\n```\n\n**Crucial invariant:** train on the assistant's closing `<|im_end|>` token! If you mask `<|im_end|>` out, the model loses its direct stop signal and may ramble until `max_new_tokens`.\n\n**Assistant-only masked cross-entropy.** For a sequence `x = (x₀, …, x_{T−1})`, next-token prediction predicts `y_t = x_{t+1}` from `logits[:, t, :]`. Let `m_t ∈ {0, 1}` equal `1` iff target `y_t` belongs to an assistant span (including its closing `<|im_end|>`). Then:\n\nL_SFT(θ) = [ − ∑_{b, t} m_{b,t} · log p_θ(y_{b,t} | x_{b, ≤t}) ] ÷ max(∑_{b, t} m_{b,t}, 1)\n\nNotice two pitfalls:\n- **Off-by-one shift:** build the mask on the *unshifted* sequence aligned to each token position, then slice `inputs = ids[:, :-1]`, `targets = ids[:, 1:]`, `mask = token_mask[:, 1:]`.\n- **Normalization choice:** dividing by total active tokens weights every token equally across a batch (token-mean), whereas averaging per-example first gives short and long replies equal weight. Always guard against an all-zero mask when an aggressive truncation cuts off the assistant turn.\n\n```python\nimport jax.numpy as jnp\nimport optax\n\ndef masked_sft_loss(logits, ids, token_mask):\n    \"\"\"logits: [B, T, V], ids: [B, T], token_mask: [B, T] (1 on assistant tokens).\"\"\"\n    shift_logits = logits[:, :-1, :].astype(jnp.float32)\n    shift_targets = ids[:, 1:]\n    shift_mask = token_mask[:, 1:].astype(jnp.float32)\n    per_tok = optax.softmax_cross_entropy_with_integer_labels(\n        shift_logits, shift_targets\n    )\n    denom = jnp.maximum(jnp.sum(shift_mask), 1.0)\n    return jnp.sum(per_tok * shift_mask) / denom\n```\n\nWhy mask the prompt? The user prompt is drawn from `p_data(x)`, not generated by the assistant. Spending gradient capacity memorizing arbitrary user phrasing wastes updates, biases the model when prompts are long (e.g., RAG context or system prompts), and can degrade calibration on the actual answer.\n\n**2027 Research-Engineer Callout — Thinking & Tool-Call Templates:** Modern post-training extends user/assistant chats with explicit reasoning blocks (`<think>…</think>`) and structured tool calls (`<tool_call>…</tool_call>` followed by `<tool_response>…</tool_response>`). Apply the exact same loss-masking discipline: keep `mask = 1` on assistant `<think>`, `<tool_call>`, and final response tokens (plus `<|im_end|>`), and strictly set `mask = 0` on `<tool_response>` observations returned by external sandboxes/APIs so the model never trains to hallucinate or imitate external tool outputs.",
+        "resource_ids": [
+          "R.web.optax-readthedocs-io",
+          "R.web.oreilly-com-library-view-build-a-large-9781633437166"
+        ]
+      },
+      "tutor_context": "Reading covering chat templates, atomic special tokens, training on <|im_end|>, shift-by-1 alignment, token-mean vs sample-mean normalization, and fp32 Optax masked cross-entropy.",
+      "prediction": {
+        "prompt_md": "Before reading: in SFT, suppose you forget to mask out the user prompt tokens when computing cross-entropy loss on a 500-token user prompt followed by a 1-token assistant reply (\"Yes.\"). What happens to the per-token loss terms and learned behavior?",
+        "hint_md": "Compare the count of prompt token targets (500) to assistant token targets (1).",
+        "expected_key_idea_md": "500/501 (over 99%) of the per-token cross-entropy loss terms (and a correspondingly dominant share of average gradient budget, assuming comparable per-token magnitudes) come from predicting the user’s prompt rather than the assistant’s reply (and the model can learn to imitate follow-up user turns). Assistant-only loss masking focuses every loss term on desired responses while still keeping the full prompt in attention context."
+      },
+      "proposition_ids": [
+        "P-post-sft-masking"
+      ]
+    },
+    {
+      "segment_id": "L17.S04",
+      "order": 4,
+      "start_min": 12,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: SFT loss masking, LoRA parallel branch & QLoRA merge architecture",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O1"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "tfm.lm_objective"
+      ],
+      "content": {
+        "media_id": "L17.M2",
+        "notes_md": "Study the diagram end-to-end (SFT loss masking, LoRA parallel branch & QLoRA merge architecture), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L17: SFT loss masking, LoRA parallel branch & QLoRA merge architecture."
+    },
+    {
+      "segment_id": "L17.S05",
+      "order": 5,
+      "start_min": 14,
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Paper: Stage 1 SFT and prompt-distribution quality (InstructGPT)",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O1"
+      ],
+      "concept_ids": [
+        "post.sft_lora"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§§2–4):** The first stage fine-tuned GPT-3 on about 13,000 demonstrations from API and labeler-written prompts. SFT validation loss began to rise even as human-rated quality could still improve. Those two signals answer different questions: did the model predict the demonstration tokens, and did people like its reply?\n\n**Which model won?** Human evaluators preferred the 1.3B InstructGPT model over base 175B GPT-3 on the studied prompt distribution. That 1.3B result was for PPO-ptx (SFT followed by reward modeling and RLHF with PPO plus a pretraining mix), not SFT alone. Exercise 4 separates training loss from task quality.",
+        "attribution": "Ouyang et al., Training language models to follow instructions with human feedback, arXiv:2203.02155, §2–3 & §4. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2203.02155",
+        "section": "§2 Related work, §3 Methods and experimental details & §4 Results"
+      },
+      "tutor_context": "Distinguish SFT on roughly 13k demonstrations from the later PPO-ptx comparison with 175B GPT-3. Compare validation loss with human preferences.",
+      "proposition_ids": [
+        "P-post-sft-masking"
+      ]
+    },
+    {
+      "segment_id": "L17.S06",
+      "order": 6,
+      "start_min": 16,
+      "duration_min": 4,
+      "kind": "quiz",
+      "title": "Check: templates, masking, and shifting",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O1"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "tfm.lm_objective"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L17.Q01",
+          "L17.Q02",
+          "L17.Q03"
+        ]
+      },
+      "tutor_context": "Check stop-token supervision, shifted targets and masked token-mean cross-entropy."
+    },
+    {
+      "segment_id": "L17.S07",
+      "order": 7,
+      "start_min": 20,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 1: chat template formatter and masked SFT loss",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O1"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "tfm.lm_objective"
+      ],
+      "content": {
+        "exercise_id": "L17.EX1"
+      },
+      "tutor_context": "Core: encode_chat_turns, format_generation_prompt, pad_sft_batch, masked_sft_loss. Optional: packed_causal_and_loss_mask."
+    },
+    {
+      "segment_id": "L17.S08",
+      "order": 8,
+      "start_min": 32,
+      "duration_min": 6,
+      "kind": "video",
+      "title": "Parameter-efficient fine-tuning and LoRA (CMU 11-711)",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O2"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "math.svd_low_rank"
+      ],
+      "content": {
+        "media_id": "L17.V2",
+        "start_s": 0,
+        "end_s": 360,
+        "notes_md": "Compare updating every weight with adding a low-rank update. When can the update be merged so that inference needs no extra matrix products?"
+      },
+      "tutor_context": "Opening clip of Graham Neubig's lecture on PEFT (LoRA, BitFit, parallel adapters): motivation, zero inference overhead when merged."
+    },
+    {
+      "segment_id": "L17.S09",
+      "order": 9,
+      "start_min": 38,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "LoRA from SVD to JAX pytrees: init, scaling, and zero-overhead merge",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O2"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "math.svd_low_rank"
+      ],
+      "content": {
+        "body_md": "**LoRA freezes the pretrained matrix W₀ and learns a rank-r update.** From SVD, any matrix ΔW ∈ ℝ^(d_in × d_out) of rank r ≤ min(d_in, d_out) factors as A · B with A ∈ ℝ^(d_in × r) and B ∈ ℝ^(r × d_out) (using JAX's row-vector convention `y = x @ W`). Hu et al. (2021) hypothesize that task adaptation has low *intrinsic rank*, so we replace a linear layer by:\n\ny = x @ W₀ + (α / r) · ((x @ A) @ B)\n\n(Note the parentheses: `(x @ A) @ B` costs `O(T · r · (d_in + d_out))` FLOPs, whereas forming `A @ B` first costs `O(d_in · r · d_out)` at every step—much worse for small batches!)\n\n**Initialization invariant (ΔW = 0 at step 0, but nonzero gradient on B):**\n- Initialize `A ~ N(0, σ²)` (here, `σ = 1 / √d_in`).\n- Initialize `B = 0`.\n- Then at step 0: `ΔW = (α / r) · A · B = 0`, so the adapted model starts *identically* at the pretrained checkpoint! Meanwhile `∂L/∂B = (α / r) · (x @ A)ᵀ · g_y ≠ 0` on step 1, breaking symmetry immediately, whereas initializing *both* `A = 0` and `B = 0` is a dead saddle point where `∂L/∂A = 0` and `∂L/∂B = 0` forever.\n\n**Why `α / r`?** Scaling by `α / r` keeps the update magnitude roughly invariant when you tune `r`, reducing the need to re-sweep the learning rate. (In rank-stabilized LoRA / rsLoRA, practitioners use `α / √r` for larger ranks so gradients do not vanish as `r` grows.)\n\n**Parameter count:** for `W₀` of shape `(4096, 4096)` (16.78M params) and `r = 16`, `A` and `B` hold `16 · (4096 + 4096) = 131,072` params—only **0.78%** of `W₀`! In modern practice, apply LoRA to **all** linear projections (`q, k, v, o, gate, up, down`), not just `q` and `v`, because adapting the MLP layers closes most of the gap to full fine-tuning.\n\n**JAX pytree implementation:** keep `base_params` and `lora_params` as *two separate pytrees*. Then `jax.value_and_grad(loss_fn, argnums=0)(lora_params, base_params, batch)` differentiates *only* with respect to `lora_params`—zero `requires_grad` flags, zero mutation:\n\n```python\nimport jax\nimport jax.numpy as jnp\n\ndef init_lora_matrix(key, d_in, d_out, rank, dtype=jnp.float32):\n    a = jax.random.normal(key, (d_in, rank), dtype=dtype) / jnp.sqrt(d_in)\n    b = jnp.zeros((rank, d_out), dtype=dtype)\n    return {\"a\": a, \"b\": b}\n\ndef lora_linear(x, w_base, adapter, alpha):\n    base_out = x @ w_base\n    if adapter is None:\n        return base_out\n    rank = adapter[\"a\"].shape[1]\n    scale = alpha / rank\n    # Cast adapter path to activation dtype for bf16 compute; params stay fp32.\n    a = adapter[\"a\"].astype(x.dtype)\n    b = adapter[\"b\"].astype(x.dtype)\n    return base_out + scale * ((x @ a) @ b)\n\ndef merge_lora(w_base, adapter, alpha):\n    rank = adapter[\"a\"].shape[1]\n    delta = (alpha / rank) * (adapter[\"a\"] @ adapter[\"b\"])\n    return (w_base.astype(jnp.float32) + delta).astype(w_base.dtype)\n```\n\nAt serving time, calling `merge_lora` folds the adapter into `W₀` permanently—**zero extra latency**—but repeated low-precision subtraction can drift. Keep the original checkpoint. For L18, the reference includes SFT: disable only the new DPO adapter.",
+        "resource_ids": [
+          "R.web.docs-jax-dev-en-latest-101-pytrees-html",
+          "R.web.oreilly-com-library-view-deep-learning-with-9781633438880",
+          "R.arxiv.2106.09685"
+        ]
+      },
+      "tutor_context": "Reading deriving LoRA from SVD in row-vector convention: associative contraction order, A~N/B=0 init symmetry breaking, alpha/r scaling, targeting all linear layers, and separate JAX pytrees with argnums=0.",
+      "prediction": {
+        "prompt_md": "Before reading LoRA: in W = W₀ + (α/r)·B·A, why does LoRA initialize A with random Gaussian noise and B = 0 (instead of initializing *both* A and B to zero, or *both* to random Gaussian)?",
+        "hint_md": "Check (1) what (α/r)·B·A equals at step 0, and (2) what the gradients ∂L/∂A = (α/r)·Bᵀ·∂L/∂W and ∂L/∂B = (α/r)·∂L/∂W·Aᵀ equal at step 0.",
+        "expected_key_idea_md": "If both A = 0 and B = 0, both gradients are identically zero—symmetry never breaks and LoRA stays dead! If both are random, B·A ≠ 0 injects noise that corrupts the pretrained model at step 0. Initializing A random and B = 0 keeps ΔW = 0 at step 0 while giving B an immediate nonzero gradient on the very first step."
+      },
+      "proposition_ids": [
+        "P-post-lora-lowrank",
+        "P-math-svd-lowrank"
+      ]
+    },
+    {
+      "segment_id": "L17.S10",
+      "order": 10,
+      "start_min": 44,
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Paper: LoRA and the cost of a frozen weight",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O2"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "sys.mixed_precision"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§4.1):** LoRA freezes the pretrained matrix and learns a low-rank update alongside it. The two factors, not the original matrix, receive optimizer updates. You can fold the result into the weight for inference.\n\n**Our calculation, not a reported measurement:** budget 16 bytes per trainable parameter (fp32 weight, gradient and two Adam moments) and 2 bytes per frozen bf16 parameter. Full SFT of 7B parameters uses `7e9 × 16 = 112 GB` of model state. Keeping the base frozen and adding 1% trainable parameters uses `7e9 × 2 + 7e7 × 16 = 15.12 GB`. This excludes activations, temporary buffers and any extra weight copies. Why still checkpoint activations? Gradients must flow through frozen layers to reach earlier adapters.",
+        "attribution": "Hu et al., LoRA: Low-Rank Adaptation of Large Language Models, arXiv:2106.09685, §4.1. Paraphrased. Memory example: course calculation using the ZeRO model-state convention.",
+        "resource_id": "R.arxiv.2106.09685",
+        "section": "§4.1 Low-Rank-Parameterized Update Matrices"
+      },
+      "tutor_context": "LoRA §4.1 motivates the update. Derive the 112 GB vs 15.12 GB example separately and identify the excluded activation costs.",
+      "proposition_ids": [
+        "P-post-lora-lowrank"
+      ]
+    },
+    {
+      "segment_id": "L17.S11",
+      "order": 11,
+      "start_min": 46,
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 2: LoRA pytree adapters, scaling, and weight merging",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O2"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "math.svd_low_rank",
+        "sys.mixed_precision"
+      ],
+      "content": {
+        "exercise_id": "L17.EX2"
+      },
+      "tutor_context": "Core: init_lora_tree, lora_linear, count_lora_params, lora_memory_budget, merge_lora_tree. Optional: unmerge_lora_tree."
+    },
+    {
+      "segment_id": "L17.S12",
+      "order": 12,
+      "start_min": 59,
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: stand up, then check one invariant",
+      "tier": 5,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. Before stepping away, verify mentally: if you initialize both `A` and `B` to zero in LoRA, what happens on step 1? If that took a second to answer, ask the tutor when you return."
+      },
+      "tutor_context": "Mid-lecture 3-minute break."
+    },
+    {
+      "segment_id": "L17.S13",
+      "order": 13,
+      "start_min": 62,
+      "duration_min": 6,
+      "kind": "video",
+      "title": "Instruction fine-tuning end to end (Raschka, Ch. 7)",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O3"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "train.training_loop"
+      ],
+      "content": {
+        "media_id": "L17.V3",
+        "start_s": 937,
+        "end_s": 1297,
+        "notes_md": "Watch 15:37–21:37 ('7.3 Organizing data into training batches'). Translate a padded instruction batch into JAX: sketch a fixed-size input and a shifted loss mask, then check whether the first response token and the stop token are scored."
+      },
+      "tutor_context": "Opening clip of Raschka's Chapter 7 instruction fine-tuning video; translating PyTorch ignore_index and dynamic batching to JAX static shapes and explicit masks."
+    },
+    {
+      "segment_id": "L17.S14",
+      "order": 14,
+      "start_min": 68,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "Full fine-tuning vs LoRA: learning rates, Optax partitioning, and forgetting",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O3"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "train.adamw",
+        "train.training_loop"
+      ],
+      "content": {
+        "body_md": "**Full fine-tuning and LoRA are not interchangeable hyperparameters.** Comparing them fairly at equal data requires tuning each learning rate properly and watching *both* target-task accuracy and catastrophic forgetting on general capabilities.\n\n**Empirical rules of thumb (7B–70B scale, scaled down for `nanolm`):**\n- **Learning rate:** LoRA typically needs **roughly 10× larger** learning rate than full SFT (commonly 5×–10× in practice, e.g., `1e-4` to `2e-4` for LoRA vs `1e-5` to `2e-5` for full SFT), because updating a tiny low-rank subspace moves weights far less per step in Frobenius norm.\n- **Epochs & overfitting:** SFT datasets are small (`10³–10⁵` examples). Run 1–3 epochs with cosine decay to ~0–10% of peak LR and short warmup (3–5% of steps).\n- **Weight decay & forgetting:** LoRA's low-rank bottleneck acts as an implicit regularizer that often reduces catastrophic forgetting compared with full SFT (the \"LoRA learns less and forgets less\" trade-off). When adapting to a genuinely new domain with millions of examples, full SFT (or high-rank LoRA on every linear layer) wins.\n- **When you also train embeddings or norms:** if you add brand-new `<|im_start|>` tokens, their rows in the embedding and LM head start random! Initialize from existing rows, adding distinct small perturbations. If you train only new rows, split them into separate leaves; partitioning a single embedding leaf does not select rows.\n\n**Two clean JAX/Optax idioms for freezing weights:**\n1. *Split pytrees* (`jax.value_and_grad(loss, argnums=0)(trainable, frozen, batch)`): skips allocating gradients for `frozen` altogether—fastest and lowest memory.\n2. *Single pytree with `optax.partition`* (introduced in L06; backwards-compatible alias `optax.multi_transform`): convenient when you want one `params` tree matching Flax NNX or a checkpoint, pairing `\"train\": optax.adamw(lr)` with `\"freeze\": optax.set_to_zero()` (note: still computes grads unless stopped with `jax.lax.stop_gradient` or filtered with `nnx.split`).\n\n**Adapter interface.** Keep L07’s `forward(params, ids, cfg)` and close over the same `ModelConfig` in two wrappers. For full SFT, use `forward_fn(params, ids)`. The LoRA wrapper `forward_fn(base_params, lp, ids, *, alpha)` passes each layer its adapter slice alongside the stacked weights, replacing each targeted projection with `lora_linear`. Passing `lp=None` selects the frozen path. The factory below captures the static arguments of EX3 once.\n\n```python\nimport jax\nimport optax\n\ndef make_lora_train_step(forward_fn, tx, alpha):\n    @jax.jit\n    def train_step(lora_params, opt_state, base_params, batch):\n        def loss_fn(lp):\n            logits = forward_fn(base_params, lp, batch[\"ids\"], alpha=alpha)\n            return masked_sft_loss(logits, batch[\"ids\"], batch[\"mask\"])\n        loss, grads = jax.value_and_grad(loss_fn)(lora_params)\n        updates, new_opt_state = tx.update(grads, opt_state, lora_params)\n        new_lora = optax.apply_updates(lora_params, updates)\n        metrics = {\"loss\": loss, \"grad_norm\": optax.global_norm(grads)}\n        return new_lora, new_opt_state, metrics\n    return train_step\n```",
+        "resource_ids": [
+          "R.web.optax-readthedocs-io",
+          "R.web.flax-readthedocs-io-en-latest-nnx-index-html"
+        ]
+      },
+      "tutor_context": "Comparing full SFT vs LoRA: 5-10x LR gap, 1-3 epochs, forgetting tradeoff, new special token embeddings, split-pytree argnums=0 vs optax.partition + set_to_zero."
+    },
+    {
+      "segment_id": "L17.S15",
+      "order": 15,
+      "start_min": 72,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: LoRA low-rank adapters: freezing W0 and merging with zero latency",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O3"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "train.adamw",
+        "train.training_loop"
+      ],
+      "content": {
+        "media_id": "L17.M1",
+        "notes_md": "Watch this narrated animation (46s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L17: LoRA low-rank adapters: freezing W0 and merging with zero latency."
+    },
+    {
+      "segment_id": "L17.S16",
+      "order": 16,
+      "start_min": 74,
+      "duration_min": 4,
+      "kind": "quiz",
+      "title": "Check: LoRA math, SVD review, and rank scaling",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O2"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "math.svd_low_rank"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L17.Q04",
+          "L17.Q05",
+          "L17.Q06"
+        ]
+      },
+      "tutor_context": "Check zero initialization, adapter parameter counts and contraction order."
+    },
+    {
+      "segment_id": "L17.S17",
+      "order": 17,
+      "start_min": 78,
+      "duration_min": 14,
+      "kind": "exercise",
+      "title": "Exercise 3: split-pytree SFT loop (full vs LoRA comparison)",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O3"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "train.adamw",
+        "train.training_loop"
+      ],
+      "content": {
+        "exercise_id": "L17.EX3"
+      },
+      "tutor_context": "Core: make_sft_optimizer, lora_train_step, full_train_step, effective_delta_norm. Optional: partitioned_optax_train_step."
+    },
+    {
+      "segment_id": "L17.S18",
+      "order": 18,
+      "start_min": 92,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Designing a held-out SFT evaluation harness",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O4"
+      ],
+      "concept_ids": [
+        "post.sft_lora"
+      ],
+      "content": {
+        "body_md": "**An SFT checkpoint without an evaluation harness is a rumor.** Training loss may drop; validation cross-entropy can rise right as actual assistant responses get cleaner (InstructGPT §3.5). You need *generative, task-level* evaluation on strictly held-out prompts.\n\n**Four engineering requirements for `nanolm/post/eval.py`:**\n1. **Exact template parity:** check that `format_generation_prompt` produces precisely the prefix used by `encode_chat_turns` (ending right after `<|im_start|>assistant\n`), and stop decoding at `<|im_end|>`. Log the fraction of generations that hit `max_new_tokens` without emitting `<|im_end|>`—a spike means your stop token was masked out!\n2. **Determinism & seeds:** greedy decoding (`temperature = 0`) for reproducible regression checks; explicit `jax.random.fold_in(key, example_id)` when sampling multiple completions.\n3. **Deduplication & leakage checks:** normalize whitespace/case and check n-gram overlap (e.g., 13-gram or normalized exact prompt match) between train and eval sets before training. A tiny 1% duplicate rate inflates small benchmarks dramatically.\n4. **Paired uncertainty:** when comparing Base vs Full SFT vs LoRA on `N = 200` prompts, a `+2%` difference can easily be noise. Compute the *paired* difference `d_i = score_B(x_i) − score_A(x_i)` and a paired bootstrap confidence interval (resampling prompts with replacement), plus track a small *retention* slice (e.g., base-model perplexity on held-out pretraining text) to quantify forgetting.",
+        "resource_ids": [
+          "R.web.oreilly-com-library-view-ai-engineering-9781098166298",
+          "R.web.oreilly-com-library-view-hands-on-large-language-9781098150952"
+        ]
+      },
+      "tutor_context": "Evaluation harness design: template parity, truncation/EOS rate, deterministic PRNG fold_in, n-gram leakage checks, paired bootstrap CI, and retention perplexity."
+    },
+    {
+      "segment_id": "L17.S19",
+      "order": 19,
+      "start_min": 97,
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Book note: dataset engineering, curation, and fine-tuning trade-offs (Huyen)",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O4",
+        "L17.O3"
+      ],
+      "concept_ids": [
+        "post.sft_lora"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (Ch. 3, 7 & 8):** Chip Huyen emphasizes that fine-tuning is a *form-and-behavior* tool before it is a knowledge-injection tool: a few thousand high-quality, deduplicated, properly formatted examples routinely outperform hundreds of thousands of noisy scraped pairs. Data curation—filtering contradictions, removing duplicates, balancing task coverage, and auditing actual samples by eye—typically yields larger gains than swapping optimizer tricks. Likewise, reliable evaluation requires exact-task metrics, contamination hygiene, and separating formatting failures from reasoning failures.",
+        "attribution": "Chip Huyen, AI Engineering: Building Applications with Foundation Models (O'Reilly), Ch. 3, 7 & 8. Paraphrased, not quoted.",
+        "resource_id": "R.web.oreilly-com-library-view-ai-engineering-9781098166298",
+        "section": "Ch. 3, Ch. 7 & Ch. 8"
+      },
+      "tutor_context": "Paraphrase of Chip Huyen's AI Engineering Ch. 3, 7 & 8 on data quality over quantity, deduplication, and evaluation methodology."
+    },
+    {
+      "segment_id": "L17.S20",
+      "order": 20,
+      "start_min": 99,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 4: deterministic held-out evaluation harness & bootstrap CI",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O4"
+      ],
+      "concept_ids": [
+        "post.sft_lora"
+      ],
+      "content": {
+        "exercise_id": "L17.EX4"
+      },
+      "tutor_context": "Core: normalize_answer, detect_ngram_leakage, summarize_eval, paired_bootstrap_ci. Optional: retention_perplexity."
+    },
+    {
+      "segment_id": "L17.S21",
+      "order": 21,
+      "start_min": 111,
+      "duration_min": 3,
+      "kind": "reading",
+      "title": "Sequence packing, cross-document masking, and bridge to Tunix",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O1",
+        "L17.O3"
+      ],
+      "concept_ids": [
+        "post.sft_lora"
+      ],
+      "content": {
+        "body_md": "**Static padding wastes FLOPs; naive packing leaks context.** Because `jax.jit` expects fixed shapes, padding a 90-token chat example to `T = 2048` wastes >95% of your compute. Production JAX stacks (MaxText, Levanter, and Tunix) use **sequence packing** (first-fit decreasing): concatenate several short dialogues into one `2048`-token row along with a `segment_ids` array (e.g., `[0, 0, …, 1, 1, …, 2, 2, …]`) and reset RoPE `positions` to `0` at each boundary.\n\n**Two mandatory boundary guards:**\n1. **Block-diagonal causal mask:** `attn_mask[i, j] = (j ≤ i) & (segment_ids[i] == segment_ids[j])` so dialogue 2 cannot attend to dialogue 1.\n2. **Cross-boundary target mask:** set `shift_mask[t] = 0` whenever `segment_ids[t] != segment_ids[t + 1]` so the last token of dialogue 1 is never forced to predict the `<|im_start|>` of dialogue 2.\n\n```python\ndef packed_causal_mask(segment_ids):\n    \"\"\"segment_ids: [T] -> [T, T] boolean mask (True = allowed).\"\"\"\n    t = segment_ids.shape[0]\n    causal = jnp.tril(jnp.ones((t, t), dtype=bool))\n    same_doc = segment_ids[:, None] == segment_ids[None, :]\n    return causal & same_doc\n```\n\nIn JAX post-training with **Tunix** (used hands-on in L20), LoRA adapters (`qwix`/Flax NNX) and packed SFT batches reuse these exact invariants on TPU/GPU meshes.",
+        "resource_ids": [
+          "R.web.tunix-readthedocs-io",
+          "R.web.docs-jax-dev-en-latest-sharding-html"
+        ]
+      },
+      "tutor_context": "Production JAX SFT detail: sequence packing, segment_ids, RoPE position reset, block-diagonal causal mask, and zeroing cross-boundary loss targets."
+    },
+    {
+      "segment_id": "L17.S22",
+      "order": 22,
+      "start_min": 114,
+      "duration_min": 4,
+      "kind": "quiz",
+      "title": "Exit check: memory, packing, forgetting, and stretch",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O2",
+        "L17.O3",
+        "L17.O4"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "sys.mixed_precision",
+        "train.adamw"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L17.Q07",
+          "L17.Q08",
+          "L17.Q09",
+          "L17.Q10"
+        ]
+      },
+      "tutor_context": "Check model-state memory, packing boundaries, learning rates and activation storage."
+    },
+    {
+      "segment_id": "L17.S23",
+      "order": 23,
+      "start_min": 118,
+      "duration_min": 2,
+      "kind": "recap",
+      "title": "Recap and the bridge to Lecture 18",
+      "tier": 5,
+      "objective_ids": [
+        "L17.O1",
+        "L17.O2",
+        "L17.O3",
+        "L17.O4"
+      ],
+      "concept_ids": [
+        "post.sft_lora"
+      ],
+      "content": {
+        "body_md": "**What you can now build and verify.**\n\n- Serialize multi-turn chats with atomic role tokens, mask loss strictly to assistant tokens (including `<|im_end|>`), and guard packed sequences with `segment_ids`.\n- Implement LoRA as a separate `(A, B)` pytree (`A ~ N(0, 1/d_in)`, `B = 0`, scale `α / r`), cut 7B training state from ~112 GB to ~15 GB, and merge adapters with zero serving latency.\n- Train and compare full SFT vs LoRA fairly (5×–10× higher LR for LoRA, forgetting checks, `argnums=0` vs `optax.partition`).\n- Judge checkpoints with a deterministic held-out harness: exact template parity, EOS truncation rate, leakage checks, and paired bootstrap CIs.\n\n**Before Lecture 18.** Read the opening of DPO (Rafailov et al., 2023) and review `math.mle` and `math.entropy_kl`.\n\n**Next: Lecture 18** moves beyond imitating *one* gold answer. SFT can only pull up positive examples; it cannot teach a model to prefer a sharp, accurate answer over a plausible hallucination. Your L17 SFT checkpoint becomes the frozen anchor `π_ref` for Bradley–Terry reward modeling and Direct Preference Optimization."
+      },
+      "tutor_context": "Recap of L17 objectives and handoff to L18 (Reward modeling and DPO)."
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L17.M1",
+      "kind": "manim",
+      "title": "LoRA low-rank adapters: freezing W0 and merging with zero latency",
+      "file": "lecture_17/l17_lora_low_rank.mp4",
+      "duration_s": 46,
+      "alt": "Narrated Manim animation: LoRA low-rank adapters: freezing W0 and merging with zero latency.",
+      "bytes": 1038924,
+      "chapters": [
+        {
+          "t_s": 1,
+          "title": "1. Full Fine-Tuning Memory Wall (7B BF16)"
+        },
+        {
+          "t_s": 15,
+          "title": "2. LoRA Parallel Branch: Frozen W0 + (alpha/r) B A"
+        },
+        {
+          "t_s": 31,
+          "title": "3. 128x Parameter Drop & Zero-Overhead Merge"
+        }
+      ],
+      "transcript_md": "Full fine-tuning updates every weight in a seven-billion parameter model. Even in B-float-sixteen, storing gradients, master weights, and AdamW states demands over one hundred twelve gigabytes before any activations. Low-rank adaptation freezes the base matrix W-zero and injects a tiny parallel update, B times A, scaled by alpha over r. Because A starts random and B starts at zero, initial outputs stay completely unchanged. With rank sixteen on four-thousand-by-four-thousand layers, trainable parameters drop over one hundred fold. After training, simply fold B A back into W-zero for exact outputs with zero extra inference latency."
+    },
+    {
+      "media_id": "L17.M2",
+      "kind": "diagram",
+      "title": "SFT loss masking, LoRA parallel branch & QLoRA merge architecture",
+      "file": "lecture_17/l17_sft_lora_qlora_architecture.png",
+      "alt": "Technical architecture diagram: SFT loss masking, LoRA parallel branch & QLoRA merge architecture.",
+      "bytes": 932490
+    },
+    {
+      "media_id": "L17.V1",
+      "kind": "youtube",
+      "title": "CMU Advanced NLP Fall 2024 (6): Instruction Tuning",
+      "alt": "Graham Neubig (CMU 11-711): introduction to supervised fine-tuning, instruction templates, and multi-task transfer.",
+      "youtube_id": "iWcGS0gCL1E",
+      "url": "https://www.youtube.com/watch?v=iWcGS0gCL1E",
+      "resource_id": "R.yt.iWcGS0gCL1E",
+      "start_s": 0,
+      "end_s": 360,
+      "duration_s": 4560,
+      "speaker": "Graham Neubig",
+      "window_verified": false,
+      "chapters": []
+    },
+    {
+      "media_id": "L17.V2",
+      "kind": "youtube",
+      "title": "CMU Advanced NLP 2024 (8): Fine-tuning and Instruction Tuning",
+      "alt": "Graham Neubig (CMU 11-711): parameter-efficient fine-tuning, LoRA, BitFit, and parallel adapters.",
+      "youtube_id": "KLJ3EEo8aPU",
+      "url": "https://www.youtube.com/watch?v=KLJ3EEo8aPU",
+      "resource_id": "R.yt.KLJ3EEo8aPU",
+      "start_s": 0,
+      "end_s": 360,
+      "duration_s": 4500,
+      "speaker": "Graham Neubig",
+      "window_verified": false,
+      "chapters": []
+    },
+    {
+      "media_id": "L17.V3",
+      "kind": "youtube",
+      "title": "Build an LLM from Scratch 7: Instruction Finetuning",
+      "alt": "Sebastian Raschka: end-to-end walkthrough of instruction fine-tuning data formatting, masking, and evaluation.",
+      "youtube_id": "4yNswvhPWCQ",
+      "url": "https://www.youtube.com/watch?v=4yNswvhPWCQ",
+      "resource_id": "R.yt.4yNswvhPWCQ",
+      "start_s": 937,
+      "end_s": 1297,
+      "speaker": "Sebastian Raschka",
+      "window_verified": true,
+      "chapters": [
+        {
+          "t_s": 0,
+          "title": "7.2 Preparing a dataset for supervised instruction finetuning"
+        },
+        {
+          "t_s": 937,
+          "title": "7.3 Organizing data into training batches"
+        },
+        {
+          "t_s": 3265,
+          "title": "7.6 Finetuning the LLM on instruction data"
+        }
+      ]
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.yt.iWcGS0gCL1E",
+      "kind": "video",
+      "title": "CMU Advanced NLP Fall 2024 (6): Instruction Tuning",
+      "url": "https://www.youtube.com/watch?v=iWcGS0gCL1E",
+      "verified": true,
+      "authors": "Graham Neubig",
+      "year": 2024,
+      "youtube_id": "iWcGS0gCL1E",
+      "approx_minutes": 76
+    },
+    {
+      "resource_id": "R.yt.KLJ3EEo8aPU",
+      "kind": "video",
+      "title": "CMU Advanced NLP 2024 (8): Fine-tuning and Instruction Tuning",
+      "url": "https://www.youtube.com/watch?v=KLJ3EEo8aPU",
+      "verified": true,
+      "authors": "Graham Neubig",
+      "year": 2024,
+      "youtube_id": "KLJ3EEo8aPU",
+      "approx_minutes": 75
+    },
+    {
+      "resource_id": "R.yt.4yNswvhPWCQ",
+      "kind": "video",
+      "title": "Build an LLM from Scratch 7: Instruction Finetuning",
+      "url": "https://www.youtube.com/watch?v=4yNswvhPWCQ",
+      "verified": true,
+      "authors": "Sebastian Raschka",
+      "year": 2025,
+      "youtube_id": "4yNswvhPWCQ"
+    },
+    {
+      "resource_id": "R.arxiv.2203.02155",
+      "kind": "paper",
+      "title": "Training language models to follow instructions with human feedback (InstructGPT)",
+      "url": "https://arxiv.org/abs/2203.02155",
+      "verified": true,
+      "authors": "Ouyang et al.",
+      "year": 2022,
+      "note": "Stage 1 SFT pipeline, demonstration counts, and validation-loss vs human-preference divergence.",
+      "snippet_md": "Paraphrase: SFT on demonstrations is stage one. The 1.3B result against base 175B GPT-3 used the later PPO-ptx model, not SFT alone."
+    },
+    {
+      "resource_id": "R.arxiv.2106.09685",
+      "kind": "paper",
+      "title": "LoRA: Low-Rank Adaptation of Large Language Models",
+      "url": "https://arxiv.org/abs/2106.09685",
+      "verified": true,
+      "authors": "Hu et al.",
+      "year": 2021,
+      "note": "§4.1: freeze the pretrained matrix, train a low-rank update, then merge for inference."
+    },
+    {
+      "resource_id": "R.arxiv.1910.02054",
+      "kind": "paper",
+      "title": "ZeRO: Memory Optimizations Toward Training Trillion Parameter Models",
+      "url": "https://arxiv.org/abs/1910.02054",
+      "verified": true,
+      "authors": "Rajbhandari et al.",
+      "year": 2019,
+      "note": "Source of the 16 bytes/param training-state accounting used to compare full SFT vs LoRA."
+    },
+    {
+      "resource_id": "R.web.tunix-readthedocs-io",
+      "kind": "doc",
+      "title": "Google Tunix JAX Post-Training (Docs)",
+      "url": "https://tunix.readthedocs.io/",
+      "verified": true,
+      "note": "Official docs for JAX-native SFT, LoRA, DPO, and GRPO (used in depth in L20)."
+    },
+    {
+      "resource_id": "R.web.optax-readthedocs-io",
+      "kind": "doc",
+      "title": "Optax Official Documentation",
+      "url": "https://optax.readthedocs.io/",
+      "verified": true,
+      "note": "Reference for softmax_cross_entropy_with_integer_labels, adamw, partition/multi_transform, and global_norm."
+    },
+    {
+      "resource_id": "R.web.flax-readthedocs-io-en-latest-nnx-index-html",
+      "kind": "doc",
+      "title": "Flax NNX Official Guide",
+      "url": "https://flax.readthedocs.io/en/latest/nnx/index.html",
+      "verified": true,
+      "note": "Reference for nnx.split / filter-based freezing used in production JAX LoRA."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-101-pytrees-html",
+      "kind": "doc",
+      "title": "JAX Pytrees",
+      "url": "https://docs.jax.dev/en/latest/101/pytrees.html",
+      "verified": true,
+      "note": "Reference for managing parallel (base, lora) parameter trees."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-sharding-html",
+      "kind": "doc",
+      "title": "JAX Distributed Arrays & Automatic Sharding",
+      "url": "https://docs.jax.dev/en/latest/sharding.html",
+      "verified": true,
+      "note": "Reference for sharding base weights and LoRA adapters across device meshes."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-hands-on-large-language-9781098150952",
+      "kind": "book",
+      "title": "Hands-On Large Language Models",
+      "url": "https://www.oreilly.com/library/view/hands-on-large-language/9781098150952/",
+      "verified": true,
+      "authors": "Jay Alammar, Maarten Grootendorst",
+      "note": "Ch. 12: Fine-Tuning Generation Models (visual guide to SFT, LoRA, and QLoRA)."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-ai-engineering-9781098166298",
+      "kind": "book",
+      "title": "AI Engineering: Building Applications with Foundation Models",
+      "url": "https://www.oreilly.com/library/view/ai-engineering/9781098166298/",
+      "verified": true,
+      "authors": "Chip Huyen",
+      "note": "Ch. 3–4 (evaluation) and Ch. 7–8 (fine-tuning and dataset engineering)."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-build-a-large-9781633437166",
+      "kind": "book",
+      "title": "Build a Large Language Model (From Scratch) — O'Reilly Online Learning",
+      "url": "https://www.oreilly.com/library/view/build-a-large/9781633437166/",
+      "verified": true,
+      "authors": "Sebastian Raschka",
+      "note": "Ch. 7: instruction fine-tuning data formatting and evaluation."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-deep-learning-with-9781633438880",
+      "kind": "book",
+      "title": "Deep Learning with JAX",
+      "url": "https://www.oreilly.com/library/view/deep-learning-with/9781633438880/",
+      "verified": true,
+      "authors": "Grigory Sapunov",
+      "note": "Ch. 10: working with pytrees."
+    },
+    {
+      "resource_id": "R.yt.mmsa4wDsiy0",
+      "kind": "video",
+      "title": "Fine-Tuning with Axolotl",
+      "url": "https://www.youtube.com/watch?v=mmsa4wDsiy0",
+      "verified": true,
+      "authors": "Hamel Husain, Dan Becker, Wing Lian",
+      "year": 2024,
+      "youtube_id": "mmsa4wDsiy0",
+      "note": "Optional: practical SFT and sample-packing checklist."
+    },
+    {
+      "resource_id": "R.yt.hW8PLg3Hitk",
+      "kind": "video",
+      "title": "Session 1: LLM Scaling and the Role of Synthetic Data",
+      "url": "https://www.youtube.com/watch?v=hW8PLg3Hitk",
+      "verified": true,
+      "authors": "Tatsunori Hashimoto (Stanford / Simons Institute)",
+      "year": 2025,
+      "youtube_id": "hW8PLg3Hitk",
+      "note": "Optional: synthetic data augmentation for post-training."
+    },
+    {
+      "resource_id": "R.yt.7xTGNNLPyMI",
+      "kind": "video",
+      "title": "Deep Dive into LLMs like ChatGPT",
+      "url": "https://www.youtube.com/watch?v=7xTGNNLPyMI",
+      "verified": true,
+      "authors": "Andrej Karpathy",
+      "year": 2025,
+      "youtube_id": "7xTGNNLPyMI",
+      "approx_minutes": 215,
+      "note": "Optional overview: intuitive tour of pretraining, SFT, and RL."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L17.EX1",
+      "title": "Chat template formatter and masked SFT loss",
+      "objective_ids": [
+        "L17.O1"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "tfm.lm_objective"
+      ],
+      "est_min": 12,
+      "homework_min": 10,
+      "difficulty": "warm-up",
+      "test_class": "ChatMaskTest",
+      "functions": [
+        "encode_chat_turns",
+        "format_generation_prompt",
+        "pad_sft_batch",
+        "masked_sft_loss"
+      ],
+      "stretch_functions": [
+        "packed_causal_and_loss_mask"
+      ],
+      "brief_md": "**In class (12 min):** implement `masked_sft_loss` on a tiny example. **Homework (10 min suggested):** continue the remaining core functions and self-checks in your own workspace. Budget extra time for integration; the final ‘After class’ task is optional.\n\nBuild the `nanolm/post/sft.py` data path so prompt tokens never contribute loss while every assistant token—including its closing stop token—does.\n\n**Before encoding:** reuse the tokenizer’s reserved, distinct `im_start`, `im_end`, pad and end-of-document IDs. If an older checkpoint lacks any, append missing IDs without renumbering existing tokens. Extend the embedding rows, update `ModelConfig.vocab_size`, and reuse those rows for tied logits; for an untied `[D, V]` head extend its output columns too. Initialize new vectors near the old mean with distinct small noise. Reinitialize the SFT optimizer after resizing (or extend corresponding moment slices with zeros). Save the ID map and config with the checkpoint. Verify all old rows are unchanged and every ID is in range.\n\n- `encode_chat_turns(turns, encode_fn, special_ids)`: serialize `[{\"role\": \"system\"|\"user\"|\"assistant\", \"content\": str}]` using `<|im_start|>{role}\\n{content}<|im_end|>\\n`. Return `(ids, token_mask)` where `token_mask[i] == 1` only for the assistant's `content` tokens and its closing `<|im_end|>` token (not the role header).\n- `format_generation_prompt(turns, encode_fn, special_ids)`: append the opening `<|im_start|>assistant\\n` so training and inference share the exact prefix.\n- `pad_sft_batch(examples, max_len, pad_id)`: right-pad and truncate to static `(B, max_len)` JAX arrays with `mask = 0` on padded slots.\n- `masked_sft_loss(logits, ids, token_mask)`: shift by 1 (`logits[:, :-1]`, `ids[:, 1:]`, `token_mask[:, 1:]`), compute cross-entropy in fp32, divide by `max(sum(shift_mask), 1.0)`. Return `0.0` (never `NaN`) if a batch is all-masked.\n- After class: `packed_causal_and_loss_mask(segment_ids, token_mask)` returning the `[T, T]` block-diagonal causal mask and `[T−1]` cross-boundary-safe loss mask.",
+      "hints_md": "- Never pass `<|im_start|>` through the text tokenizer; append `special_ids[\"im_start\"]` as an integer directly so it stays atomic.\n- Multi-turn chats must set `mask = 1` on *every* assistant turn, not only the last one.\n- Sanity check: changing `logits` at any index whose next token is a user/pad token must produce *zero* gradient and identical loss.",
+      "done_when_md": "`ChatMaskTest` passes against your code (`LAB_STARTER=1`): Two active targets with probability 0.5 give ln(2). All-masked loss and masked-position gradients are zero. Check two assistant turns including both stop tokens, padding and exact generation-prefix parity.",
+      "starter_file": "labs/lecture_17/exercises.py",
+      "test_file": "labs/lecture_17/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::ChatMaskTest",
+      "test_command_cwd": "labs/lecture_17",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/post/sft.py",
+      "suggested_test_class": "ChatMaskTest"
+    },
+    {
+      "exercise_id": "L17.EX2",
+      "title": "LoRA pytree adapters, scaling, and weight merging",
+      "objective_ids": [
+        "L17.O2"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "math.svd_low_rank",
+        "sys.mixed_precision"
+      ],
+      "est_min": 13,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "LoraPytreeTest",
+      "functions": [
+        "init_lora_tree",
+        "lora_linear",
+        "count_lora_params",
+        "lora_memory_budget",
+        "merge_lora_tree"
+      ],
+      "stretch_functions": [
+        "unmerge_lora_tree"
+      ],
+      "brief_md": "**In class (13 min):** implement `lora_linear` on a tiny example. **Homework (15 min suggested):** continue the remaining core functions and self-checks in your own workspace. Budget extra time for integration; the final ‘After class’ task is optional.\n\nRepresent LoRA adapters as a pure pytree mirroring the targeted linear weights of `nanolm`. Start with one layer. For L07’s stacked `blocks` projections `[L, d_in, d_out]`, apply the same 2D rule independently per layer with distinct keys, stack factors as `[L, d_in, r]` and `[L, r, d_out]`, and slice them alongside the weights in the layer scan. Count all layers. Select projection names explicitly, not every rank-2 leaf.\n\n- `init_lora_tree(key, base_params, target_keys, rank)`: walk `base_params` with `jax.tree_util.tree_flatten_with_path`; for each 2D leaf `(d_in, d_out)` whose key name is in `target_keys`, create `{\"a\": A, \"b\": B}` in fp32 with `A ~ N(0, 1/d_in)` (split a distinct key per leaf!) and `B = zeros((rank, d_out))`. Leave non-targeted leaves as `None` (or omit consistently).\n- `lora_linear(x, w_base, adapter, alpha)`: compute `x @ w_base + (alpha / rank) * ((x @ a) @ b)`, casting `a, b` to `x.dtype` for the matmul without mutating the fp32 weights.\n- `count_lora_params(base_params, lora_params)`: return `(trainable, total_base, fraction)` as Python ints/float.\n- `lora_memory_budget(base_params, lora_params)`: return bytes for `2 · N_frozen + 16 · N_trainable` versus full-SFT `16 · N_total`.\n- `merge_lora_tree(base_params, lora_params, alpha)`: return a new `base_params` pytree with `(alpha / rank) * (A @ B)` added in fp32 and cast back to each base leaf's dtype.\n- After class: `unmerge_lora_tree` and measure bf16 round-trip rounding error (why repeated merge/unmerge in bf16 drifts!).",
+      "hints_md": "- Use `fold_in` or `jax.random.split(key, num_targets)` so two layers with identical shapes never share the same random `A` matrix.\n- Check step-0 identity: `lora_linear(x, W, init_adapter, alpha)` must match `x @ W` bit-for-bit.\n- Check merge parity: `x @ merge(W, ad, α)` must match `lora_linear(x, W, ad, α)` within `1e-5` in fp32.",
+      "done_when_md": "`LoraPytreeTest` passes against your code (`LAB_STARTER=1`): Rank 8 on one 4096 × 4096 projection adds 65,536 weights. Check initial identity, a nonzero B gradient on a nondegenerate example and fp32 merge agreement within `1e-5`.",
+      "starter_file": "labs/lecture_17/exercises.py",
+      "test_file": "labs/lecture_17/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::LoraPytreeTest",
+      "test_command_cwd": "labs/lecture_17",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/post/sft.py",
+      "suggested_test_class": "LoraPytreeTest"
+    },
+    {
+      "exercise_id": "L17.EX3",
+      "title": "Split-pytree SFT loop: full fine-tuning vs LoRA",
+      "objective_ids": [
+        "L17.O3"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "train.adamw",
+        "train.training_loop"
+      ],
+      "est_min": 14,
+      "homework_min": 20,
+      "difficulty": "core",
+      "test_class": "SftTrainTest",
+      "functions": [
+        "make_sft_optimizer",
+        "lora_train_step",
+        "full_train_step",
+        "effective_delta_norm"
+      ],
+      "stretch_functions": [
+        "partitioned_optax_train_step"
+      ],
+      "brief_md": "**In class (14 min):** implement `effective_delta_norm` on a tiny example. **Homework (20 min suggested):** continue the remaining core functions and self-checks in your own workspace. Budget extra time for integration; the final ‘After class’ task is optional.\n\nPlug your masked loss and LoRA pytree into a jitted training loop and compare full fine-tuning against LoRA on a synthetic instruction task.\n\n- Bind the L07 config in each `forward_fn` as in the reading: `(params, ids)` for full SFT and `(base_params, lp, ids, *, alpha)` for LoRA. Keep the same batch, tokenizer and initial model on both paths.\n- `make_sft_optimizer(peak_lr, total_steps, warmup_frac=0.05, weight_decay=0.01, max_grad_norm=1.0)`: build an Optax chain (`clip_by_global_norm` → `adamw` with `warmup_cosine_decay_schedule`, decaying to `0.1 * peak_lr`).\n- `lora_train_step(lora_params, opt_state, base_params, batch, forward_fn, tx, alpha)`: jitted step (with static `forward_fn, tx, alpha`) differentiating only `lora_params`. Return `(new_lora, new_opt_state, metrics)` with `loss` and `grad_norm`.\n- `full_train_step(base_params, opt_state, batch, forward_fn, tx)`: jitted step updating all weights via `masked_sft_loss`.\n- `effective_delta_norm(base_before, base_after_or_lora, alpha=None)`: compute the global Frobenius norm `√(∑ ‖ΔW‖_F²)` so full SFT and LoRA updates are comparable in weight space.\n- After class: implement `partitioned_optax_train_step` using `optax.partition` + `optax.set_to_zero()` to freeze everything except LoRA and new special-token embedding rows split into their own leaf.",
+      "hints_md": "- For full SFT, keep the bundled `adamw` signature simple (decays all leaves in this lab; in production you would add a `mask` function excluding 1D norm gains and biases).\n- Guard `warmup_steps = max(1, int(total_steps * warmup_frac))` and ensure `decay_steps >= warmup_steps + 1`.\n- In tests, verify `base_params` leaves are *bit-identical* before and after `lora_train_step`.",
+      "done_when_md": "`SftTrainTest` passes against your code (`LAB_STARTER=1`): Run both paths from one checkpoint on the same tiny batch. Verify LoRA changes an adapter but not a single base leaf, and that its delta norm matches the fp32 merged difference. Record both losses.",
+      "starter_file": "labs/lecture_17/exercises.py",
+      "test_file": "labs/lecture_17/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::SftTrainTest",
+      "test_command_cwd": "labs/lecture_17",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/post/sft.py",
+      "suggested_test_class": "SftTrainTest"
+    },
+    {
+      "exercise_id": "L17.EX4",
+      "title": "Deterministic held-out evaluation harness & paired bootstrap CI",
+      "objective_ids": [
+        "L17.O4"
+      ],
+      "concept_ids": [
+        "post.sft_lora"
+      ],
+      "est_min": 12,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "SftEvalTest",
+      "functions": [
+        "normalize_answer",
+        "detect_ngram_leakage",
+        "summarize_eval",
+        "paired_bootstrap_ci"
+      ],
+      "stretch_functions": [
+        "retention_perplexity"
+      ],
+      "brief_md": "**In class (12 min):** implement `normalize_answer` on a tiny example. **Homework (15 min suggested):** continue the remaining core functions and self-checks in your own workspace. Budget extra time for integration; the final ‘After class’ task is optional.\n\nBuild `nanolm/post/eval.py` to judge SFT checkpoints without fooling yourself.\n\n- `normalize_answer(text)`: strip whitespace, lowercase, collapse internal whitespace runs to a single space, and remove trailing periods.\n- `detect_ngram_leakage(train_prompts, eval_prompts, n=5)`: return the set of `eval_prompts` indices sharing at least one whitespace-tokenized normalized `n`-gram with any prompt in `train_prompts` (skip prompts shorter than `n` or check exact match for them).\n- `summarize_eval(predictions, references, stopped_at_eos)`: return a dict with `exact_match` (float in `[0, 1]`), `eos_rate` (fraction ending cleanly at `<|im_end|>`), `truncation_rate` (`1 − eos_rate`), and `per_example` (list of `0.0/1.0`).\n- `paired_bootstrap_ci(scores_a, scores_b, key, num_resamples=2000, alpha=0.05)`: using explicit JAX PRNG `key`, draw `num_resamples` index arrays with replacement, compute `mean(b[idx] − a[idx])`, and return `(mean_diff, ci_low, ci_high)` with the observed mean of `scores_b − scores_a` and bootstrap quantiles at `alpha/2` and `1 − alpha/2`.\n- After class: `retention_perplexity(logits, ids, pad_mask)` on held-out pretraining tokens to track forgetting.",
+      "hints_md": "- Vectorize `paired_bootstrap_ci`: sample `idx = jax.random.randint(key, (num_resamples, n), 0, n)` and compute `diffs = (b[idx] - a[idx]).mean(axis=1)`—runs in milliseconds.\n- Calling `paired_bootstrap_ci` twice with the same `key` must return identical bounds; swapping `a` and `b` must negate the interval.",
+      "done_when_md": "`SftEvalTest` passes against your code (`LAB_STARTER=1`): A shared five-token phrase flags leakage. Identical paired score arrays yield `(0, 0, 0)`; moving every score from 0 to 1 yields `(1, 1, 1)`. Report exact match and EOS rate separately.",
+      "starter_file": "labs/lecture_17/exercises.py",
+      "test_file": "labs/lecture_17/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::SftEvalTest",
+      "test_command_cwd": "labs/lecture_17",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/post/eval.py",
+      "suggested_test_class": "SftEvalTest"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L17.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L17.S06",
+      "objective_ids": [
+        "L17.O1"
+      ],
+      "concept_ids": [
+        "post.sft_lora"
+      ],
+      "prompt": "You accidentally set `token_mask = 0` on the assistant's closing `<|im_end|>` token during SFT. What is the most direct symptom at inference time?",
+      "choices": [
+        "It ends replies as soon as the header appears.",
+        "It may keep talking past the end of a turn.",
+        "It shifts the attention mask one position left.",
+        "It learns to stop after each prompt token."
+      ],
+      "answer_index": 1,
+      "explanation": "Masking the stop target removes its direct supervision. The model may generate another turn or continue until the length limit.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L17.Q02",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L17.S06",
+      "objective_ids": [
+        "L17.O1"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "tfm.lm_objective"
+      ],
+      "prompt": "Given `ids` of shape `(B, T)` and aligned `token_mask` of shape `(B, T)` where `1` marks assistant tokens, which slice aligns with `logits[:, :-1, :]` in next-token SFT loss?",
+      "choices": [
+        "`targets = ids[:, :-1]`, `mask = token_mask[:, :-1]`",
+        "`targets = ids[:, 1:]`, `mask = token_mask[:, :-1]`",
+        "`targets = ids[:, 1:]`, `mask = token_mask[:, 1:]`",
+        "`targets = ids[:, :-1]`, `mask = token_mask[:, 1:]`"
+      ],
+      "answer_index": 2,
+      "explanation": "`logits[:, t]` predicts `ids[:, t + 1]`, so both targets and the mask identifying assistant target tokens must be sliced as `[:, 1:]`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L17.Q03",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L17.S06",
+      "objective_ids": [
+        "L17.O1"
+      ],
+      "concept_ids": [
+        "tfm.lm_objective"
+      ],
+      "prompt": "A batch has two active assistant tokens whose assigned model probabilities are `0.5` and `0.5`, plus 100 masked prompt tokens. What is the token-mean SFT cross-entropy loss in nats?",
+      "choices": [
+        "ln(2) ≈ 0.693",
+        "2 · ln(2) ≈ 1.386",
+        "(2 / 102) · ln(2) ≈ 0.014",
+        "0.5"
+      ],
+      "answer_index": 0,
+      "explanation": "Each active token contributes −ln(0.5) = ln(2); dividing the sum `2 · ln(2)` by the 2 active tokens (not 102) gives `ln(2) ≈ 0.693`.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L17.Q02"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "tfm.lm_objective"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "tfm.lm_objective",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L17.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L17.S16",
+      "objective_ids": [
+        "L17.O2"
+      ],
+      "concept_ids": [
+        "post.sft_lora"
+      ],
+      "prompt": "In LoRA (`ΔW = (α / r) · A · B`), why is `A` initialized randomly while `B` is initialized to zero—instead of initializing *both* `A` and `B` to zero?",
+      "choices": [
+        "Both zero would change the pretrained output immediately.",
+        "Both zero would cause overflow in the first backward pass.",
+        "Zeroing B guarantees a full-rank update after one step.",
+        "Zeroing both would make both initial gradients vanish."
+      ],
+      "answer_index": 3,
+      "explanation": "With `A` random and `B = 0`, `ΔW = 0` at step 0 yet `∂L/∂B ∝ (x @ A)ᵀ · g_y ≠ 0`; if both are zero, both gradients vanish forever.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L17.Q05",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L17.S16",
+      "objective_ids": [
+        "L17.O2"
+      ],
+      "concept_ids": [
+        "math.svd_low_rank"
+      ],
+      "prompt": "A weight matrix `W` has shape `4096 × 4096` (16.78M entries). How many parameters are in a rank `r = 8` LoRA pair `A (4096 × 8)` and `B (8 × 4096)`?",
+      "choices": [
+        "32,768",
+        "65,536",
+        "131,072",
+        "2,097,152"
+      ],
+      "answer_index": 1,
+      "explanation": "Total parameters = `r · (d_in + d_out) = 8 · (4096 + 4096) = 8 · 8192 = 65,536` (about 0.39% of `W`).",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L17.Q04"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.svd_low_rank"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.svd_low_rank",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L17.Q06",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L17.S16",
+      "objective_ids": [
+        "L17.O2"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "math.svd_low_rank"
+      ],
+      "prompt": "With activations `x` of shape `(T, d)` where `T = 512`, `d = 4096`, and `r = 16`, why do we write `(x @ A) @ B` instead of `x @ (A @ B)` during training?",
+      "choices": [
+        "It changes which rank-r maps the layer can represent.",
+        "It eliminates gradients through the frozen projection.",
+        "It avoids building the full dense update during training.",
+        "It makes the update linear rather than bilinear in A and B."
+      ],
+      "answer_index": 2,
+      "explanation": "`(x @ A) @ B` takes `4·T·d·r ≈ 1.34e8` FLOPs; `x @ (A @ B)` takes `2·d²·r + 2·T·d² ≈ 1.77e10` FLOPs—over 100× more work.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L17.Q04"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L17.Q07",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L17.S22",
+      "objective_ids": [
+        "L17.O2"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "sys.mixed_precision"
+      ],
+      "prompt": "A 10B-parameter model is fine-tuned with bf16 frozen base weights and fp32/AdamW LoRA adapters comprising 1% (`1e8`) of the parameters. Roughly how much model + optimizer memory is required (excluding activations)?",
+      "choices": [
+        "1.6 GB",
+        "20 GB",
+        "160 GB",
+        "21.6 GB"
+      ],
+      "answer_index": 3,
+      "explanation": "Frozen base weights take `10e9 × 2 = 20 GB`; trainable LoRA params take `1e8 × 16 = 1.6 GB`; total `21.6 GB` (vs `160 GB` for full SFT).",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L17.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L17.S22",
+      "objective_ids": [
+        "L17.O1"
+      ],
+      "concept_ids": [
+        "post.sft_lora"
+      ],
+      "prompt": "When packing multiple short dialogues into one fixed-length JAX sequence, which combination prevents information leakage across dialogues?",
+      "choices": [
+        "Mask attention by dialogue and skip cross-dialogue targets.",
+        "Reset positions but preserve all earlier attention keys.",
+        "Drop the boundary targets but keep full causal attention.",
+        "Reset the token mask at each stop and shuffle the rows."
+      ],
+      "answer_index": 0,
+      "explanation": "Block-diagonal causal attention prevents cross-dialogue reads. Mask the shifted target across each boundary as well. Reset positions for consistency with unpacked examples.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L17.Q09",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L17.S22",
+      "objective_ids": [
+        "L17.O3"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "train.adamw"
+      ],
+      "prompt": "Compared with full SFT on the same dataset, a well-tuned LoRA run typically uses:",
+      "choices": [
+        "a smaller learning rate and an extra projection after merging.",
+        "a higher learning rate and no extra matmul after merging.",
+        "the same learning rate because the update is always full rank.",
+        "a separate serving pass even after folding the update into W₀."
+      ],
+      "answer_index": 1,
+      "explanation": "LoRA updates a tiny subspace so it typically prefers roughly a 10× higher LR than full SFT (commonly 5×–40× in practice), and folding `(α/r)·A·B` into `W₀` adds zero serving cost.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L17.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L17.S22",
+      "objective_ids": [
+        "L17.O2",
+        "L17.O3"
+      ],
+      "concept_ids": [
+        "post.sft_lora",
+        "sys.mixed_precision"
+      ],
+      "prompt": "Does freezing `W₀` with LoRA eliminate the need to save intermediate layer activations during backpropagation on long sequences?",
+      "choices": [
+        "Yes; stopping weight gradients also stops input gradients.",
+        "Yes; only the final adapter needs its input activations.",
+        "No; earlier adapters need backprop through frozen layers.",
+        "No; freezing only helps when the context is shorter than rank."
+      ],
+      "answer_index": 2,
+      "explanation": "Early-layer adapters receive gradients routed backward through frozen `W₀`, nonlinearities, and attention, so activation memory still grows with `B × T` unless checkpointed.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L17.Q07"
+          },
+          {
+            "type": "correct",
+            "quiz_id": "L17.Q09"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for L17, computed with course.json gap_policy at the mastery prior (0.3). The sidecar recomputes every number dynamically.",
+    "contrasts": [
+      {
+        "segment_id": "L17.S08",
+        "question": "What is a singular value decomposition?",
+        "primary_concept_id": "math.svd_low_rank",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 1,
+        "contrast_delta": 4,
+        "relation": "reviewed",
+        "gap_score": 2.8,
+        "severity": "severe",
+        "response": "Severe (4-tier drop on a reviewed foundation): bridge SVD and rank-r factorization immediately with the (4096×16)·(16×4096) example, probe prerequisite `math.vectors_matrices`, and schedule a gate/warm-up before L23 (MLA)."
+      },
+      {
+        "segment_id": "L17.S13",
+        "question": "How does decoupled weight decay work in AdamW?",
+        "primary_concept_id": "train.adamw",
+        "probe": "conceptual",
+        "t_lec": 5,
+        "t_q": 3,
+        "contrast_delta": 2,
+        "relation": "assumed",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate: explain that AdamW shrinks weights directly by `−η·λ·w` rather than scaling L2 penalty by `1/√v`, insert a short bridge card and two check questions."
+      },
+      {
+        "segment_id": "L17.S03",
+        "question": "How do we derive the next-token prediction gradient?",
+        "primary_concept_id": "tfm.lm_objective",
+        "probe": "analytical",
+        "t_lec": 5,
+        "t_q": 3,
+        "contrast_delta": 2,
+        "relation": "reviewed",
+        "gap_score": 0.35,
+        "severity": "minor",
+        "response": "Minor (analytical probe): show `∂L/∂z = m · (p − one_hot(y)) / N_active` and drop one quick pop check without interrupting the block."
+      },
+      {
+        "segment_id": "L17.S03",
+        "question": "Why do we mask prompt tokens in supervised fine-tuning?",
+        "primary_concept_id": "post.sft_lora",
+        "probe": "conceptual",
+        "t_lec": 5,
+        "t_q": 5,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: this is the core idea of L17. Explain conditioning on `p_data(x)` vs training `p_θ(y | x)`; record engagement, inject nothing."
+      },
+      {
+        "segment_id": "L17.S13",
+        "question": "How does direct preference optimization work with LoRA?",
+        "primary_concept_id": "post.dpo",
+        "probe": "conceptual",
+        "t_lec": 5,
+        "t_q": 5,
+        "contrast_delta": 0,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: keep the SFT adapter frozen and active (or merge it first). Train a new DPO adapter on preference pairs and disable only the new adapter for the reference. Preview L18."
+      }
+    ]
+  },
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 51,
+    "manim": 2,
+    "paper": 6,
+    "quiz": 12,
+    "reading": 24,
+    "recap": 2,
+    "video": 18
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  }
+}

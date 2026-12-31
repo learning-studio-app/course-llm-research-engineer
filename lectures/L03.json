@@ -1,0 +1,1426 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L03",
+  "number": 3,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P1",
+  "title": "The language-modeling objective and a jitted training loop",
+  "short_title": "LM objective and jitted training loop",
+  "subtitle": "Cross-entropy as MLE, deterministic batching, Optax, and lax.scan training",
+  "expected_tier": 3,
+  "duration_min": 120,
+  "summary": "Turn the forward pass into a learner: next-token cross-entropy, a BPE-tokenized data pipeline, a jitted `train_step`, evaluation by perplexity, and sampling.",
+  "builds_on": {
+    "lecture_ids": [
+      "L02",
+      "L01"
+    ],
+    "math": "The gradient of a scalar loss is one VJP (L01); the loss itself is the cross-entropy/KL math reviewed here on top of the softmax from L02.",
+    "mental_model": "Training state (params, optimizer state, key, step) is an explicit pytree threaded through a pure `train_step`.",
+    "codebase": "Wraps `forward` (L02) in `loss_fn`; adds `nanolm/data.py` and `nanolm/train.py`; the tokenizer is your L01 BPE, imported from `nanolm/tokenizer.py` together with the `EOD_ID` reserved in L02."
+  },
+  "feeds_into": {
+    "lecture_id": "L04",
+    "handoff_md": "L04 differentiates through today's `loss_fn` and `forward` by hand: it derives the VJP of every block operator and fused softmax cross-entropy, registers them in `nanolm/vjp_rules.py` with `jax.custom_vjp` to match `jax.value_and_grad` from `train_step` to `1e-5`, and audits the compiled step's exact FLOPs and activation memory in `nanolm/audit.py`.",
+    "math": "Today's `lse(z) − z_y` loss produces the clean fused VJP `p − e_y` that kicks off the layer-by-layer reverse-mode chain rule in L04.",
+    "mental_model": "The `jax.value_and_grad` call inside `train_step` stops being a black box and becomes a chain of auditable local pullbacks and saved forward residuals.",
+    "codebase": "`nanolm/vjp_rules.py` and `nanolm/audit.py` test against the exact `loss_fn` and `train_step` written in L03."
+  },
+  "objectives": [
+    {
+      "objective_id": "L03.O1",
+      "bloom": "analyze",
+      "text": "Derive next-token cross-entropy as maximum likelihood and compute it stably from logits.",
+      "concept_ids": [
+        "tfm.lm_objective",
+        "math.mle",
+        "math.entropy_kl",
+        "math.softmax_logsumexp"
+      ]
+    },
+    {
+      "objective_id": "L03.O2",
+      "bloom": "apply",
+      "text": "Build a deterministic batching pipeline over a BPE-tokenized corpus using explicit keys.",
+      "concept_ids": [
+        "train.training_loop",
+        "tfm.bpe_tokenization",
+        "jax.prng_keys"
+      ]
+    },
+    {
+      "objective_id": "L03.O3",
+      "bloom": "apply",
+      "text": "Write a jitted `train_step` with `value_and_grad` and an Optax optimizer, and run many steps inside `lax.scan`.",
+      "concept_ids": [
+        "train.training_loop",
+        "jax.grad",
+        "jax.control_flow"
+      ]
+    },
+    {
+      "objective_id": "L03.O4",
+      "bloom": "evaluate",
+      "text": "Track train/validation loss and perplexity, sample text, and sanity-check the initial loss against ln(vocab).",
+      "concept_ids": [
+        "tfm.lm_objective",
+        "train.training_loop",
+        "jax.prng_keys"
+      ]
+    }
+  ],
+  "teaches": [
+    "tfm.lm_objective",
+    "train.training_loop"
+  ],
+  "previews": [],
+  "reviews": [
+    "math.entropy_kl",
+    "math.mle"
+  ],
+  "assumes": [
+    "jax.grad",
+    "jax.control_flow",
+    "jax.prng_keys",
+    "tfm.transformer_block",
+    "tfm.bpe_tokenization",
+    "math.entropy_kl",
+    "math.mle",
+    "math.softmax_logsumexp",
+    "jax.pytrees",
+    "jax.tracing_jit",
+    "tfm.normalization"
+  ],
+  "lab": {
+    "title": "labs/lecture_03 (nanolm/train.py)",
+    "deliverable": "The four core test classes (`LossTest`, `DataPipelineTest`, `TrainLoopTest`, `EvalAndSampleTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`LossStretchTest`, `DataPipelineStretchTest`, `TrainLoopStretchTest`, `EvalAndSampleStretchTest`) verify after-class functions.",
+    "starter_status": "bundled_runnable"
+  },
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 49,
+    "manim": 2,
+    "paper": 5,
+    "quiz": 9,
+    "reading": 29,
+    "recap": 2,
+    "video": 19
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "segment_id": "L03.S01",
+      "order": 1,
+      "start_min": 0,
+      "duration_min": 2,
+      "kind": "reading",
+      "title": "Orientation: turning a forward pass into a learner",
+      "tier": 3,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**From logits to a trained language model.** In Lecture 2 you wrote `forward(params, ids, cfg) → logits` — a model whose outputs are currently pure random noise. Today you wire it into an end-to-end, compiled training and sampling stack: `nanolm/data.py` and `nanolm/train.py`.\n\nEverything stays strictly functional. Just as model weights became a pytree in L02, the entire mutable training state — parameters, Optax optimizer moments, step counter, and PRNG key — becomes one immutable `TrainState` pytree threaded through a jitted `train_step`.\n\n**Plan.** A · Next-token cross-entropy, MLE & perplexity (0:00–0:36) → B · Deterministic BPE batching & shifting (0:36–0:58) → break → C · `TrainState`, Optax & scanned training steps (1:01–1:36) → D · Evaluation, overfit-one-batch & sampling (1:36–1:58) → recap.\n\n**Deliverable.** By the end of class your model will sanity-check its initial loss against `ln(V)`, drive one batch to near-zero loss, train on a real tokenized split with falling validation perplexity, and generate text with temperature and top-k sampling."
+      },
+      "tutor_context": "Learner is reading the Lecture 3 orientation and plan. No new technical content yet."
+    },
+    {
+      "segment_id": "L03.S02",
+      "order": 2,
+      "start_min": 2,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Autoregressive language modeling & perplexity (CMU 11-711, Neubig)",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O1",
+        "L03.O4"
+      ],
+      "concept_ids": [
+        "tfm.lm_objective",
+        "math.mle"
+      ],
+      "content": {
+        "media_id": "L03.V1",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Watch the first five minutes for the framing of language modeling as next-token probability estimation via the chain rule of probability, and why perplexity is the headline evaluation metric. Stop at 5:00."
+      },
+      "tutor_context": "Opening of Graham Neubig's CMU 11-711 Lecture 3 introducing language modeling, autoregressive factorization, and perplexity."
+    },
+    {
+      "segment_id": "L03.S03",
+      "order": 3,
+      "start_min": 7,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Cross-entropy as compression (Grant Sanderson)",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O1"
+      ],
+      "concept_ids": [
+        "math.entropy_kl",
+        "tfm.lm_objective"
+      ],
+      "content": {
+        "media_id": "L03.V2",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Watch the opening five minutes: minimizing cross-entropy is literally minimizing the average code length needed to compress the corpus under your model's predicted probabilities. If entropy itself is unfamiliar, ask the tutor now for a quick bridge."
+      },
+      "tutor_context": "Opening of Grant Sanderson's 'Cross-entropy: Compression ratios as loss functions', connecting cross-entropy to bits and compression."
+    },
+    {
+      "segment_id": "L03.S04",
+      "order": 4,
+      "start_min": 12,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Next-token cross-entropy, MLE, KL, and log-sum-exp stability",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O1"
+      ],
+      "concept_ids": [
+        "tfm.lm_objective",
+        "math.mle",
+        "math.entropy_kl",
+        "math.softmax_logsumexp"
+      ],
+      "content": {
+        "body_md": "**One joint probability, T simultaneous predictions.** By the product rule of probability, the probability of a token sequence `(x₁, x₂, …, x_T)` factorizes left to right:\n\np_θ(x₁, …, x_T) = Πₜ₌₁ᵀ p_θ(xₜ | x₁, …, xₜ₋₁)\n\nBecause Lecture 2's causal mask guarantees that position `t` only sees `x₁, …, xₜ`, a single forward pass produces *all* `T` conditional distributions simultaneously — called **teacher forcing**, because each step conditions on the ground-truth prefix rather than its own sampled tokens.\n\n**MLE = cross-entropy = KL.** Taking logarithms turns the underflowing product into a sum. Maximizing log-likelihood over parameters `θ` is equivalent to minimizing the mean negative log-likelihood (NLL):\n\nL(θ) = −(1 / T) · Σₜ₌₁ᵀ ln p_θ(xₜ | x_{<t})\n\nFor a single-token one-hot target distribution `e_y`, `H(e_y, q) = −Σⱼ e_y[j] · ln q[j] = −ln q[y]`. Because the entropy of the true data distribution `H(p_data)` does not depend on `θ`, minimizing cross-entropy `H(p_data, p_θ) = H(p_data) + KL(p_data ‖ p_θ)` is identical to minimizing forward KL divergence to the data distribution.\n\n**Never call `jnp.log(softmax(z))`.** If `softmax(z)[y]` underflows to `0.0`, `log(0.0) = −inf` and its gradient explodes to `NaN`. Instead expand the log-softmax using the shifted **log-sum-exp** trick (`m = maxⱼ zⱼ`):\n\nℓ(z, y) = −ln(exp(z_y) / Σⱼ exp(zⱼ)) = lse(z) − z_y\nwhere  lse(z) = m + ln Σⱼ exp(zⱼ − m)\n\nCheck shift invariance: adding any constant `c` to every entry of `z` shifts `lse(z)` by `+c` and `z_y` by `+c`, cancelling identically. Even for `z = [1e6, 0]` there is no overflow or underflow.\n\n```python\nimport jax\nimport jax.numpy as jnp\n\ndef cross_entropy_loss(logits, targets, mask=None):\n    # logits: (B, T, V), targets: (B, T) int32\n    # Upcast to fp32 so log-sum-exp over V=50k+ stays accurate.\n    logits_f32 = logits.astype(jnp.float32)\n    m = jnp.max(logits_f32, axis=-1, keepdims=True)\n    shifted = logits_f32 - m\n    log_z = jnp.log(jnp.sum(jnp.exp(shifted), axis=-1))\n    target_shifted = jnp.take_along_axis(\n        shifted, targets[..., None], axis=-1\n    )[..., 0]\n    per_token = log_z - target_shifted              # (B, T) in nats (exact under huge constant shifts)\n    if mask is None:\n        return jnp.mean(per_token)\n    w = mask.astype(jnp.float32)\n    return jnp.sum(per_token * w) / jnp.maximum(jnp.sum(w), 1.0)\n```\n\nThis matches `optax.softmax_cross_entropy_with_integer_labels` and avoids materializing a `(B, T, V)` one-hot matrix. In Lecture 17 (SFT), passing `mask = 0` on prompt tokens and `1` on assistant tokens turns this exact function into instruction-tuning loss.\n\n**Perplexity and bits per byte.** With natural logs, `L` is measured in **nats/token**, and **perplexity** is `PPL = exp(L)` — the effective uniform branching factor at each token. For a uniform model (`q = 1/V`), `L = ln(V)` and `PPL = V` (e.g., `ln(1024) ≈ 6.931`, `ln(50,257) ≈ 10.825`).\n\nBecause a larger vocabulary creates longer tokens (fewer tokens per document), raw perplexity **cannot** compare models with different tokenizers. Convert to **bits per byte (BPB)** instead:\n\nBPB = (L_nats / ln 2) × (N_tokens / N_bytes)\n\nCheck: a BPE model at 4 bytes/token with `L = 2.079` nats (`3.0` bits/token, `PPL = 8.0`) achieves `BPB = 3.0 / 4 = 0.75` — the exact same compression quality as a raw-byte model at `L = 0.520` nats (`PPL = 1.68`).",
+        "resource_ids": [
+          "R.web.optax-readthedocs-io",
+          "R.arxiv.2001.08361"
+        ]
+      },
+      "tutor_context": "Reading deriving autoregressive factorization, MLE equivalence to cross-entropy and KL, log-sum-exp stability (lse(z) - z_y), masked cross-entropy code in fp32, perplexity, initial loss ln(V), and tokenizer-invariant bits per byte.",
+      "prediction": {
+        "prompt_md": "Before reading: at step 0, a freshly initialized model with V = 50,257 outputs nearly uniform logits. What cross-entropy loss (in nats) and perplexity should you expect—and if Model A (V = 32k) gets lower nats/token than Model B (V = 128k), is Model A automatically a better language model?",
+        "hint_md": "Perplexity is exp(L). Also think about how many characters or bytes a single token covers when V is smaller vs larger.",
+        "expected_key_idea_md": "Uniform init gives L ≈ ln(50,257) ≈ 10.82 nats and PPL ≈ 50,257. And no: a smaller vocabulary splits text into more, easier-to-predict tokens, so raw nats/token is NOT comparable across tokenizers—compare bits-per-byte (BPB) or total log-likelihood of the same byte string."
+      },
+      "proposition_ids": [
+        "P-math-mle-nll",
+        "P-tfm-lm-mle-ppl",
+        "P-math-ce-kl"
+      ]
+    },
+    {
+      "segment_id": "L03.S05",
+      "order": 5,
+      "start_min": 17,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: Jitted LLM training loop and data pipeline",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O1"
+      ],
+      "concept_ids": [
+        "tfm.lm_objective",
+        "math.mle",
+        "math.entropy_kl",
+        "math.softmax_logsumexp"
+      ],
+      "content": {
+        "media_id": "L03.M2",
+        "notes_md": "Study the diagram end-to-end (Jitted LLM training loop and data pipeline), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L03: Jitted LLM training loop and data pipeline."
+    },
+    {
+      "segment_id": "L03.S06",
+      "order": 6,
+      "start_min": 19,
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: Cross-entropy loss as a universal metric (Kaplan et al.)",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O1",
+        "L03.O4"
+      ],
+      "concept_ids": [
+        "tfm.lm_objective",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§1.1 and §2):** the models are trained on WebText2, tokenized with byte-pair encoding into a vocabulary of 50,257 tokens, and the autoregressive cross-entropy loss in nats, averaged over a 1024-token context, is both the training objective and the paper's principal performance metric. That test loss follows smooth power laws in parameters, dataset size and compute across many orders of magnitude.\n\n**Why it matters here:** cross-entropy is both our training loss today and the dependent variable `L(N, D)` of the scaling laws we fit in Lecture 8. Two cautions are ours, not the paper's: downstream accuracy can jump where cross-entropy moves smoothly, and a per-token loss only compares models that share a tokenizer and byte stream (otherwise convert to bits per UTF-8 byte, as in Exercise 1). Watch the initial loss equal `ln(V)` before trusting any curve.",
+        "attribution": "Kaplan et al., Scaling Laws for Neural Language Models, arXiv:2001.08361, §1.1 and §2. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2001.08361",
+        "section": "§1.1 Summary & §2 Background and Methods"
+      },
+      "tutor_context": "Paraphrased note on Kaplan et al. §1.1 and §2: per-token cross-entropy in nats over a 1024-token context is the metric and follows power laws. The tokenizer-consistency and bits-per-byte cautions are the course's own commentary."
+    },
+    {
+      "segment_id": "L03.S07",
+      "order": 7,
+      "start_min": 22,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: MLE, cross-entropy, log-sum-exp & perplexity",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O1"
+      ],
+      "concept_ids": [
+        "tfm.lm_objective",
+        "math.mle",
+        "math.entropy_kl",
+        "math.softmax_logsumexp"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L03.Q01",
+          "L03.Q02",
+          "L03.Q03"
+        ]
+      },
+      "tutor_context": "Check-in on log-sum-exp overflow avoidance (baseline), single-token cross-entropy in nats (remedial), and MLE vs forward KL equivalence (baseline)."
+    },
+    {
+      "segment_id": "L03.S08",
+      "order": 8,
+      "start_min": 25,
+      "duration_min": 11,
+      "kind": "exercise",
+      "title": "Exercise 1: Stable cross_entropy_loss, masking & perplexity",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O1"
+      ],
+      "concept_ids": [
+        "tfm.lm_objective",
+        "math.softmax_logsumexp",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "exercise_id": "L03.EX1"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_03/exercises.py (run with LAB_STARTER=1). Learner implements cross_entropy_loss (optional mask, fp32 accumulation), perplexity and bits_per_byte, compared with optax.softmax_cross_entropy_with_integer_labels; after class label_smoothed_cross_entropy."
+    },
+    {
+      "segment_id": "L03.S09",
+      "order": 9,
+      "start_min": 36,
+      "duration_min": 4,
+      "kind": "video",
+      "title": "Pretraining on unlabeled text & shifting (Raschka, Ch. 5)",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O2"
+      ],
+      "concept_ids": [
+        "train.training_loop",
+        "tfm.bpe_tokenization"
+      ],
+      "content": {
+        "media_id": "L03.V3",
+        "start_s": 2683,
+        "end_s": 2923,
+        "notes_md": "Watch 44:43–48:43 ('5.1.3 Calculating the training and validation set losses') for how raw text becomes shifted `(input, target)` training windows and why train and validation splits must be separated before chunking."
+      },
+      "tutor_context": "Opening of Sebastian Raschka's 'Build an LLM from Scratch 5: Pretraining on Unlabeled Data'."
+    },
+    {
+      "segment_id": "L03.S10",
+      "order": 10,
+      "start_min": 40,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Deterministic BPE batching, packing & off-by-one targets",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O2"
+      ],
+      "concept_ids": [
+        "train.training_loop",
+        "tfm.bpe_tokenization",
+        "jax.prng_keys"
+      ],
+      "content": {
+        "body_md": "**Off-by-one shifting: never forget the `+ 1`.** To train on `T` predictions per sequence, slice a contiguous window of `T + 1` tokens `chunk[0 .. T]`:\n\ninputs  = chunk[:, :-1]   # shape (B, T) — tokens 0 .. T−1\ntargets = chunk[:, 1:]    # shape (B, T) — tokens 1 .. T\n\nThe single most common silent bug in custom LM loops is aligning `targets = inputs` (loss plunges straight to 0 in ten steps because the model simply copies the input token through the residual stream).\n\n**Document packing vs padding.** In pretraining, variable-length documents are concatenated into one flat 1D token array separated by an end-of-document token `<|eod|>`, the `EOD_ID` you reserved in L02 Exercise 1 (so the model learns when a document ends and starts), then sliced into fixed-length windows of `T + 1` with **zero wasted padding FLOPs** and static shapes for `@jax.jit`.\n\n**Split before training BPE — and before chunking.** Hold out the validation split at the document/character boundary first. If you slice overlapping random windows *before* splitting, identical substrings appear in both train and val, invalidating validation perplexity. (For strict evaluation, fit BPE merges on the training split only too.)\n\n**Pure, deterministic batch sampling.** `encode` returns a Python list, so convert it once with `tokens = jnp.asarray(encode(text, merges), dtype=jnp.int32)`. When that flat `int32` array `tokens` of length `M` fits on the device, sampling a batch takes a PRNG key and zero global state — so any run is 100% reproducible and resumable at step `s` via `jax.random.fold_in(data_key, s)`:\n\n```python\ndef split_corpus(tokens, val_fraction=0.1):\n    cut = int(len(tokens) * (1.0 - val_fraction))\n    return tokens[:cut], tokens[cut:]\n\ndef sample_batch(tokens, key, batch_size: int, seq_len: int):\n    # Valid start indices: 0 .. len(tokens) - seq_len - 1 (inclusive)\n    max_start = tokens.shape[0] - seq_len - 1\n    starts = jax.random.randint(key, (batch_size,), 0, max_start + 1)\n    offsets = jnp.arange(seq_len + 1)[None, :]\n    chunks = tokens[starts[:, None] + offsets]     # (B, T + 1)\n    return chunks[:, :-1], chunks[:, 1:]           # (B, T), (B, T)\n\ndef iter_eval_batches(tokens, batch_size: int, seq_len: int):\n    # Deterministic, non-overlapping windows for low-variance eval\n    n_seqs = (tokens.shape[0] - 1) // seq_len\n    n_batches = n_seqs // batch_size\n    usable = n_batches * batch_size * seq_len\n    x = tokens[:usable].reshape(n_batches, batch_size, seq_len)\n    y = tokens[1:usable + 1].reshape(n_batches, batch_size, seq_len)\n    return x, y\n```\n\nNote why `sample_batch` works cleanly *inside* `@jax.jit` and `lax.scan`: `starts` is a JAX array of static shape `(B,)`, so the entire gather runs on device with no Python host-to-device transfer. (For multi-terabyte corpora that exceed device HBM, we stream via a host prefetch pipeline such as Grain in Lecture 16.)\n\n**2027 Research-Engineer Callout — Data Curation, Deduplication & Checkpointed Loaders:** Token packing is only the last mile of a real pretraining pipeline. Before tokens ever reach `nanolm`, production runs apply (1) exact URL/document and fuzzy MinHash/LSH near-deduplication (duplicated web boilerplate wastes FLOPs and triggers memorization), (2) quality/domain filtering and mixture re-weighting, (3) strict n-gram contamination barriers against held-out validation/benchmark splits, and (4) deterministic, resumable multi-worker data loaders (e.g., Grain / ArrayRecord) that checkpoint the exact sample index alongside `TrainState` so restarts never replay or skip batches.",
+        "resource_ids": [
+          "R.web.docs-jax-dev-en-latest-notebooks-common-gotchas-in-jax-html",
+          "R.web.oreilly-com-library-view-build-a-large-9781633437166"
+        ]
+      },
+      "tutor_context": "Reading covering off-by-one target shifting (T+1 windows), document packing with <|eod|>, leakage-free splitting, fold_in(data_key, step) reproducibility, on-device sample_batch gather, and non-overlapping eval batching."
+    },
+    {
+      "segment_id": "L03.S11",
+      "order": 11,
+      "start_min": 46,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 2: nanolm/data.py — deterministic batching & splits",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O2"
+      ],
+      "concept_ids": [
+        "train.training_loop",
+        "tfm.bpe_tokenization",
+        "jax.prng_keys"
+      ],
+      "content": {
+        "exercise_id": "L03.EX2"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_03/exercises.py (run with LAB_STARTER=1). Learner implements split_corpus, sample_batch and iter_eval_batches on an int32 token array, checking off-by-one alignment, boundary safety and key reproducibility; after class pack_documents."
+    },
+    {
+      "segment_id": "L03.S12",
+      "order": 12,
+      "start_min": 58,
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: step away, then check one assumption",
+      "tier": 3,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. When you return, ask yourself: why does `sample_batch` need `max_start = len(tokens) - seq_len - 1` (and not `len(tokens) - seq_len`)? Next up: building the jitted Optax training loop."
+      },
+      "tutor_context": "Mid-lecture 3-minute break before the Optax training loop."
+    },
+    {
+      "segment_id": "L03.S13",
+      "order": 13,
+      "start_min": 61,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Reproducing GPT-2 (124M): what a real training run must get right (Karpathy)",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O3"
+      ],
+      "concept_ids": [
+        "train.training_loop"
+      ],
+      "content": {
+        "media_id": "L03.V4",
+        "start_s": 3173,
+        "end_s": 3473,
+        "notes_md": "Watch 52:53–57:53 ('cross entropy loss' and the start of 'optimization loop: overfit a single batch' at 56:42). Watch Karpathy verify the step-0 `ln(V)` loss before running the first single-batch overfit check — the exact two sanity checks you build in Exercise 4."
+      },
+      "tutor_context": "Opening of Karpathy's 'Let's reproduce GPT-2 (124M)': the reproduction target. The ln(V) initial-loss and overfit-one-batch checks appear later in the video and are done by the learner in Exercise 4."
+    },
+    {
+      "segment_id": "L03.S14",
+      "order": 14,
+      "start_min": 66,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Explicit TrainState, value_and_grad, Optax & buffer donation",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O3"
+      ],
+      "concept_ids": [
+        "train.training_loop",
+        "jax.grad",
+        "jax.pytrees"
+      ],
+      "content": {
+        "body_md": "**`TrainState` is a pytree, not a mutable object.** Using `typing.NamedTuple` registers the struct as a JAX pytree automatically (so `jit`, `grad`, `scan`, and `tree_map` all traverse it):\n\n```python\nfrom functools import partial\nfrom typing import Any, NamedTuple\nimport jax\nimport jax.numpy as jnp\nimport optax\n\nclass TrainState(NamedTuple):\n    params: Any\n    opt_state: optax.OptState\n    step: jax.Array\n    key: jax.Array\n```\n\n**Optax's pure contract.** Every Optax optimizer is a pair of pure functions `(init, update)` forming a `GradientTransformation`:\n\n- `opt_state = tx.init(params)` allocates first/second moments (and step count) matching `params`.\n- `updates, new_opt_state = tx.update(grads, opt_state, params)` computes the scaled update pytree. Note the third argument `params`: `optax.adamw` requires it to apply **decoupled** weight decay (`−η·λ·params`).\n- `new_params = optax.apply_updates(params, updates)` adds `updates` leaf by leaf.\n- `optax.chain(...)` composes transforms cleanly — e.g. `optax.chain(optax.clip_by_global_norm(1.0), optax.adamw(lr))` (we unpack schedules, clipping, AdamW, and Muon in Lectures 5–6).\n\n**One `train_step`, jitted where it is called.** `jax.value_and_grad` returns both the scalar loss and the gradient pytree in a single forward + VJP pass (never run the forward pass twice just to log the loss):\n\n```python\ndef loss_fn(params, x, y, cfg):\n    logits = forward(params, x, cfg)\n    return cross_entropy_loss(logits, y)\n\ndef make_train_step(tx: optax.GradientTransformation, cfg):\n    def train_step(state: TrainState, x, y):\n        loss, grads = jax.value_and_grad(loss_fn)(\n            state.params, x, y, cfg\n        )\n        updates, opt_state = tx.update(\n            grads, state.opt_state, state.params\n        )\n        params = optax.apply_updates(state.params, updates)\n        # state.key never changes: the batch key for step s is fold_in(state.key, s).\n        new_state = TrainState(params, opt_state, state.step + 1, state.key)\n        grad_norm = optax.global_norm(grads)\n        return new_state, {'loss': loss, 'grad_norm': grad_norm}\n    return train_step  # un-jitted, so lax.scan can also consume it\n\nstep_fn = make_train_step(tx, cfg)\ntrain_step = jax.jit(step_fn, donate_argnums=(0,))  # jit at the call site\n```\n\n**Why `donate_argnums=(0,)` matters.** Because JAX is pure, without donation XLA must keep the *old* `params` and `opt_state` alive until `train_step` returns — raising peak model-state memory from `16·N` to `28·N` bytes (`16·N + 12·N` for the new fp32 params and AdamW moments; `30·N` if a second bf16 weight copy is also held). Passing `donate_argnums=(0,)` to the outer `jax.jit` promises JAX that the caller will never read the old `state` again, letting XLA update weight and optimizer buffers **in place**. (Trying to read the donated `state` afterwards raises a deleted-buffer error on accelerators, so always overwrite `state, metrics = train_step(state, x, y)`.)\n\n**Note on `tx` and `cfg`.** Close over `tx` and `cfg` inside `make_train_step` (rather than passing them as traced arguments) so JAX treats them as compile-time constants without re-tracing.\n\n**Why the factory returns the un-jitted step.** `make_train_step` hands back plain `train_step` so the same function can be jitted on its own (above) or passed into `lax.scan` in the next section, where only the outer function is jitted and donated.",
+        "resource_ids": [
+          "R.web.optax-readthedocs-io",
+          "R.web.docs-jax-dev-en-latest-101-transformations-html",
+          "R.web.docs-jax-dev-en-latest-201-jit-html"
+        ]
+      },
+      "tutor_context": "Reading explaining NamedTuple TrainState, the Optax (init, update, apply_updates, chain) contract, passing params for AdamW, value_and_grad, a make_train_step factory that returns the un-jitted step, jitting at the call site with donate_argnums=(0,), and a constant state.key with fold_in per step.",
+      "prediction": {
+        "prompt_md": "Before reading: inside a jitted train_step that returns (new_params, new_opt_state), JAX's purity forbids in-place mutation. What happens to peak HBM usage if you do NOT mark (params, opt_state) with donate_argnums?",
+        "hint_md": "During the parameter update, both the old input buffers and the newly allocated output buffers must exist simultaneously unless XLA knows the caller discarded the old ones.",
+        "expected_key_idea_md": "Without buffer donation, XLA may keep both old and new copies of params and optimizer state alive at the same time—temporarily raising static state memory from `16·N` to `28·N` bytes (`16·N + 12·N` for newly allocated fp32 master weights and AdamW moments, or `30·N` if a second bf16 weight copy is also held). donate_argnums tells XLA it can safely reuse the old buffers in place."
+      },
+      "proposition_ids": [
+        "P-train-buffer-donation",
+        "P-jax-jit-tracing",
+        "P-train-16n-memory"
+      ]
+    },
+    {
+      "segment_id": "L03.S15",
+      "order": 15,
+      "start_min": 71,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: Shifted targets, TrainState and lax.scan training",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O3"
+      ],
+      "concept_ids": [
+        "train.training_loop",
+        "jax.grad",
+        "jax.pytrees"
+      ],
+      "content": {
+        "media_id": "L03.M1",
+        "notes_md": "Watch this narrated animation (37s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L03: Shifted targets, TrainState and lax.scan training."
+    },
+    {
+      "segment_id": "L03.S16",
+      "order": 16,
+      "start_min": 73,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Folding K training steps into jax.lax.scan",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O3"
+      ],
+      "concept_ids": [
+        "jax.control_flow",
+        "train.training_loop"
+      ],
+      "content": {
+        "body_md": "**Amortizing host dispatch with `lax.scan`.** For a small or medium model on a fast GPU/TPU, one step may take 200 µs while Python-to-device dispatch plus `.item()` sync takes 500 µs — leaving the accelerator idle more than half the time. Even when `train_step` is jitted, calling it inside a Python `for` loop and printing `float(metrics['loss'])` every iteration forces a blocking device-to-host sync on every single step.\n\n**Run K steps per host call.** Suppose we log metrics every `K = 100` steps. Just as we scanned `L` layers in L02, we scan `K` training steps with `TrainState` as the carry:\n\n```python\ndef make_train_n_steps(train_step_fn, batch_size: int, seq_len: int, n_steps: int):\n    @partial(jax.jit, donate_argnums=(0,))\n    def train_n_steps(state: TrainState, tokens):\n        def one_step(st, _):\n            batch_key = jax.random.fold_in(st.key, st.step)\n            x, y = sample_batch(tokens, batch_key, batch_size, seq_len)\n            return train_step_fn(st, x, y)\n        return jax.lax.scan(one_step, state, xs=None, length=n_steps)\n    return train_n_steps\n```\n\nThe host executes **one** dispatch, the accelerator runs `K` back-to-back updates at full speed, and JAX returns `(new_state, metrics)` where `metrics['loss']` is a single `(K,)` array. Transfer `metrics` to host (and call `block_until_ready()` when benchmarking wall-clock time) once every `K` steps.\n\n**Gradient accumulation in the same idiom.** When the target global batch size `G = M · B` does not fit in HBM, scan over `M` micro-batches of size `B`, accumulate `grads = tree_map(jnp.add, acc, g_m)`, divide by `M`, and apply `tx.update` once — or wrap `tx` with `optax.MultiSteps(tx, every_k_schedule=M)`. Notice that averaging gradients over `M` micro-batches of equal token count gives the **exact** same gradient as one batch of size `M · B` (because our model uses LayerNorm, not BatchNorm).\n\n**Important donation detail.** Pass the *un-jitted* `train_step_fn` (what `make_train_step` returns) inside `train_n_steps` and put `@partial(jax.jit, donate_argnums=(0,))` on the outer `train_n_steps` (donating inside a nested `scan` body is ignored or disallowed by XLA).",
+        "resource_ids": [
+          "R.web.docs-jax-dev-en-latest-201-control-flow-html",
+          "R.web.optax-readthedocs-io"
+        ]
+      },
+      "tutor_context": "Reading explaining host-dispatch overhead and blocking syncs, scanning K training steps with lax.scan, gradient accumulation over M micro-batches (exact with LayerNorm), and outer-jit buffer donation."
+    },
+    {
+      "segment_id": "L03.S17",
+      "order": 17,
+      "start_min": 78,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: TrainState, Optax, donation & scanned steps",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O3"
+      ],
+      "concept_ids": [
+        "train.training_loop",
+        "jax.control_flow",
+        "jax.grad",
+        "jax.prng_keys"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L03.Q04",
+          "L03.Q05",
+          "L03.Q06"
+        ]
+      },
+      "tutor_context": "Check-in covering why optax.adamw needs params in tx.update (baseline), donate_argnums memory effect (baseline), and PRNG key reuse pitfall (remedial)."
+    },
+    {
+      "segment_id": "L03.S18",
+      "order": 18,
+      "start_min": 81,
+      "duration_min": 15,
+      "kind": "exercise",
+      "title": "Exercise 3: Jitted train_step & train_n_steps with lax.scan",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O3"
+      ],
+      "concept_ids": [
+        "train.training_loop",
+        "jax.grad",
+        "jax.control_flow"
+      ],
+      "content": {
+        "exercise_id": "L03.EX3"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_03/exercises.py (run with LAB_STARTER=1). Learner implements TrainState, init_train_state, make_train_step (un-jitted step) and make_train_n_steps(step_fn, batch_size, seq_len, n_steps), checking that scanning K steps matches K sequential calls; after class make_accum_train_step."
+    },
+    {
+      "segment_id": "L03.S19",
+      "order": 19,
+      "start_min": 96,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Evaluation, overfit-one-batch & autoregressive sampling",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O4"
+      ],
+      "concept_ids": [
+        "tfm.lm_objective",
+        "train.training_loop",
+        "jax.prng_keys"
+      ],
+      "content": {
+        "body_md": "**Two mandatory sanity checks before any real run.**\n1. *Init loss ≈ `ln(V)`.* At step 0 with small random weights, logits are near zero, so `softmax(z)` is nearly uniform and loss must sit right at `ln(V)` (e.g., `6.93` for `V = 1024`, `10.82` for `V = 50,257`). If your step-0 loss is `18.0`, your unembedding scale is too large or you initialized logits with a bias/bug. If it is `0.01`, you leaked targets into inputs.\n2. *Overfit one single batch.* Freeze one tiny batch `(x, y)` (say `B = 4, T = 32`) with weight decay 0 and run 100–300 steps. Loss must plummet close to `0.0` (e.g. `< 0.1`). If a model cannot memorize 128 tokens, no amount of data or hyperparameter tuning will save a full run — something is broken in shifting, masking, gradients, or parameter updates.\n\n**Validation perplexity.** Evaluate over non-overlapping windows (`iter_eval_batches`) with `jax.lax.scan` (no gradients needed) so validation variance is tiny and repeatable, then report both `val_loss` and `val_ppl = exp(val_loss)` (and `bpb` whenever comparing tokenizers).\n\n**Autoregressive sampling with static shapes.** Generating one token at a time feeds the model's own prediction back in. Under `@jax.jit`, we cannot grow an array's shape each iteration — that would trigger a re-compile on every single token. Instead, allocate a fixed buffer of length `total_len = prompt_len + max_new_tokens`, scan over `pos = prompt_len .. total_len − 1`, read `logits[pos − 1]`, and write with `.at[pos].set(next_id)`:\n\n```python\ndef sample_next_token(key, logits, temperature=1.0, top_k=0):\n    # logits: (V,)\n    if temperature <= 0.0:\n        return jnp.argmax(logits).astype(jnp.int32)\n    scaled = logits / temperature\n    if top_k > 0:\n        k = min(top_k, scaled.shape[-1])\n        top_vals, _ = jax.lax.top_k(scaled, k)\n        cutoff = top_vals[-1]\n        scaled = jnp.where(scaled >= cutoff, scaled, -jnp.inf)\n    return jax.random.categorical(key, scaled).astype(jnp.int32)\n```\n\n**How temperature `τ` and `top_k` work.**\n- `τ < 1` sharpens the distribution (more deterministic; `τ → 0⁺` approaches greedy argmax).\n- `τ > 1` flattens it (higher entropy, more diverse / more random).\n- `top_k` truncates the long tail of unlikely tokens so a rare bad draw does not derail the rest of the generation.\n\n**Why is this naive loop O(T²) in projections and O(T³) in attention per sequence?** Because each of the `T` decoding steps re-runs `forward_single` on the whole buffer — costing `O(T)` in linear projections and `O(T²)` in attention per step, summing to `O(T²)` and `O(T³)` overall while recomputing `K` and `V` for every past token. That is fine for sanity-checking short samples today; in Lecture 21 we add a **KV cache** to reuse past keys and values.",
+        "resource_ids": [
+          "R.web.oreilly-com-library-view-build-a-large-9781633437166",
+          "R.web.docs-jax-dev-en-latest-201-control-flow-html"
+        ]
+      },
+      "tutor_context": "Reading covering the two sanity checks (init loss ≈ ln(V), overfit one batch), low-variance eval, static-shape autoregressive generation under jit, temperature/top-k sampling code, and why naive generation is O(T^2) without a KV cache."
+    },
+    {
+      "segment_id": "L03.S20",
+      "order": 20,
+      "start_min": 102,
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Book note: from one training step to many chips (JAX Scaling Book)",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O3"
+      ],
+      "concept_ids": [
+        "train.training_loop"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (Training chapter):** the chapter treats training at scale as a parallelism problem. It compares data parallelism, FSDP, tensor parallelism and pipeline parallelism by what each one splits across chips (the batch, the parameters and optimizer state, or the layers) and by how much communication each adds, and asks in every case when a chip still spends its time on matmuls rather than waiting on the network.\n\n**Why it matters here:** all of those schemes parallelize the single-device step you just wrote, so know its anatomy first. Our own decomposition: a forward pass that produces logits and keeps activations, a backward pass at roughly twice the forward FLOPs, an optional gradient accumulation, and an optimizer update that reads `params`, `grads` and the moments `m, v`. The update moves many bytes for few FLOPs, so at small batch sizes it takes a noticeable share of step time, and donating the old state keeps its buffers from being held twice. Lecture 13 picks the chapter up again when we add a second chip.",
+        "attribution": "Austin et al., How to Scale Your Model: Training chapter, jax-ml.github.io/scaling-book/training/. Paraphrased, not quoted.",
+        "resource_id": "R.web.jax-ml-github-io-scaling-book-training",
+        "section": "Part 5: How to Parallelize a Transformer for Training"
+      },
+      "tutor_context": "Paraphrased note on the JAX Scaling Book Training chapter (data parallelism, FSDP, tensor and pipeline parallelism). The four-phase anatomy of one training step and the buffer-donation point are the course's own commentary."
+    },
+    {
+      "segment_id": "L03.S21",
+      "order": 21,
+      "start_min": 104,
+      "duration_min": 11,
+      "kind": "exercise",
+      "title": "Exercise 4: Overfit-one-batch, eval perplexity & top-k/temp sampling",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O4"
+      ],
+      "concept_ids": [
+        "tfm.lm_objective",
+        "train.training_loop",
+        "jax.prng_keys"
+      ],
+      "content": {
+        "exercise_id": "L03.EX4"
+      },
+      "tutor_context": "Bundled runnable exercise in labs/lecture_03/exercises.py (run with LAB_STARTER=1). Learner implements evaluate, sample_next_token and generate (fixed-buffer lax.scan), plus the init-loss near ln(V) check; after class overfit_single_batch_check."
+    },
+    {
+      "segment_id": "L03.S22",
+      "order": 22,
+      "start_min": 115,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Exit check: ln(V), bits-per-byte, sampling & leakage",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O1",
+        "L03.O2",
+        "L03.O4"
+      ],
+      "concept_ids": [
+        "tfm.lm_objective",
+        "train.training_loop",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L03.Q07",
+          "L03.Q08",
+          "L03.Q09",
+          "L03.Q10"
+        ]
+      },
+      "tutor_context": "Exit check: initial loss ln(V) sanity check (baseline), off-by-one target-copy bug diagnosis (baseline), tokenizer-invariant bits-per-byte calculation (stretch), and gradient accumulation exactness with LayerNorm vs BatchNorm (stretch)."
+    },
+    {
+      "segment_id": "L03.S23",
+      "order": 23,
+      "start_min": 118,
+      "duration_min": 2,
+      "kind": "recap",
+      "title": "Recap and the bridge to Lecture 4",
+      "tier": 3,
+      "objective_ids": [
+        "L03.O1",
+        "L03.O2",
+        "L03.O3",
+        "L03.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**What you now own in `nanolm/data.py` & `nanolm/train.py`.**\n\n- `cross_entropy_loss` (log-sum-exp, fp32-safe, mask-ready), `perplexity`, and tokenizer-invariant `bits_per_byte`.\n- `split_corpus`, `sample_batch` (on-device, `fold_in`-deterministic, `T + 1` off-by-one shift), and `iter_eval_batches`.\n- `TrainState`, `make_train_step` (`value_and_grad`, Optax, `donate_argnums=(0,)`), and `make_train_n_steps` via `lax.scan`.\n- `evaluate`, `sample_next_token` (temperature & top-k), static-shape `generate`, and the two sanity checks (`ln(V)` init and overfit-one-batch).\n\n**Before Lecture 4.** Train a tiny model on a small text corpus with your L01 BPE tokenizer and save its falling validation-perplexity curve.\n\n**Next: Lecture 4** opens the `jax.value_and_grad` black box. You will derive the exact VJP of every Transformer component (matmul, fused softmax cross-entropy, LayerNorm, GELU, and causal attention), register each with `jax.custom_vjp`, match today's gradients to `1e-5`, and account for every FLOP (`2·N + 4·N`) and every byte of stored activation memory."
+      },
+      "tutor_context": "Recap of Lecture 3 and handoff to Lecture 4 (hand-written Transformer backprop, custom VJPs, and FLOP/memory audit)."
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L03.M1",
+      "kind": "manim",
+      "title": "Shifted targets, TrainState and lax.scan training",
+      "file": "lecture_03/l03_training_loop_scan.mp4",
+      "duration_s": 37,
+      "alt": "Narrated Manim animation: Shifted targets, TrainState and lax.scan training.",
+      "bytes": 913518,
+      "transcript_md": "In Act 1, a packed BPE token strip splits into off-by-one inputs x = ids[:-1] and next-token targets y = ids[1:], minimizing mean cross-entropy L = -(1/BT) sum log p_theta(y_{b,t} | x_{b,<=t}) with perplexity PPL = exp(L). In Act 2, all mutable training state (params, AdamW moments opt_state, step counter, and PRNG key) lives inside an immutable TrainState pytree passed through @functools.partial(jax.jit, donate_argnums=(0,)), where jax.value_and_grad computes loss and grads, Optax applies updates, and buffer donation reuses the input buffers in place. In Act 3, a Python for-loop leaves host dispatch gaps between steps, whereas jax.lax.scan fuses K steps on device, threading state_0 through state_K as the carry and returning the (K,) loss curve."
+    },
+    {
+      "media_id": "L03.M2",
+      "kind": "diagram",
+      "title": "Jitted LLM training loop and data pipeline",
+      "file": "lecture_03/l03_training_loop_data_pipeline.png",
+      "alt": "Technical architecture diagram: Jitted LLM training loop and data pipeline.",
+      "bytes": 954236
+    },
+    {
+      "media_id": "L03.V1",
+      "kind": "youtube",
+      "start_s": 0,
+      "end_s": 300,
+      "chapters": [],
+      "window_verified": false,
+      "alt": "Graham Neubig: CMU Advanced NLP Fall 2024 Lecture 3, Language and Sequence Modeling.",
+      "title": "CMU Advanced NLP Fall 2024 (3): Language and Sequence Modeling",
+      "youtube_id": "111E7iaRgY4",
+      "url": "https://www.youtube.com/watch?v=111E7iaRgY4",
+      "resource_id": "R.yt.111E7iaRgY4",
+      "duration_s": 4500,
+      "speaker": "Graham Neubig",
+      "channel": "Graham Neubig"
+    },
+    {
+      "media_id": "L03.V2",
+      "kind": "youtube",
+      "start_s": 0,
+      "end_s": 300,
+      "chapters": [],
+      "window_verified": false,
+      "alt": "Grant Sanderson: Cross-entropy: Compression ratios as loss functions, Compression is Intelligence part 2.",
+      "title": "Cross-entropy: Compression ratios as loss functions | Compression is Intelligence, part 2",
+      "youtube_id": "GlYgs6v2YfU",
+      "url": "https://www.youtube.com/watch?v=GlYgs6v2YfU",
+      "resource_id": "R.yt.GlYgs6v2YfU",
+      "duration_s": 1500,
+      "speaker": "Grant Sanderson",
+      "channel": "3Blue1Brown"
+    },
+    {
+      "media_id": "L03.V3",
+      "kind": "youtube",
+      "start_s": 2683,
+      "end_s": 2923,
+      "chapters": [
+        {
+          "t_s": 1043,
+          "title": "5.1.2 Calculating the text generation loss: cross-entropy and perplexity"
+        },
+        {
+          "t_s": 2683,
+          "title": "5.1.3 Calculating the training and validation set losses"
+        },
+        {
+          "t_s": 4227,
+          "title": "5.2 Training an LLM"
+        }
+      ],
+      "window_verified": true,
+      "alt": "Sebastian Raschka: Build an LLM from Scratch 5, Pretraining on Unlabeled Data.",
+      "title": "Build an LLM from Scratch 5: Pretraining on Unlabeled Data",
+      "youtube_id": "Zar2TJv-sE0",
+      "url": "https://www.youtube.com/watch?v=Zar2TJv-sE0",
+      "resource_id": "R.yt.Zar2TJv-sE0",
+      "speaker": "Sebastian Raschka",
+      "channel": "Sebastian Raschka"
+    },
+    {
+      "media_id": "L03.V4",
+      "kind": "youtube",
+      "start_s": 3173,
+      "end_s": 3473,
+      "chapters": [
+        {
+          "t_s": 2750,
+          "title": "let's train: data batches (B,T) -> logits (B,T,C)"
+        },
+        {
+          "t_s": 3173,
+          "title": "cross entropy loss"
+        },
+        {
+          "t_s": 3402,
+          "title": "optimization loop: overfit a single batch"
+        }
+      ],
+      "window_verified": true,
+      "alt": "Andrej Karpathy: Let's reproduce GPT-2 (124M).",
+      "title": "Let's reproduce GPT-2 (124M)",
+      "youtube_id": "l8pRSuU81PU",
+      "url": "https://www.youtube.com/watch?v=l8pRSuU81PU",
+      "resource_id": "R.yt.l8pRSuU81PU",
+      "duration_s": 14400,
+      "speaker": "Andrej Karpathy",
+      "channel": "Andrej Karpathy"
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.yt.111E7iaRgY4",
+      "kind": "video",
+      "title": "CMU Advanced NLP Fall 2024 (3): Language and Sequence Modeling",
+      "url": "https://www.youtube.com/watch?v=111E7iaRgY4",
+      "verified": true,
+      "authors": "Graham Neubig",
+      "year": 2024,
+      "youtube_id": "111E7iaRgY4",
+      "approx_minutes": 75,
+      "channel": "Graham Neubig"
+    },
+    {
+      "resource_id": "R.yt.GlYgs6v2YfU",
+      "kind": "video",
+      "title": "Cross-entropy: Compression ratios as loss functions | Compression is Intelligence, part 2",
+      "url": "https://www.youtube.com/watch?v=GlYgs6v2YfU",
+      "verified": true,
+      "authors": "Grant Sanderson",
+      "youtube_id": "GlYgs6v2YfU",
+      "approx_minutes": 25,
+      "channel": "3Blue1Brown"
+    },
+    {
+      "resource_id": "R.yt.l8pRSuU81PU",
+      "kind": "video",
+      "title": "Let's reproduce GPT-2 (124M)",
+      "url": "https://www.youtube.com/watch?v=l8pRSuU81PU",
+      "verified": true,
+      "authors": "Andrej Karpathy",
+      "youtube_id": "l8pRSuU81PU",
+      "approx_minutes": 240,
+      "channel": "Andrej Karpathy"
+    },
+    {
+      "resource_id": "R.yt.Zar2TJv-sE0",
+      "kind": "video",
+      "title": "Build an LLM from Scratch 5: Pretraining on Unlabeled Data",
+      "url": "https://www.youtube.com/watch?v=Zar2TJv-sE0",
+      "verified": true,
+      "authors": "Sebastian Raschka",
+      "year": 2025,
+      "youtube_id": "Zar2TJv-sE0",
+      "channel": "Sebastian Raschka"
+    },
+    {
+      "resource_id": "R.web.optax-readthedocs-io",
+      "kind": "doc",
+      "title": "Optax Official Documentation",
+      "url": "https://optax.readthedocs.io/",
+      "verified": true,
+      "note": "Covers `GradientTransformation`, `adamw`, `chain`, `MultiSteps`, and `softmax_cross_entropy_with_integer_labels`."
+    },
+    {
+      "resource_id": "R.arxiv.2001.08361",
+      "kind": "paper",
+      "title": "Scaling Laws for Neural Language Models",
+      "url": "https://arxiv.org/abs/2001.08361",
+      "verified": true,
+      "authors": "Kaplan et al.",
+      "year": 2020,
+      "note": "§1.3 & §2: cross-entropy loss in nats per token."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-training",
+      "kind": "book",
+      "title": "Training (How to Parallelize a Transformer for Training)",
+      "url": "https://jax-ml.github.io/scaling-book/training/",
+      "verified": true,
+      "note": "Parallelism strategies for training: data parallelism, FSDP, tensor and pipeline parallelism."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-201-control-flow-html",
+      "kind": "doc",
+      "title": "JAX Control Flow (lax.scan / cond)",
+      "url": "https://docs.jax.dev/en/latest/201/control-flow.html",
+      "verified": true
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-101-transformations-html",
+      "kind": "doc",
+      "title": "JAX Transformations (vmap & grad)",
+      "url": "https://docs.jax.dev/en/latest/101/transformations.html",
+      "verified": true
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-201-jit-html",
+      "kind": "doc",
+      "title": "JAX JIT Compilation",
+      "url": "https://docs.jax.dev/en/latest/201/jit.html",
+      "verified": true,
+      "note": "Includes buffer donation (`donate_argnums`)."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-notebooks-common-gotchas-in-jax-html",
+      "kind": "doc",
+      "title": "JAX Sharp Bits (Common Gotchas)",
+      "url": "https://docs.jax.dev/en/latest/notebooks/Common_Gotchas_in_JAX.html",
+      "verified": true
+    },
+    {
+      "resource_id": "R.web.orbax-readthedocs-io",
+      "kind": "doc",
+      "title": "Orbax Checkpointing Documentation",
+      "url": "https://orbax.readthedocs.io/",
+      "verified": true,
+      "note": "Forward pointer: saving and restoring `TrainState` pytrees asynchronously (used in Lecture 16)."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-build-a-large-9781633437166",
+      "kind": "book",
+      "title": "Build a Large Language Model (From Scratch) — O'Reilly Online Learning",
+      "url": "https://www.oreilly.com/library/view/build-a-large/9781633437166/",
+      "verified": true,
+      "authors": "Sebastian Raschka",
+      "note": "Ch 5: pretraining loop, temperature, and top-k."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-deep-learning-with-9781633438880",
+      "kind": "book",
+      "title": "Deep Learning with JAX",
+      "url": "https://www.oreilly.com/library/view/deep-learning-with/9781633438880/",
+      "verified": true,
+      "authors": "Grigory Sapunov",
+      "note": "Ch 11–12: Optax and JAX ecosystem training loops."
+    },
+    {
+      "resource_id": "R.yt.l6DKRf-fAAM",
+      "kind": "video",
+      "title": "How to invent entropy | Compression is Intelligence, part 1",
+      "url": "https://www.youtube.com/watch?v=l6DKRf-fAAM",
+      "verified": true,
+      "authors": "Grant Sanderson",
+      "youtube_id": "l6DKRf-fAAM",
+      "approx_minutes": 25,
+      "note": "Optional prerequisite bridge on Shannon entropy.",
+      "channel": "3Blue1Brown"
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L03.EX1",
+      "title": "Stable cross-entropy loss, masking & perplexity",
+      "objective_ids": [
+        "L03.O1"
+      ],
+      "concept_ids": [
+        "tfm.lm_objective",
+        "math.softmax_logsumexp",
+        "math.entropy_kl"
+      ],
+      "est_min": 11,
+      "homework_min": 10,
+      "difficulty": "warm-up",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/train.py",
+      "suggested_test_class": "LossTest",
+      "test_class": "LossTest",
+      "functions": [
+        "cross_entropy_loss",
+        "perplexity",
+        "bits_per_byte"
+      ],
+      "stretch_functions": [
+        "label_smoothed_cross_entropy"
+      ],
+      "brief_md": "**In class (11 min):** `cross_entropy_loss`. **Homework (about 10 min):** `perplexity` and `bits_per_byte`, the self-checks, then the after-class `label_smoothed_cross_entropy`.\n\nImplement the numerically stable LM objective without ever materializing a `(B, T, V)` one-hot tensor.\n\n- `cross_entropy_loss(logits, targets, mask=None)`: upcast `logits (B, T, V)` to `float32`, compute `lse(z) − z_y` using the max-shifted log-sum-exp trick and `jnp.take_along_axis`. Return the mean over all tokens when `mask is None`, or `sum(loss * mask) / max(sum(mask), 1.0)` when a boolean/float mask of shape `(B, T)` is supplied.\n- `perplexity(loss_nats)`: return `jnp.exp(loss_nats)`.\n- `bits_per_byte(loss_nats, n_tokens, n_bytes)`: return `(loss_nats / ln 2) * (n_tokens / n_bytes)`.\n- After class: `label_smoothed_cross_entropy(logits, targets, smoothing=0.1)` mixes the one-hot target with a uniform distribution; with `smoothing=0.0` it must equal `cross_entropy_loss`.",
+      "hints_md": "- Check `cross_entropy_loss` against `optax.softmax_cross_entropy_with_integer_labels(logits, targets).mean()` — they should match to `1e-6`.\n- Verify shift invariance by adding `+1e5` to `logits`.\n- Confirm `mask = jnp.zeros_like(targets)` returns `0.0` (not `NaN`).",
+      "done_when_md": "`LossTest` passes against your code (`LAB_STARTER=1`): `cross_entropy_loss` matches `optax.softmax_cross_entropy_with_integer_labels(logits, targets).mean()` to `1e-6`; adding `1e5` to every logit leaves it unchanged and finite; `bfloat16` logits give a finite `float32` loss; an all-zero mask returns `0.0`, not `NaN`; all-equal logits give `ln(V)`; `bits_per_byte(3 * ln 2, 1, 4) == 0.75`.",
+      "starter_file": "labs/lecture_03/exercises.py",
+      "test_file": "labs/lecture_03/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::LossTest",
+      "test_command_cwd": "labs/lecture_03"
+    },
+    {
+      "exercise_id": "L03.EX2",
+      "title": "nanolm/data.py — deterministic batching & splits",
+      "objective_ids": [
+        "L03.O2"
+      ],
+      "concept_ids": [
+        "train.training_loop",
+        "tfm.bpe_tokenization",
+        "jax.prng_keys"
+      ],
+      "est_min": 12,
+      "homework_min": 10,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/data.py",
+      "suggested_test_class": "DataPipelineTest",
+      "test_class": "DataPipelineTest",
+      "functions": [
+        "split_corpus",
+        "sample_batch",
+        "iter_eval_batches"
+      ],
+      "stretch_functions": [
+        "pack_documents"
+      ],
+      "brief_md": "**In class (12 min):** `sample_batch`. **Homework (about 10 min):** `split_corpus` and `iter_eval_batches`, the self-checks, then the after-class `pack_documents`.\n\nBuild the pure, leakage-free data module feeding `nanolm` from a flat 1D `int32` token array (`jnp.asarray(encode(text, merges), dtype=jnp.int32)`: Lecture 1's `encode` returns a Python list, so convert once before any array indexing).\n\n- `split_corpus(tokens, val_fraction=0.1)`: return `(train_tokens, val_tokens)` split contiguously at `int(len(tokens) * (1 - val_fraction))` with zero overlap.\n- `sample_batch(tokens, key, batch_size, seq_len)`: sample `batch_size` start indices uniformly in `[0, len(tokens) - seq_len - 1]`, gather `(B, T + 1)` chunks, and return `(chunks[:, :-1], chunks[:, 1:])`. Must work inside `@jax.jit`.\n- `iter_eval_batches(tokens, batch_size, seq_len)`: slice deterministic, non-overlapping `(x, y)` arrays of shape `(n_batches, B, T)` with `y` shifted by `+1`.\n- After class: `pack_documents(doc_token_lists, eod_id)` concatenates the encoded documents into one flat `int32` array with `eod_id` (the `EOD_ID` from L02) after each document.",
+      "hints_md": "- Remember `jax.random.randint(key, shape, minval, maxval)` has an *exclusive* `maxval`, so pass `tokens.shape[0] - seq_len`.\n- Check the alignment invariant: for every batch, `x[:, 1:] == y[:, :-1]`.\n- Check determinism: same `key` yields identical batches; `fold_in(key, step)` yields distinct batches per step.",
+      "done_when_md": "`DataPipelineTest` passes against your code (`LAB_STARTER=1`): the train and validation slices share no index; `x[:, 1:] == y[:, :-1]` for every batch; with `key` fixed and `len(tokens) = seq_len + 1` the only possible start is 0 and no gather goes out of bounds; the same key gives identical batches and `fold_in(key, step)` gives different ones; `jax.jit(sample_batch, static_argnums=(2, 3))` returns the same batch as the un-jitted call.",
+      "starter_file": "labs/lecture_03/exercises.py",
+      "test_file": "labs/lecture_03/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::DataPipelineTest",
+      "test_command_cwd": "labs/lecture_03"
+    },
+    {
+      "exercise_id": "L03.EX3",
+      "title": "Jitted train_step & scanned multi-step training loop",
+      "objective_ids": [
+        "L03.O3"
+      ],
+      "concept_ids": [
+        "train.training_loop",
+        "jax.grad",
+        "jax.control_flow",
+        "jax.pytrees"
+      ],
+      "est_min": 15,
+      "homework_min": 15,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/train.py",
+      "suggested_test_class": "TrainLoopTest",
+      "test_class": "TrainLoopTest",
+      "functions": [
+        "TrainState",
+        "init_train_state",
+        "make_train_step",
+        "make_train_n_steps"
+      ],
+      "stretch_functions": [
+        "make_accum_train_step"
+      ],
+      "brief_md": "**In class (15 min):** `TrainState`, `init_train_state` and `make_train_step`. **Homework (about 15 min):** `make_train_n_steps`, the self-checks, then the after-class `make_accum_train_step`.\n\nBuild the core of `nanolm/train.py` around an immutable `TrainState(NamedTuple)`.\n\n- `init_train_state(key, cfg, tx)`: initialize model params (from L02's `init_params`) and `opt_state = tx.init(params)` with `step = jnp.array(0, dtype=jnp.int32)` and a split loop key.\n- `make_train_step(tx, cfg)`: return an un-jitted single-step function `step_fn(state, x, y) -> (new_state, metrics)` (jit it at the call site with `jax.jit(step_fn, donate_argnums=(0,))` when you call it directly) computing loss and grads via `jax.value_and_grad`, updating via Optax (`tx.update(grads, opt_state, params)`), incrementing `step`, leaving `state.key` unchanged, and returning `{'loss', 'grad_norm'}`.\n- `make_train_n_steps(step_fn, batch_size, seq_len, n_steps)`: return a jitted function (with `donate_argnums=(0,)`) that runs `n_steps` inside `jax.lax.scan`, deriving each batch key via `jax.random.fold_in(state.key, state.step)` and returning stacked `(n_steps,)` metrics.\n- After class: `make_accum_train_step(tx, cfg, n_micro)` scans over `n_micro` micro-batches, averages their gradients and applies one optimizer update.",
+      "hints_md": "- Keep `state.key` constant; `fold_in(state.key, state.step)` then gives a fresh, reproducible batch key as long as `state.step` increments by 1 every iteration.\n- Pass the *un-jitted* `step_fn` into `make_train_n_steps` and attach `donate_argnums=(0,)` only to the outer `jit`.\n- Use `optax.global_norm(grads)` for the gradient norm.",
+      "done_when_md": "`TrainLoopTest` passes against your code (`LAB_STARTER=1`): `train_n_steps` with `n_steps = K` gives the same per-step losses as `K` sequential `step_fn` calls to `1e-5`; `state.step == K` afterwards and `state.key` is unchanged; the loss on one fixed synthetic batch is lower after 50 steps than at step 0; the argument order is `(step_fn, batch_size, seq_len, n_steps)` everywhere.",
+      "starter_file": "labs/lecture_03/exercises.py",
+      "test_file": "labs/lecture_03/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::TrainLoopTest",
+      "test_command_cwd": "labs/lecture_03"
+    },
+    {
+      "exercise_id": "L03.EX4",
+      "title": "Evaluation, overfit-one-batch & top-k sampling",
+      "objective_ids": [
+        "L03.O4"
+      ],
+      "concept_ids": [
+        "tfm.lm_objective",
+        "train.training_loop",
+        "jax.prng_keys",
+        "jax.control_flow"
+      ],
+      "est_min": 11,
+      "homework_min": 20,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/train.py",
+      "suggested_test_class": "EvalAndSampleTest",
+      "test_class": "EvalAndSampleTest",
+      "functions": [
+        "evaluate",
+        "sample_next_token",
+        "generate"
+      ],
+      "stretch_functions": [
+        "overfit_single_batch_check"
+      ],
+      "brief_md": "**In class (11 min):** `sample_next_token`. **Homework (about 20 min):** `evaluate` and `generate`, the self-checks, then the after-class `overfit_single_batch_check`.\n\nClose the loop with validation metrics and static-shape autoregressive generation.\n\n- `evaluate(params, val_x, val_y, cfg)`: scan over `(n_batches, B, T)` validation batches with no gradients and return `{'loss': mean_loss, 'ppl': exp(mean_loss)}`.\n- `sample_next_token(key, logits, temperature=1.0, top_k=0)`: support greedy decoding when `temperature <= 0.0`, otherwise divide by `temperature`, mask entries below the `top_k`-th largest logit (using `jax.lax.top_k`) to `-jnp.inf`, and sample via `jax.random.categorical`.\n- `generate(params, prompt_ids, cfg, key, max_new_tokens, temperature=1.0, top_k=0)`: pre-allocate a buffer of length `prompt_len + max_new_tokens` and use `jax.lax.scan` so the loop compiles once without shape changes.\n- After class: `overfit_single_batch_check(key, cfg, tx, n_steps=200)` trains a tiny model on one fixed batch and returns `(initial_loss, final_loss)`.",
+      "hints_md": "- On iteration `i` of `generate`, write into index `pos = prompt_len + i` using `logits[pos - 1]` — remember causal attention ignores the unused padding at `>= pos`.\n- Pass `max_new_tokens`, `temperature`, `top_k`, and `cfg` as static when wrapping `generate` in `jit` (or use `jnp.where` for `temperature == 0`).\n- Assert `top_k=1` matches greedy `temperature=0.0`.",
+      "done_when_md": "`EvalAndSampleTest` passes against your code (`LAB_STARTER=1`): the loss at initialization is within 10% of `ln(V)`; a tiny model overfits one batch to a loss below `0.1`; `generate` traces once for a fixed `max_new_tokens` (count traces with a Python `print`); `top_k=1` gives the same tokens as `temperature=0.0`; a lower `temperature` gives a lower-entropy sample distribution on fixed logits.",
+      "starter_file": "labs/lecture_03/exercises.py",
+      "test_file": "labs/lecture_03/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::EvalAndSampleTest",
+      "test_command_cwd": "labs/lecture_03"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L03.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L03.S07",
+      "objective_ids": [
+        "L03.O1"
+      ],
+      "concept_ids": [
+        "math.softmax_logsumexp",
+        "tfm.lm_objective"
+      ],
+      "prompt": "You compute next-token loss as `lse(z) − z_y` where `lse(z) = m + ln Σ exp(zⱼ − m)` and `m = maxⱼ zⱼ`. What happens if you add `+10,000` to every logit in `z`?",
+      "choices": [
+        "The loss overflows to `inf` in float32",
+        "The loss increases by exactly `10,000`",
+        "The loss is unchanged and stays finite",
+        "The loss drops to exactly `0`"
+      ],
+      "answer_index": 2,
+      "explanation": "Both `m` (hence `lse(z)`) and `z_y` increase by 10,000, so the shift cancels identically; meanwhile `zⱼ − m ≤ 0` prevents `exp` overflow.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L03.Q02",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L03.S07",
+      "objective_ids": [
+        "L03.O1"
+      ],
+      "concept_ids": [
+        "math.entropy_kl"
+      ],
+      "prompt": "A language model assigns probability `p = e⁻²` (≈ 0.135) to the true next token. What is the cross-entropy loss for that token in nats?",
+      "choices": [
+        "2.0",
+        "0.135",
+        "−2.0",
+        "0.5"
+      ],
+      "answer_index": 0,
+      "explanation": "For a one-hot target, cross-entropy is −ln p(y) = −ln(e⁻²) = 2.0 nats.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L03.Q01"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.entropy_kl"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.entropy_kl",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L03.Q03",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L03.S07",
+      "objective_ids": [
+        "L03.O1"
+      ],
+      "concept_ids": [
+        "math.mle",
+        "math.entropy_kl",
+        "tfm.lm_objective"
+      ],
+      "prompt": "Why is minimizing cross-entropy `H(p_data, p_θ)` with respect to `θ` equivalent to minimizing `KL(p_data ‖ p_θ)`?",
+      "choices": [
+        "Because `H(p_data)` is exactly zero for real text, so the two quantities coincide for any `θ`",
+        "Because `H(p_data, p_θ) = H(p_data) + KL(p_data ‖ p_θ)`, and `H(p_data)` does not depend on `θ`",
+        "Because KL divergence is symmetric, so `KL(p_θ ‖ p_data)` equals the cross-entropy",
+        "Because `H(p_θ)` equals `KL(p_data ‖ p_θ)` for every softmax model"
+      ],
+      "answer_index": 1,
+      "explanation": "Cross-entropy equals true data entropy plus forward KL. Since `H(p_data)` is constant in `θ`, both objectives share the exact same gradients and minimizer.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L03.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L03.S17",
+      "objective_ids": [
+        "L03.O3"
+      ],
+      "concept_ids": [
+        "train.training_loop"
+      ],
+      "prompt": "In `optax.adamw`, why must you pass `params` into `tx.update(grads, opt_state, params)`?",
+      "choices": [
+        "To mutate `params` in place inside `tx.update`, avoiding a separate `apply_updates` call",
+        "To compute the second backward pass that AdamW's variance estimate requires",
+        "To cast `params` from float32 to bfloat16 before the moments are updated",
+        "To apply decoupled weight decay (`−η·λ·params`) directly to the parameter values"
+      ],
+      "answer_index": 3,
+      "explanation": "Optax is pure (`tx.update` returns `updates`, never mutating `params`). AdamW adds decoupled weight decay proportional to `params` itself, so it needs `params` passed explicitly.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L03.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L03.S17",
+      "objective_ids": [
+        "L03.O3"
+      ],
+      "concept_ids": [
+        "train.training_loop",
+        "jax.tracing_jit"
+      ],
+      "prompt": "What does `@partial(jax.jit, donate_argnums=(0,))` on `train_step(state, x, y)` accomplish, and what rule must the caller obey?",
+      "choices": [
+        "It skips compiling `state` as a traced input; the caller may keep reading the old `state` freely",
+        "It lets XLA reuse `state`'s buffers in place; the caller must not read old `state` again",
+        "It zeroes out the gradients on step 0 only; no restriction applies to the caller afterwards",
+        "It moves `state` from GPU memory to CPU RAM after every update; the caller must re-upload it"
+      ],
+      "answer_index": 1,
+      "explanation": "Donation grants XLA ownership of argument 0's device buffers so updated weights/moments overwrite old ones in place, avoiding a second copy of model state. Reading the donated `state` afterward is invalid.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L03.Q06",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L03.S17",
+      "objective_ids": [
+        "L03.O2",
+        "L03.O3"
+      ],
+      "concept_ids": [
+        "jax.prng_keys"
+      ],
+      "prompt": "You call `sample_batch(tokens, key, B, T)` on every training step inside a loop without calling `split` or `fold_in` on `key`. What happens?",
+      "choices": [
+        "JAX automatically increments the global seed each step",
+        "JAX raises a `KeyReusedError` by default",
+        "Every step receives the exact same batch of tokens",
+        "The batch shape shrinks by one token per step"
+      ],
+      "answer_index": 2,
+      "explanation": "JAX PRNG functions are pure: passing the exact same key yields the exact same random indices every time. Always advance via `split` or `fold_in(key, step)`.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L03.Q05"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "jax.prng_keys"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "jax.prng_keys",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L03.Q07",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L03.S22",
+      "objective_ids": [
+        "L03.O4"
+      ],
+      "concept_ids": [
+        "tfm.lm_objective"
+      ],
+      "prompt": "A freshly initialized model with vocabulary size `V = 1,024` outputs logits close to zero. Roughly what should its step-0 cross-entropy loss (in nats) be?",
+      "choices": [
+        "≈ 6.93",
+        "≈ 1.00",
+        "≈ 10.00",
+        "≈ 1,024"
+      ],
+      "answer_index": 0,
+      "explanation": "Near-zero logits give uniform probability 1/V, so loss is ln(1,024) = 10·ln(2) ≈ 6.93 nats (10.00 would be in bits; 1,024 is the perplexity).",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L03.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L03.S22",
+      "objective_ids": [
+        "L03.O2",
+        "L03.O4"
+      ],
+      "concept_ids": [
+        "tfm.lm_objective",
+        "train.training_loop"
+      ],
+      "prompt": "On a brand-new `V = 50,257` training run, validation loss drops from `10.8` to `0.02` after just 15 optimizer steps on unseen text. What is the most likely bug?",
+      "choices": [
+        "The learning rate is 10× too small for this batch size and model width",
+        "Gradient clipping is set to `1.0`, which removes most of the gradient signal",
+        "The unembedding matrix is tied to `wte`, which makes early loss collapse",
+        "Targets are unshifted (`targets = inputs`) or the causal mask is missing"
+      ],
+      "answer_index": 3,
+      "explanation": "Near-zero loss on unseen text in 15 steps is impossible without label leakage: either `y` was not shifted by 1 relative to `x` or attention can peek at future tokens.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L03.Q09",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L03.S22",
+      "objective_ids": [
+        "L03.O1",
+        "L03.O4"
+      ],
+      "concept_ids": [
+        "tfm.lm_objective",
+        "math.entropy_kl"
+      ],
+      "prompt": "Model A uses a BPE tokenizer averaging `4` bytes/token and gets validation loss `2.079` nats/token (`3.0` bits/token, `PPL ≈ 8.0`). Model B uses raw bytes (`1` byte/token) and gets `0.693` nats/token (`1.0` bit/token, `PPL = 2.0`). Which compresses the text better?",
+      "choices": [
+        "Model B, because its perplexity of 2.0 is far lower than Model A's 8.0",
+        "They are tied, because `0.693 = ln 2`",
+        "Model A: `3.0 / 4 = 0.75` bits/byte versus Model B's `1.0` bit/byte",
+        "Cannot be determined without knowing the number of layers"
+      ],
+      "answer_index": 2,
+      "explanation": "Convert both to bits per byte: Model A uses (2.079/ln 2)/4 = 0.75 bits/byte, beating Model B's 1.0 bit/byte. Raw perplexity cannot compare different tokenizers.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L03.Q07"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L03.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L03.S22",
+      "objective_ids": [
+        "L03.O3"
+      ],
+      "concept_ids": [
+        "train.training_loop",
+        "tfm.normalization"
+      ],
+      "prompt": "Assuming identical stochastic draws and a single clipping/optimizer update after accumulation, when does averaging gradients over `M = 4` micro-batches of shape `(B, T)` produce the exact same parameter update as one batch of shape `(4B, T)` (up to floating-point rounding)?",
+      "choices": [
+        "When every micro-batch has equally many unmasked tokens and no op mixes examples",
+        "Always, even if the micro-batches contain unequal amounts of padding or masked tokens",
+        "Only when using plain SGD without momentum, never with AdamW or clipping",
+        "Never, because `jax.lax.scan` changes the gradient of the mean loss"
+      ],
+      "answer_index": 0,
+      "explanation": "The mean loss decomposes linearly across equal-weight micro-batches when examples do not interact (LayerNorm is per-token; BatchNorm would mix examples). Unequal padding requires weighting by each micro-batch's valid token count.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L03.Q04"
+          },
+          {
+            "type": "correct",
+            "quiz_id": "L03.Q05"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for Lecture 3, computed with course.json gap_policy at mastery_prior = 0.3.",
+    "contrasts": [
+      {
+        "segment_id": "L03.S04",
+        "question": "Wait, what is cross-entropy and KL divergence?",
+        "primary_concept_id": "math.entropy_kl",
+        "probe": "definitional",
+        "t_lec": 3,
+        "t_q": 1,
+        "contrast_delta": 2,
+        "relation": "reviewed",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe: probe prerequisite `math.probability_basics`, inject the entropy/KL bridge card and two checks here, gate L18, and schedule a warm-up in L19."
+      },
+      {
+        "segment_id": "L03.S04",
+        "question": "What does maximum likelihood mean?",
+        "primary_concept_id": "math.mle",
+        "probe": "definitional",
+        "t_lec": 3,
+        "t_q": 1,
+        "contrast_delta": 2,
+        "relation": "reviewed",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe: walk through maximizing log p_θ(x) vs minimizing NLL, probe entropy/probability prerequisites, and gate L18."
+      },
+      {
+        "segment_id": "L03.S13",
+        "question": "What is value_and_grad in JAX?",
+        "primary_concept_id": "jax.grad",
+        "probe": "definitional",
+        "t_lec": 3,
+        "t_q": 2,
+        "contrast_delta": 1,
+        "relation": "assumed",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate: bridge `jax.grad` / `value_and_grad` (single forward + VJP returning `(loss, grads)`) plus two check questions; schedule a warm-up in L04."
+      },
+      {
+        "segment_id": "L03.S04",
+        "question": "Why is perplexity sensitive to the tokenizer?",
+        "primary_concept_id": "tfm.lm_objective",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 3,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: `tfm.lm_objective` is taught here. Compare 4-byte BPE vs raw bytes via BPB; inject nothing."
+      },
+      {
+        "segment_id": "L03.S17",
+        "question": "How does a KV cache speed up generation?",
+        "primary_concept_id": "inf.kv_cache",
+        "probe": "conceptual",
+        "t_lec": 3,
+        "t_q": 5,
+        "contrast_delta": -2,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: explain in two sentences that caching past K and V avoids recomputing the whole prefix on each new token; insert a stretch card pointing to L21."
+      }
+    ]
+  }
+}

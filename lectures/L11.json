@@ -1,0 +1,1294 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L11",
+  "number": 11,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P3",
+  "title": "Writing kernels with Pallas (Mosaic on TPU and GPU), with Triton as the reference point",
+  "short_title": "Pallas (Mosaic TPU/GPU) & Triton kernels",
+  "subtitle": "Explicit grids, BlockSpecs, VMEM/SMEM pipelining, and wiring custom kernels into JAX autodiff",
+  "expected_tier": 4,
+  "duration_min": 120,
+  "summary": "Drop below XLA: express the inner loop of blocked attention as a Pallas kernel with an explicit grid and block specifications, benchmark it, and wire it into autodiff. Triton, which older JAX releases used as Pallas's GPU backend and which most public kernel tutorials are written in, is read side by side.",
+  "builds_on": {
+    "lecture_ids": [
+      "L10",
+      "L09"
+    ],
+    "math": "The tiling analysis and online-softmax recurrence of L10 fix the block sizes and accumulator invariants; the L09 roofline and scratchpad dimensions (64 MiB VMEM/TC on TPU v5p, 228 KB SMEM/SM on H100) predict attainable speedup and tile alignment.",
+    "mental_model": "A kernel is a pure function on tiles: Pallas lets you mutate on-chip `Ref` buffers and choose the grid and `BlockSpec`s, while JAX still owns `jit`, `vmap`, and `shard_map` around the outside.",
+    "codebase": "Adds `nanolm/kernels/flash_pallas.py`, selected by a config flag and tested numerically against `nanolm/flash.py` (L10) with `interpret=True` on CPU. The same `pl.pallas_call` compiles through Mosaic TPU on a TPU; an NVIDIA GPU needs a separate `jax.pallas.mosaic_gpu` kernel, which this lecture reads but does not build."
+  },
+  "feeds_into": {
+    "lecture_id": "L12",
+    "handoff_md": "L12 plugs the fast, O(T)-memory attention kernel into `nanolm/train.py` v2 and tackles the *remaining* single-accelerator memory walls—activation storage across all layers (`jax.checkpoint` policies) and mixed precision (bf16 compute over fp32 master state, plus FP8 scaling)—before Phase 4 scales across multiple devices."
+  },
+  "lab": {
+    "title": "labs/lecture_11 (nanolm/kernels/flash_pallas.py)",
+    "deliverable": "The four core test classes (`PallasBasicsTest`, `PallasMatmulTest`, `PallasFlashForwardTest`, `PallasAutodiffTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`PallasMatmulStretchTest`, `PallasFlashForwardStretchTest`, `PallasAutodiffStretchTest`) verify after-class functions.",
+    "starter_status": "bundled_runnable"
+  },
+  "objectives": [
+    {
+      "objective_id": "L11.O1",
+      "bloom": "understand",
+      "text": "Explain what a custom kernel controls that XLA does not: explicit tiling, on-chip scratchpad residency (VMEM/SMEM), double-buffered DMA/TMA pipelining, and fusion boundaries.",
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.accelerator_architecture",
+        "sys.xla_fusion_profiling"
+      ]
+    },
+    {
+      "objective_id": "L11.O2",
+      "bloom": "apply",
+      "text": "Write a Pallas kernel with a grid, `BlockSpec`s, and `@pl.when` accumulator initialization for a blocked matmul and the FlashAttention forward inner loop, and read the equivalent Triton kernel side by side.",
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.flash_attention"
+      ]
+    },
+    {
+      "objective_id": "L11.O3",
+      "bloom": "analyze",
+      "text": "Size tiles for VMEM/SMEM (including double buffering and 8×128 TPU alignment), benchmark a kernel against the pure-JAX version, and place both on the roofline.",
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.roofline_model"
+      ]
+    },
+    {
+      "objective_id": "L11.O4",
+      "bloom": "apply",
+      "text": "Attach a `jax.custom_vjp` so the Pallas kernel composes cleanly with `jax.grad`, `jax.vmap`, and `jax.jit`.",
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "autodiff.custom_rules"
+      ]
+    }
+  ],
+  "teaches": [
+    "sys.pallas_kernels"
+  ],
+  "previews": [],
+  "reviews": [
+    "sys.roofline_model",
+    "autodiff.custom_rules"
+  ],
+  "assumes": [
+    "sys.flash_attention",
+    "sys.accelerator_architecture",
+    "sys.xla_fusion_profiling",
+    "autodiff.custom_rules",
+    "sys.roofline_model"
+  ],
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 51,
+    "manim": 2,
+    "paper": 4,
+    "quiz": 10,
+    "reading": 32,
+    "recap": 3,
+    "video": 13
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "segment_id": "L11.S01",
+      "order": 1,
+      "start_min": 0,
+      "duration_min": 2,
+      "kind": "reading",
+      "title": "Orientation: dropping below XLA without leaving JAX",
+      "tier": 4,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**Why we are here.** At the end of Lecture 10, your pure-JAX FlashAttention cut saved memory from `O(T²)` to `O(T)`, yet XLA could still spill `S_ij` tiles to HBM or launch separate kernels on every `lax.scan` step. To get hardware-grade speed for novel attention variants, fused RMSNorm+RoPE, or custom block-quantized FP8 matmuls, we need to tell the compiler *exact* tile shapes, *exact* scratchpad residency, and *exact* prefetch pipelines.\n\n**Enter Pallas.** Pallas (`jax.pallas`; older releases expose the same modules under the compatibility alias `jax.experimental.pallas`) is JAX's kernel language. You write ordinary JAX ops over mutable tile references (`Ref`s) and wrap the call right back into `jit`, `vmap`, `shard_map`, and `custom_vjp`. The launch call differs by backend. On a **TPU**, `pl.pallas_call` compiles through **Mosaic TPU**. On an **NVIDIA GPU**, a plain `pl.pallas_call` is not a compiled kernel: without `interpret=True` it raises and points you to `jax.pallas.mosaic_gpu.kernel`, the separate **Mosaic GPU** entry point. Because `interpret=True` evaluates a `pallas_call` kernel with standard JAX ops, you can write and unit-test every kernel of this lecture on a plain CPU.\n\n**Plan.** A · Why kernels & the Pallas programming model (0:00–0:34) → B · Mosaic TPU/GPU & blocked matmul (0:34–0:57) → break → C · Pallas vs Triton side by side (1:00–1:14) → D · Pallas FlashAttention & `custom_vjp` (1:14–1:57) → recap."
+      },
+      "tutor_context": "Orientation to Pallas: pl.pallas_call compiles through Mosaic TPU on TPUs and runs anywhere with interpret=True; NVIDIA GPUs use the separate jax.pallas.mosaic_gpu.kernel entry point. Triton is read side by side. Builds on L10's flash.py."
+    },
+    {
+      "segment_id": "L11.S02",
+      "order": 2,
+      "start_min": 2,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "What a custom kernel controls that XLA does not (and when NOT to write one)",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O1"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.xla_fusion_profiling",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "body_md": "**The golden rule of kernel engineering: profile first.** Before writing a single line of Pallas or Triton, run the L09 roofline and ask three questions:\n1. *Is the op already compute-bound near peak?* A custom kernel cannot beat a chip's physical TFLOP/s roof on a well-shaped bf16 GEMM (cuBLAS / XLA MXU kernels are already ~80–90% of peak).\n2. *Does a battle-tested library kernel already exist?* Check `jax.nn.dot_product_attention` (`\"xla\"` or `\"cudnn\"`; see L10), `jax.experimental.pallas.ops.tpu.splash_attention`, `ragged_dot` (for MoE), and `xla_flags` before reinventing the wheel.\n3. *Does the op move enough wall-clock time?* By Amdahl's law, making a 2% op infinitely fast speeds up training by 2%.\n\n**What Pallas gives you when XLA falls short.**\n- **Explicit fusion across reductions and matmuls.** XLA fuses elementwise chains and simple reductions automatically, but cannot automatically invent FlashAttention's online-softmax fusion of `Q·Kᵀ → softmax → P·V`.\n- **Guaranteed scratchpad residency.** On TPU, `BlockSpec` places tiles directly in **VMEM** (64 MiB/TC); on GPU, Mosaic GPU places tiles in **SMEM** (up to 228 KB/SM). An output tile whose `index_map` does not depend on the reduction axis stays resident on chip across the entire reduction.\n- **Deterministic double-buffered pipelining.** While the MXU or Tensor Core multiplies tile `t`, asynchronous DMA / TMA engines load tile `t + 1` from HBM and store finished tile `t − 1` back—hiding HBM latency completely whenever `T_math ≥ T_dma`.\n- **Irregular / sparse skipping.** Skipping strictly masked causal blocks or padding-free packed-document blocks in SplashAttention and sparse MoE kernels (`gmm` / `ragged_dot`), where XLA's dense loop would compute useless zeros.\n\n**Development workflow:** always build in three stages—(1) pure-JAX reference, (2) Pallas kernel verified with `interpret=True` (CPU-portable, catches out-of-bounds slices and dtype bugs!), (3) a compiled run—Mosaic TPU through the same `pallas_call`, or a Mosaic GPU kernel written with `plgpu.kernel`—benchmarked with `block_until_ready()` and placed on the roofline.",
+        "resource_ids": [
+          "R.web.pallas-jax-dev",
+          "R.web.jax-ml-github-io-scaling-book-roofline"
+        ]
+      },
+      "tutor_context": "Explains when to write vs avoid custom kernels (Amdahl's law, existing libraries), the 4 controls Pallas provides over XLA, and the 3-stage interpret=True workflow.",
+      "prediction": {
+        "prompt_md": "Before reading custom-kernel pipelining: if loading one tile from HBM takes T_dma = 10 μs and computing on it takes T_compute = 12 μs, what is the steady-state time per tile for (a) a single-buffered sequential loop vs (b) a double-buffered pipeline, and what is the SRAM memory cost of double-buffering?",
+        "hint_md": "Sequential waits load-then-compute; double-buffering prefetches tile k+1 into buffer B while computing on tile k in buffer A.",
+        "expected_key_idea_md": "Sequential takes T_dma + T_compute = 22 μs/tile. Double-buffering takes max(T_dma, T_compute) = 12 μs/tile (~1.8× faster!) because DMA is completely hidden—at the cost of 2× the on-chip VMEM/SMEM footprint for the buffered tiles."
+      }
+    },
+    {
+      "segment_id": "L11.S03",
+      "order": 3,
+      "start_min": 7,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Kernels, tiling, and memory-aware GPU programming (a Triton walkthrough)",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O1",
+        "L11.O2"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.accelerator_architecture"
+      ],
+      "content": {
+        "media_id": "L11.V1",
+        "start_s": 9648,
+        "end_s": 9948,
+        "notes_md": "Watch 2:40:48–2:45:48 ('Intro to Triton with examples'). Watch with one question in mind: which quantities must stay on chip between tiles? The same mental model — program grids, tiled loads into scratchpad, and avoiding redundant HBM traffic — powers Pallas."
+      },
+      "tutor_context": "Umar Jamil's FlashAttention-with-Triton video (also opened in L10), watched here for the kernel-programming mental model: program grids, tiled loads, and state that stays on chip."
+    },
+    {
+      "segment_id": "L11.S04",
+      "order": 4,
+      "start_min": 12,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "The Pallas programming model: grid, BlockSpec, Ref, and pallas_call",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O2"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels"
+      ],
+      "content": {
+        "body_md": "**Four building blocks.** Every `pl.pallas_call` takes:\n1. **`kernel(*in_refs, *out_refs)`:** a Python function whose arguments are *mutable* tile references (`Ref`s) pointing to on-chip scratchpad memory (not whole HBM arrays). Read with `x = x_ref[...]`; write with `o_ref[...] = val`. **Return `None`**—outputs are written exclusively into `out_refs`!\n2. **`grid`:** a tuple of integers `(G₀, G₁, …)` specifying the iteration space of tiles. Inside `kernel`, `pl.program_id(axis)` returns the current coordinate (analogous to `vmap` + `scan` indices).\n3. **`in_specs` / `out_specs` (`pl.BlockSpec`):** each `BlockSpec(block_shape=(b₀, b₁), index_map=lambda i, j: (bi, bj))` tells Pallas *what size tile* to slice and *which block coordinates* to load for the current grid step. **Crucial rule:** `index_map` returns **block indices**, *not* element offsets! Returning `(2, 1)` for `block_shape=(128, 256)` loads `[256:384, 256:512]`. Use `None` in `block_shape` (e.g. `(None, 128)`) to squeeze a singleton tile dimension inside the kernel.\n4. **`out_shape`:** a `jax.ShapeDtypeStruct(shape, dtype)` (or pytree of them) declaring the *full* output array shape and dtype in HBM.\n\n**Purity boundary.** Mutations on `Ref`s are strictly confined to the body of `kernel`. From the outside, `pl.pallas_call(...)` behaves like a **100% pure JAX function** returning fresh immutable arrays—so `jax.jit`, `jax.vmap`, and `jax.shard_map` still work.\n\n**Working example: fused row-wise RMSNorm in Pallas (written for `interpret=True`, so it needs no accelerator):**\n\n```python\nimport functools\nimport jax\nimport jax.numpy as jnp\nfrom jax import pallas as pl\n\ndef _rmsnorm_kernel(x_ref, w_ref, o_ref, *, eps: float):\n  x = x_ref[...].astype(jnp.float32)            # [block_m, d]\n  w = w_ref[...].astype(jnp.float32)            # [d]\n  mean_sq = jnp.mean(x * x, axis=-1, keepdims=True)\n  y = x * jax.lax.rsqrt(mean_sq + eps) * w[None, :]\n  o_ref[...] = y.astype(o_ref.dtype)\n\ndef rmsnorm_pallas(x: jax.Array, w: jax.Array, block_m: int = 8, eps: float = 1e-6, interpret: bool = True):\n  m, d = x.shape\n  assert m % block_m == 0, \"m must be divisible by block_m\"\n  return pl.pallas_call(\n      functools.partial(_rmsnorm_kernel, eps=eps),\n      out_shape=jax.ShapeDtypeStruct(x.shape, x.dtype),\n      grid=(m // block_m,),\n      in_specs=[\n          pl.BlockSpec(block_shape=(block_m, d), index_map=lambda i: (i, 0)),\n          pl.BlockSpec(block_shape=(d,), index_map=lambda i: (0,)),\n      ],\n      out_specs=pl.BlockSpec(block_shape=(block_m, d), index_map=lambda i: (i, 0)),\n      interpret=interpret,\n  )(x, w)\n```\n\nNotice `w_ref`'s `index_map=lambda i: (0,)` does not depend on `i`: Mosaic TPU recognizes it as loop-invariant and loads `w` into VMEM **once** for the entire grid!\n\n**Which backends run this call?** With `interpret=True` it evaluates anywhere (CPU, GPU or TPU). With `interpret=False` it compiles on a TPU through Mosaic TPU; on CPU it raises because only interpret mode is supported there; and on GPU it raises and points you to `jax.pallas.mosaic_gpu.kernel`, which the next reading introduces.\n\n**TPU alignment & trailing-tile rule:** On Mosaic TPU, the two minor dimensions of every `BlockSpec` `block_shape` generally need multiples of `(8, 128)` (8 sublanes × 128 lanes = one VREG tile), and non-full trailing blocks must still respect `(8, 128)` alignment (or pad inputs explicitly) — do **not** assume Mosaic always silently pads arbitrary misaligned shapes, as invalid non-full trailing TPU blocks can fail lowering outright.",
+        "resource_ids": [
+          "R.web.pallas-jax-dev"
+        ]
+      },
+      "tutor_context": "Introduces the 4 Pallas concepts (kernel/Ref, grid, BlockSpec with block-index rule, out_shape), the purity boundary, a fused RMSNorm kernel written for interpret=True, and which backends accept a plain pallas_call.",
+      "prediction": {
+        "prompt_md": "Before reading: in Pallas, why must every tensor slice loaded through a BlockSpec have static shapes (and typically multiples of hardware tile sizes like 8×128 on TPU), and what role does the `grid` tuple play?",
+        "hint_md": "Think about how a custom kernel decides how much on-chip VMEM/SMEM to reserve at compile time and how to schedule independent output tiles.",
+        "expected_key_idea_md": "Static tile shapes let Mosaic allocate fixed on-chip VMEM/SMEM buffers and emit aligned DMA transfers with zero padding waste. The `grid` tuple defines the loop space of kernel invocations—each grid coordinate maps via each BlockSpec's `index_map` to the exact HBM tile fetched into on-chip Refs."
+      },
+      "proposition_ids": [
+        "P-sys-pallas-pipelining",
+        "P-sys-accelerator-tiles"
+      ]
+    },
+    {
+      "segment_id": "L11.S05",
+      "order": 5,
+      "start_min": 17,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: Pallas grid, BlockSpecs, and VMEM pipeline",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O2"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels"
+      ],
+      "content": {
+        "media_id": "L11.M2",
+        "notes_md": "Study the diagram end-to-end (Pallas grid, BlockSpecs, and VMEM pipeline), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L11: Pallas grid, BlockSpecs, and VMEM pipeline."
+    },
+    {
+      "segment_id": "L11.S06",
+      "order": 6,
+      "start_min": 19,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check 1: Grids, BlockSpecs & purity",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O1",
+        "L11.O2"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L11.Q01",
+          "L11.Q02",
+          "L11.Q03"
+        ]
+      },
+      "tutor_context": "Checks Ref mutation purity boundary, BlockSpec block-index slicing, and remedial roofline ceiling on custom kernels."
+    },
+    {
+      "segment_id": "L11.S07",
+      "order": 7,
+      "start_min": 22,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 1: First Pallas kernels with interpret=True",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O2"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels"
+      ],
+      "content": {
+        "exercise_id": "L11.EX1"
+      },
+      "tutor_context": "Coding add_vectors_pallas, fused_swiglu_pallas and rmsnorm_pallas with pl.pallas_call and interpret=True."
+    },
+    {
+      "segment_id": "L11.S08",
+      "order": 8,
+      "start_min": 34,
+      "duration_min": 7,
+      "kind": "reading",
+      "title": "Mosaic TPU vs Mosaic GPU: two backends, one JAX frontend",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O1",
+        "L11.O3"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.accelerator_architecture"
+      ],
+      "content": {
+        "body_md": "**Why Pallas exposes backend-specific modules.** `pl.pallas_call` with a grid and `BlockSpec`s is the TPU (and interpret-mode) programming model, and `pltpu` (`jax.pallas.tpu`) tunes *how* a TPU pipelines memory. NVIDIA GPUs get their own entry point, `plgpu` (`jax.pallas.mosaic_gpu`), because Hopper and Blackwell kernels are organised around explicit threads, barriers and asynchronous copies rather than a `BlockSpec` pipeline. One JAX frontend, two launch calls.\n\n### 1. Mosaic TPU (`pltpu`): launched with `pl.pallas_call`\n- **Memory spaces:** `pltpu.MemorySpace.VMEM` (default for `BlockSpec`, 64 MiB/TC on v5p), `SMEM` (tiny scalar memory for dynamic block indices), and `HBM` (when you issue manual `pltpu.async_copy`).\n- **Alignment rule:** Keep the last two dimensions of every `block_shape` multiples of **`(8, 128)`** (8 sublanes × 128 lanes = one VREG tile) so you never waste VMEM or DMA bandwidth on padding.\n- **`dimension_semantics`:** Passed via `compiler_params=pltpu.CompilerParams(dimension_semantics=...)`. The two values you need are **`\"parallel\"`**, for grid axes whose iterations are independent (Mosaic may reorder them or split them across TensorCores), and **`\"arbitrary\"`**, for axes that must execute sequentially—such as a reduction axis that accumulates into a resident output. Never mark a reduction axis `\"parallel\"`, or you get a data race.\n- **Double-buffered pipelining:** When an input `BlockSpec` depends on the grid, Mosaic automatically allocates **2×** its VMEM tile size (double buffering) so DMA fetches tile `t + 1` while the MXU computes on tile `t`. When an output `BlockSpec` does *not* depend on the innermost reduction axis `k`, `o_ref` stays resident in VMEM across all `k` iterations—just zero it on `k == 0` with `@pl.when(pl.program_id(2) == 0)`!\n\n```python\nimport jax\nimport jax.numpy as jnp\nfrom jax import pallas as pl\nfrom jax.pallas import tpu as pltpu\n\ndef _matmul_kernel(x_ref, y_ref, o_ref):\n  @pl.when(pl.program_id(2) == 0)\n  def _init():\n    o_ref[...] = jnp.zeros_like(o_ref)\n  o_ref[...] += jnp.dot(\n      x_ref[...], y_ref[...], preferred_element_type=jnp.float32\n  )\n\ndef matmul_tpu(x, y, bm=256, bn=256, bk=128, interpret=False):\n  (m, k), (_, n) = x.shape, y.shape\n  return pl.pallas_call(\n      _matmul_kernel,\n      out_shape=jax.ShapeDtypeStruct((m, n), jnp.float32),\n      grid=(m // bm, n // bn, k // bk),\n      in_specs=[\n          pl.BlockSpec(block_shape=(bm, bk), index_map=lambda i, j, kk: (i, kk)),\n          pl.BlockSpec(block_shape=(bk, bn), index_map=lambda i, j, kk: (kk, j)),\n      ],\n      out_specs=pl.BlockSpec(block_shape=(bm, bn), index_map=lambda i, j, kk: (i, j)),\n      compiler_params=pltpu.CompilerParams(\n          dimension_semantics=(\"parallel\", \"parallel\", \"arbitrary\")),\n      interpret=interpret,  # False compiles on TPU only; True evaluates anywhere\n  )(x, y)\n```\n\n*(Note: use `@pl.when(...)` rather than a Python `if`, because `pl.program_id(2)` is a traced value!)*\n\n### 2. Mosaic GPU (`plgpu`): launched with `plgpu.kernel`\n- **Why JAX added Mosaic GPU.** Older JAX releases lowered Pallas GPU kernels to Triton. Starting with Hopper (H100) and Blackwell, hitting > 70% peak requires explicit asynchronous **TMA** (`plgpu.copy_gmem_to_smem`), warp-group matrix multiply-accumulate (**WGMMA**, `plgpu.wgmma`), tensor memory (**TMEM** on Blackwell), and **producer–consumer warp specialization** with explicit barrier refs (`plgpu.Barrier`).\n- **A different launch call.** A GPU kernel does not go through `in_specs` / `out_specs`. You decorate a body with `plgpu.kernel`, give it an output type and a parallel `grid` with `grid_names`, and optionally declare scratch (`plgpu.SMEM` buffers, barriers). Inside the body the `Ref`s are whole arrays in global memory, and you slice the current block yourself:\n\n```python\nimport functools\nimport jax\nimport jax.numpy as jnp\nfrom jax import pallas as pl\nfrom jax.pallas import mosaic_gpu as plgpu\n\n# GPU only: for reading, not part of this lecture's CPU exercises.\n@functools.partial(\n    plgpu.kernel,\n    out_type=jax.ShapeDtypeStruct((256,), jnp.float32),  # spelled out_shape in older releases\n    grid=(2,),\n    grid_names=(\"x\",),\n)\ndef add_one_gpu(x_ref, y_ref):\n  block = pl.ds(jax.lax.axis_index(\"x\") * 128, 128)  # refs are whole global-memory arrays\n  y_ref[block] = x_ref[block] + 1.0\n```\n\n- **From there** `plgpu.emit_pipeline`, `plgpu.load` and `plgpu.wgmma` give JAX developers the same hardware primitives FlashAttention-3 uses in C++/CuTe, right inside Python. Keyword names in this module have changed between releases, so read the Mosaic GPU reference for the JAX version you have pinned.\n\n**Scratchpad capacity math.** Always sum your live tiles (×2 for double-buffered streaming inputs!) before picking `block_shape`. Example for blocked matmul with `B_m = 256, B_n = 256, B_k = 128`, bf16 inputs (2 B), fp32 accumulator (4 B):\n- `A` double-buffered: `2 · 256 · 128 · 2 = 128 KiB`\n- `B` double-buffered: `2 · 128 · 256 · 2 = 128 KiB`\n- `C` resident accumulator: `256 · 256 · 4 = 256 KiB`\n- **Total: 512 KiB** — tiny inside 64 MiB TPU v5p VMEM, yet already **too big** for one H100 SM's 228 KB SMEM (where you would pick smaller tiles like `128 × 128 × 64`, which need 128 KiB).",
+        "resource_ids": [
+          "R.web.pallas-jax-dev",
+          "R.web.jax-ml-github-io-scaling-book-tpus",
+          "R.web.jax-ml-github-io-scaling-book-gpus"
+        ]
+      },
+      "tutor_context": "Compares the two launch paths: Mosaic TPU through pl.pallas_call (VMEM/SMEM, 8x128 alignment, dimension_semantics \"parallel\" or \"arbitrary\", double buffering, @pl.when) and Mosaic GPU through plgpu.kernel (TMA/WGMMA/TMEM, barriers), plus the exact scratchpad KiB calculation."
+    },
+    {
+      "segment_id": "L11.S09",
+      "order": 9,
+      "start_min": 41,
+      "duration_min": 4,
+      "kind": "video",
+      "title": "GPU MODE Lecture 14: Practitioner's guide to Triton",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O2"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels"
+      ],
+      "content": {
+        "media_id": "L11.V2",
+        "start_s": 0,
+        "end_s": 240,
+        "notes_md": "Watch the first four minutes of this practitioner-oriented Triton session. Keep a mental mapping to Pallas as you watch: every Triton block pointer and `tl.program_id` has a direct `BlockSpec` and `pl.program_id` twin."
+      },
+      "tutor_context": "Opening of GPU MODE Lecture 14 (Practitioner's Guide to Triton), the reference point for Triton syntax in the side-by-side reading."
+    },
+    {
+      "segment_id": "L11.S10",
+      "order": 10,
+      "start_min": 45,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 2: Blocked matmul kernel in Pallas & scratchpad sizing",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O2",
+        "L11.O3"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "exercise_id": "L11.EX2"
+      },
+      "tutor_context": "Coding matmul_pallas on a 3D grid (M_b, N_b, K_b) with @pl.when init and fp32 accumulation, then the matmul_scratchpad_bytes and tile_pipeline_compute_bound helpers; choose_best_matmul_tile is the after-class stretch."
+    },
+    {
+      "segment_id": "L11.S11",
+      "order": 11,
+      "start_min": 57,
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: clear your scratchpad",
+      "tier": 4,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. Stretch and check one intuition: in your blocked matmul kernel from Exercise 2, what bug would happen if you forgot `@pl.when(pl.program_id(2) == 0)` and simply wrote `o_ref[...] += ...`?"
+      },
+      "tutor_context": "Mid-lecture 3-minute break."
+    },
+    {
+      "segment_id": "L11.S12",
+      "order": 12,
+      "start_min": 60,
+      "duration_min": 7,
+      "kind": "reading",
+      "title": "Side-by-side: Pallas vs Triton (reading the wider literature)",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O2"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels"
+      ],
+      "content": {
+        "body_md": "**Why every JAX engineer must still read Triton fluently.** Most open-source kernel tutorials, benchmarks (including CS336 Lecture 6 and GPU MODE), and PyTorch libraries (FlagGems, Liger-Kernel, vLLM) are written in **Triton**—and earlier JAX releases used Triton as Pallas's GPU backend before Mosaic GPU matured. Once you know the translation dictionary below, you can port any Triton kernel to Pallas in minutes:\n\n| Concept | Pallas (JAX / Mosaic) | Triton (PyTorch) |\n|---|---|---|\n| Entry point | `pl.pallas_call` (TPU, interpret mode) / `plgpu.kernel` (GPU) | `@triton.jit` |\n| Launch grid | `grid=(M_b, N_b)` (or `3D` with `\"arbitrary\"` axis) | `grid=(cdiv(M, BM), cdiv(N, BN))` (all parallel) |\n| Program index | `pl.program_id(axis)` | `tl.program_id(axis)` |\n| Tile addressing | `BlockSpec(block_shape, index_map)` (**block indices**) | `offs = pid * BM + tl.arange(0, BM)` (**element offsets**) |\n| Load / store | `x_ref[...]` / `o_ref[...] = val` | `tl.load(ptr + offs, mask=...)` / `tl.store(...)` |\n| Boundary guard | Pad input or `pl.ds` / explicit mask inside kernel | `mask=offs < N, other=0.0` |\n| Conditional op | `@pl.when(cond)` / `jnp.where` | `if cond:` / `tl.where` |\n| Inner reduction loop | Grid axis (`\"arbitrary\"`) or `jax.lax.fori_loop` | `for k in range(0, K, BK):` |\n| Matmul primitive | `jnp.dot(..., preferred_element_type=jnp.float32)` | `tl.dot(a, b, acc=acc)` |\n| On-chip scratch | `scratch_shapes=[pltpu.VMEM(...)]` / `plgpu.SMEM(...)` | Managed implicitly by Triton compiler |\n| Autodiff hook | `@jax.custom_vjp` | `torch.autograd.Function` |\n\n**Read this Triton blocked matmul next to your Pallas `EX2`:**\n\n```python\n# Triton reference (not executed here — compare line by line with Pallas!)\n@triton.jit\ndef matmul_triton(a_ptr, b_ptr, c_ptr, M, N, K, stride_am, stride_ak,\n                  stride_bk, stride_bn, stride_cm, stride_cn,\n                  BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr):\n  pid_m, pid_n = tl.program_id(0), tl.program_id(1)\n  offs_m = pid_m * BM + tl.arange(0, BM)\n  offs_n = pid_n * BN + tl.arange(0, BN)\n  offs_k = tl.arange(0, BK)\n  acc = tl.zeros((BM, BN), dtype=tl.float32)\n  for k in range(0, K, BK):\n    a = tl.load(a_ptr + offs_m[:, None]*stride_am + (k + offs_k[None, :])*stride_ak,\n                mask=(offs_m[:, None] < M) & (k + offs_k[None, :] < K), other=0.0)\n    b = tl.load(b_ptr + (k + offs_k[:, None])*stride_bk + offs_n[None, :]*stride_bn,\n                mask=(k + offs_k[:, None] < K) & (offs_n[None, :] < N), other=0.0)\n    acc = tl.dot(a, b, acc=acc)\n  tl.store(c_ptr + offs_m[:, None]*stride_cm + offs_n[None, :]*stride_cn,\n           acc.to(c_ptr.dtype.element_ty),\n           mask=(offs_m[:, None] < M) & (offs_n[None, :] < N))\n```\n\n**Key design trade-off.** Notice how Pallas's `BlockSpec` completely removes stride arithmetic and lets the compiler *guarantee* double-buffered DMA prefetching across the grid, whereas Triton hands you explicit raw pointers and elementwise `mask=` clauses (convenient for non-divisible sizes without padding, while keeping shared-memory staging implicit inside the compiler).",
+        "resource_ids": [
+          "R.web.pallas-jax-dev",
+          "R.web.github-com-gpu-mode-lectures",
+          "R.web.cs336-playlist"
+        ]
+      },
+      "tutor_context": "Complete translation table and side-by-side blocked matmul comparing Pallas (BlockSpec, grid, @pl.when) against Triton (raw pointer arithmetic, tl.load masks, for loop)."
+    },
+    {
+      "segment_id": "L11.S13",
+      "order": 13,
+      "start_min": 67,
+      "duration_min": 4,
+      "kind": "paper",
+      "title": "Paper: why modern kernels expose async pipelines (FlashAttention-3)",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O1",
+        "L11.O3"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.flash_attention",
+        "sys.accelerator_architecture"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§2–§3):** Earlier GPU kernels assumed synchronous thread-level loads and matmuls. On Hopper (H100), peak utilization depends on overlapping three asynchronous hardware engines at once: the Tensor Memory Accelerator (TMA) copying tiles from HBM into SMEM, WGMMA warp-group Tensor Core instructions computing on the *previous* tile, and special-function units computing softmax exponentials on a *third* tile—coordinated by lightweight hardware barriers rather than stalling every warp.\n\n**Why this motivates Mosaic GPU and Mosaic TPU:** TPU has *always* been programmed this way (async DMA + VPU + MXU running concurrently via VLIW bundles). Mosaic GPU brings that exact explicit-pipeline discipline to Hopper and Blackwell GPUs inside Pallas, closing the gap between Python-authored kernels and hand-written C++/CuTe.",
+        "attribution": "Shah et al., FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision, arXiv:2407.08608, §2–§3. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2407.08608",
+        "section": "§2 Background: Multi-Head Attention and GPU Characteristics & §3 FlashAttention-3: Algorithm"
+      },
+      "tutor_context": "Connects FlashAttention-3's asynchronous TMA/WGMMA/SFU overlap to why Pallas's Mosaic TPU and Mosaic GPU backends expose explicit pipelines.",
+      "proposition_ids": [
+        "P-sys-pallas-pipelining"
+      ]
+    },
+    {
+      "segment_id": "L11.S14",
+      "order": 14,
+      "start_min": 71,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check 2: Reduction grids, interpret mode & custom_vjp",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O2",
+        "L11.O4"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "autodiff.custom_rules"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L11.Q04",
+          "L11.Q05",
+          "L11.Q06"
+        ]
+      },
+      "tutor_context": "Checks dimension_semantics on reduction axis, interpret=True purpose, and remedial custom_vjp requirement."
+    },
+    {
+      "segment_id": "L11.S15",
+      "order": 15,
+      "start_min": 74,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "FlashAttention forward in Pallas + wiring jax.custom_vjp",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O2",
+        "L11.O4"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.flash_attention",
+        "autodiff.custom_rules"
+      ],
+      "content": {
+        "body_md": "**Translating L10's `flash_fwd_head` into Pallas.** We map the single-head `[T, d_h]` forward pass onto a **2D grid `(T_r, T_c)`** where `i = pl.program_id(0)` indexes the query block (`\"parallel\"`) and `j = pl.program_id(1)` streams the KV block (`\"arbitrary\"`):\n\n- **`q_ref`:** `BlockSpec((B_r, d_h), lambda i, j: (i, 0))` — invariant to `j`, stays pinned in scratchpad!\n- **`k_ref`, `v_ref`:** `BlockSpec((B_c, d_h), lambda i, j: (j, 0))` — streamed and double-buffered across `j`!\n- **`o_ref`:** `BlockSpec((B_r, d_h), lambda i, j: (i, 0))` — written to HBM once, on the *last* step `j == T_c − 1`, as `acc ÷ l`.\n- **`lse_ref`:** `BlockSpec((B_r, 1), lambda i, j: (i, 0))` — written once on `j == T_c − 1` as `m + ln(l)`. Declare this output as `[T, 1]` and squeeze it outside the call.\n- **Running state `(acc_ref, m_ref, l_ref)`:** fp32 buffers that must survive across `j`. Use one shape convention everywhere: `acc` is `(B_r, d_h)` and `m`, `l` are **`(B_r, 1)` columns**, so every reduction in the kernel uses `keepdims=True` and nothing needs `[:, None]`. *Portable route* (Exercise 3; works with `interpret=True`): make them extra fp32 outputs whose `index_map` is independent of `j`, and drop them after the call. *TPU route:* `scratch_shapes=[pltpu.VMEM((B_r, d_h), jnp.float32), pltpu.VMEM((B_r, 1), jnp.float32), pltpu.VMEM((B_r, 1), jnp.float32)]` keeps them in VMEM without allocating HBM.\n\n```python\ndef _flash_fwd_kernel(\n    q_ref, k_ref, v_ref,          # inputs\n    o_ref, lse_ref,               # outputs, written once at j == n_kv - 1\n    acc_ref, m_ref, l_ref,        # fp32 state, invariant to j: (B_r, d_h), (B_r, 1), (B_r, 1)\n    *, block_q: int, block_k: int, n_kv: int, causal: bool, scale: float,\n):\n  i, j = pl.program_id(0), pl.program_id(1)\n\n  @pl.when(j == 0)\n  def _init():\n    acc_ref[...] = jnp.zeros_like(acc_ref)\n    m_ref[...] = jnp.full_like(m_ref, -jnp.inf)\n    l_ref[...] = jnp.zeros_like(l_ref)\n\n  should_run = (j * block_k < (i + 1) * block_q) if causal else True\n  @pl.when(should_run)\n  def _body():\n    q_i = q_ref[...].astype(jnp.float32)\n    k_j = k_ref[...].astype(jnp.float32)\n    v_j = v_ref[...].astype(jnp.float32)\n    s_ij = jnp.dot(q_i, k_j.T, preferred_element_type=jnp.float32) * scale\n    if causal:\n      q_pos = i * block_q + jnp.arange(block_q)[:, None]\n      k_pos = j * block_k + jnp.arange(block_k)[None, :]\n      s_ij = jnp.where(k_pos <= q_pos, s_ij, -jnp.inf)\n    m_prev, l_prev = m_ref[...], l_ref[...]                       # (B_r, 1) each\n    m_new = jnp.maximum(m_prev, jnp.max(s_ij, axis=-1, keepdims=True))\n    alpha = jnp.where(m_new == -jnp.inf, 0.0, jnp.exp(m_prev - m_new))\n    p_tilde = jnp.where(m_new == -jnp.inf, 0.0, jnp.exp(s_ij - m_new))\n    l_ref[...] = alpha * l_prev + jnp.sum(p_tilde, axis=-1, keepdims=True)\n    acc_ref[...] = alpha * acc_ref[...] + jnp.dot(\n        p_tilde, v_j, preferred_element_type=jnp.float32)\n    m_ref[...] = m_new\n\n  @pl.when(j == n_kv - 1)\n  def _finalize():\n    o_ref[...] = (acc_ref[...] / l_ref[...]).astype(o_ref.dtype)\n    lse_ref[...] = m_ref[...] + jnp.log(l_ref[...])               # (B_r, 1)\n```\n\n**Launching it.** Use `grid=(T_r, T_c)` and pass `scale` (default `d_h ** -0.5`) through `functools.partial`. On a TPU add `compiler_params=pltpu.CompilerParams(dimension_semantics=(\"parallel\", \"arbitrary\"))`. Here the `@pl.when(should_run)` really skips future tiles, because `i` and `j` are grid coordinates rather than `vmap`-batched values. On a GPU this `pallas_call` runs only with `interpret=True`; a compiled GPU FlashAttention is a `plgpu.kernel` with its own pipeline, which this course does not build.\n\n**Composing with `jax.grad` via `jax.custom_vjp`.** Reverse-mode autodiff cannot differentiate through `pl.pallas_call` on its own, and even if it could it would not know the recomputing backward pass. Wrap it exactly as in Lecture 10:\n- `_fwd(q, k, v)` calls `flash_pallas_fwd(q, k, v)` and returns `out, (q, k, v, out, lse)`.\n- `_bwd(res, do)` calls the backward kernel (reusing `flash_bwd_head` from L10 in `nanolm/flash.py`, or a Pallas backward kernel on TPU) and returns `(dq, dk, dv)`.\n- Even better: during `_fwd` you can `jax.vmap` over batch `B` and head `H` (or fold `(B, H)` straight into the Pallas grid `(B, H, T_r, T_c)` so all heads run in a single kernel launch!).",
+        "resource_ids": [
+          "R.web.pallas-jax-dev",
+          "R.web.docs-jax-dev-en-latest-notebooks-autodiff-cookbook-html"
+        ]
+      },
+      "tutor_context": "Pallas FlashAttention forward kernel on a 2D grid (T_r, T_c): @pl.when init, causal skip and finalize; running state m and l kept as (B_r, 1) columns with keepdims=True throughout; TPU launch with dimension_semantics (\"parallel\", \"arbitrary\"); interpret-only on GPU; and custom_vjp wiring for autodiff."
+    },
+    {
+      "segment_id": "L11.S16",
+      "order": 16,
+      "start_min": 80,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: Pallas explicit grids, BlockSpecs, and VMEM double-buffering",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O2",
+        "L11.O4"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.flash_attention",
+        "autodiff.custom_rules"
+      ],
+      "content": {
+        "media_id": "L11.M1",
+        "notes_md": "Watch this narrated animation (41s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L11: Pallas explicit grids, BlockSpecs, and VMEM double-buffering.",
+      "proposition_ids": [
+        "P-sys-pallas-pipelining"
+      ]
+    },
+    {
+      "segment_id": "L11.S17",
+      "order": 17,
+      "start_min": 82,
+      "duration_min": 15,
+      "kind": "exercise",
+      "title": "Exercise 3: Pallas FlashAttention forward kernel",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O2"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.flash_attention"
+      ],
+      "content": {
+        "exercise_id": "L11.EX3"
+      },
+      "tutor_context": "Coding flash_pallas_fwd_head and the batched flash_pallas_fwd with BlockSpecs, @pl.when init/causal-skip/finalize and (block_q, 1) running state, verified with interpret=True against the L10 reference; flash_pallas_fwd_gqa is the after-class stretch."
+    },
+    {
+      "segment_id": "L11.S18",
+      "order": 18,
+      "start_min": 97,
+      "duration_min": 4,
+      "kind": "video",
+      "title": "GPU MODE Lecture 29: Triton internals — lowering tiles to hardware",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O1",
+        "L11.O3"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.accelerator_architecture"
+      ],
+      "content": {
+        "media_id": "L11.V3",
+        "start_s": 0,
+        "end_s": 240,
+        "notes_md": "Watch the first four minutes of Kapil Sharma's talk on Triton's compiler internals. The question to carry out of it: what has to happen between a block-level program and the registers, shared memory and tensor cores that run it? Mosaic answers the same question for Pallas."
+      },
+      "tutor_context": "Opening of GPU MODE Lecture 29 on Triton compiler internals, used to motivate what a kernel compiler such as Mosaic must do."
+    },
+    {
+      "segment_id": "L11.S19",
+      "order": 19,
+      "start_min": 101,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 4: Wiring jax.custom_vjp & roofline verification",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O3",
+        "L11.O4"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "autodiff.custom_rules",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "exercise_id": "L11.EX4"
+      },
+      "tutor_context": "Wrapping the Pallas forward and the recomputing backward into flash_pallas_attention with jax.custom_vjp, checking jax.jit, jax.grad and jax.vmap, then coding flash_kernel_tflops and check_tpu_tile_alignment; benchmark_flash_vs_pallas is the after-class stretch."
+    },
+    {
+      "segment_id": "L11.S20",
+      "order": 20,
+      "start_min": 113,
+      "duration_min": 4,
+      "kind": "quiz",
+      "title": "Exit check: Triton mapping, alignment & stretch",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O2",
+        "L11.O3"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.accelerator_architecture"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L11.Q07",
+          "L11.Q08",
+          "L11.Q09",
+          "L11.Q10"
+        ]
+      },
+      "tutor_context": "Exit check: Pallas vs Triton addressing, TPU 8x128 alignment, stretch on double buffering, and stretch on 512 KiB scratchpad calculation."
+    },
+    {
+      "segment_id": "L11.S21",
+      "order": 21,
+      "start_min": 117,
+      "duration_min": 3,
+      "kind": "recap",
+      "title": "Recap and the bridge to Lecture 12",
+      "tier": 4,
+      "objective_ids": [
+        "L11.O1",
+        "L11.O2",
+        "L11.O3",
+        "L11.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**What you can now do.**\n- Decide when a custom kernel is justified (after profiling and checking `jax.nn.dot_product_attention` / SplashAttention) and what Pallas controls that XLA does not.\n- Write Pallas kernels with `grid`, `BlockSpec` (block indices, not element offsets!), mutable `Ref`s, and `@pl.when` accumulator logic, and test them portably with `interpret=True`.\n- Distinguish Mosaic TPU (launched with `pl.pallas_call`: `VMEM`, `(8, 128)` alignment, `dimension_semantics`, double buffering) from Mosaic GPU (launched with `plgpu.kernel`: `SMEM`, async TMA/WGMMA, barriers), and read Triton kernels side by side.\n- Wrap a Pallas FlashAttention kernel in `jax.custom_vjp` so it composes cleanly with `jax.grad` and `jax.jit`.\n\n**Before Lecture 12.** Read the Pallas quickstart and TPU pipelining page on `pallas.jax.dev`, and check how SplashAttention handles block-sparse document masks.\n\n**Next: Lecture 12** completes single-accelerator performance engineering by tackling the *rest* of HBM: **activation checkpointing** (`jax.checkpoint` policies) and **mixed precision** (bf16 compute over fp32 master state, plus FP8 scaling)."
+      },
+      "tutor_context": "Recap of L11 objectives and bridge to L12 activation checkpointing and mixed precision."
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L11.M1",
+      "kind": "manim",
+      "title": "Pallas explicit grids, BlockSpecs, and VMEM double-buffering",
+      "file": "lecture_11/l11_pallas_kernel_tiling.mp4",
+      "duration_s": 41,
+      "alt": "Narrated Manim animation: Pallas explicit grids, BlockSpecs, and VMEM double-buffering.",
+      "bytes": 930632,
+      "transcript_md": "In Act 1, pl.pallas_call launches an explicit 4 x 4 grid where each program_id (i, j) maps via a BlockSpec (block_shape=(128, 128), index_map=lambda i, j: (i, j)) to its own HBM slice—for instance, program_id (1, 2) owns [128:256, 256:384]. In Act 2, asynchronous DMA copies stage tiles from high-latency HBM into two alternating on-chip VMEM/SMEM slots: while the MXU or Tensor Core executes Tile k from Slot 0, async DMA prefetches Tile k+1 into Slot 1. In Act 3, a three-row pipeline Gantt chart (DMA In, Compute, DMA Out) shows steady-state execution overlapping Prefetch k+1, Compute k, and Store k-1 simultaneously."
+    },
+    {
+      "media_id": "L11.M2",
+      "kind": "diagram",
+      "title": "Pallas grid, BlockSpecs, and VMEM pipeline",
+      "file": "lecture_11/l11_pallas_grid_vmem_pipeline.png",
+      "alt": "Technical architecture diagram: Pallas grid, BlockSpecs, and VMEM pipeline.",
+      "bytes": 1108982
+    },
+    {
+      "media_id": "L11.V1",
+      "kind": "youtube",
+      "start_s": 9648,
+      "end_s": 9948,
+      "chapters": [
+        {
+          "t_s": 9648,
+          "title": "Intro to Triton with examples"
+        },
+        {
+          "t_s": 10466,
+          "title": "Flash Attention forward (coding)"
+        }
+      ],
+      "window_verified": true,
+      "alt": "Umar Jamil derives FlashAttention from first principles and codes it with Triton.",
+      "title": "Flash Attention derived and coded from first principles with Triton (Python)",
+      "youtube_id": "zy8ChVd_oTM",
+      "url": "https://www.youtube.com/watch?v=zy8ChVd_oTM",
+      "resource_id": "R.yt.zy8ChVd_oTM",
+      "speaker": "Umar Jamil",
+      "channel": "Umar Jamil"
+    },
+    {
+      "media_id": "L11.V2",
+      "kind": "youtube",
+      "start_s": 0,
+      "end_s": 240,
+      "chapters": [],
+      "window_verified": false,
+      "alt": "GPU MODE Lecture 14 (Umer Hayat Adil): practitioner's guide to writing Triton kernels.",
+      "title": "Lecture 14: Practitioners Guide to Triton",
+      "youtube_id": "DdTsX6DQk24",
+      "url": "https://www.youtube.com/watch?v=DdTsX6DQk24",
+      "resource_id": "R.yt.DdTsX6DQk24",
+      "speaker": "Umer Hayat Adil (GPU MODE)",
+      "channel": "GPU MODE"
+    },
+    {
+      "media_id": "L11.V3",
+      "kind": "youtube",
+      "start_s": 0,
+      "end_s": 240,
+      "chapters": [],
+      "window_verified": false,
+      "alt": "GPU MODE Lecture 29 (Kapil Sharma): Triton compiler internals and MLIR lowering.",
+      "title": "Lecture 29: Triton Internals",
+      "youtube_id": "njgow_zaJMw",
+      "url": "https://www.youtube.com/watch?v=njgow_zaJMw",
+      "resource_id": "R.yt.njgow_zaJMw",
+      "speaker": "Kapil Sharma (Meta)",
+      "channel": "GPU MODE"
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.web.pallas-jax-dev",
+      "kind": "doc",
+      "title": "JAX Pallas Custom Kernels",
+      "url": "https://pallas.jax.dev/",
+      "verified": true,
+      "note": "Official Pallas documentation: grid and BlockSpec semantics, TPU pipelining, and the Mosaic GPU guide."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-tpus",
+      "kind": "book",
+      "title": "All About TPUs",
+      "url": "https://jax-ml.github.io/scaling-book/tpus/",
+      "verified": true,
+      "note": "TPU VMEM, SMEM, 8×128 VREG layout, and DMA engine mechanics."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-gpus",
+      "kind": "book",
+      "title": "How to Think About GPUs",
+      "url": "https://jax-ml.github.io/scaling-book/gpus/",
+      "verified": true,
+      "note": "GPU SMEM, warps, TMA/WGMMA, and memory hierarchy backing Mosaic GPU."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-roofline",
+      "kind": "book",
+      "title": "Intro to Rooflines (All About Rooflines)",
+      "url": "https://jax-ml.github.io/scaling-book/roofline/",
+      "verified": true,
+      "note": "Roofline analysis for sizing tiles and checking pipeline balance."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-profiling",
+      "kind": "book",
+      "title": "How to Profile TPU Programs",
+      "url": "https://jax-ml.github.io/scaling-book/profiling/",
+      "verified": true,
+      "note": "Measuring Pallas kernel execution and spotting DMA stalls."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-notebooks-autodiff-cookbook-html",
+      "kind": "doc",
+      "title": "JAX Autodiff Cookbook (grad / jvp / vjp / jacfwd / jacrev)",
+      "url": "https://docs.jax.dev/en/latest/notebooks/autodiff_cookbook.html",
+      "verified": true,
+      "note": "Reference for `jax.custom_vjp` used to wrap `pallas_call`."
+    },
+    {
+      "resource_id": "R.arxiv.2407.08608",
+      "kind": "paper",
+      "title": "FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision",
+      "url": "https://arxiv.org/abs/2407.08608",
+      "verified": true,
+      "authors": "Shah et al.",
+      "year": 2024,
+      "note": "Motivates async TMA/WGMMA pipelining and warp specialization in Mosaic GPU.",
+      "snippet_md": "Paraphrase: hitting Hopper peak requires overlapping async TMA memory transfers, WGMMA matmuls, and softmax exponentials via barrier-synchronized warp specialization."
+    },
+    {
+      "resource_id": "R.web.github-com-gpu-mode-lectures",
+      "kind": "doc",
+      "title": "GPU-MODE Open-Source Lecture Repository",
+      "url": "https://github.com/gpu-mode/lectures",
+      "verified": true,
+      "note": "Companion notebooks and Triton/CUDA code examples."
+    },
+    {
+      "resource_id": "R.yt.zy8ChVd_oTM",
+      "kind": "video",
+      "title": "Flash Attention derived and coded from first principles with Triton (Python)",
+      "url": "https://www.youtube.com/watch?v=zy8ChVd_oTM",
+      "verified": true,
+      "authors": "Umar Jamil",
+      "year": 2024,
+      "youtube_id": "zy8ChVd_oTM",
+      "channel": "Umar Jamil",
+      "note": "FlashAttention derived step by step and then coded as a Triton kernel."
+    },
+    {
+      "resource_id": "R.yt.DdTsX6DQk24",
+      "kind": "video",
+      "title": "Lecture 14: Practitioners Guide to Triton",
+      "url": "https://www.youtube.com/watch?v=DdTsX6DQk24",
+      "verified": true,
+      "authors": "Umer Hayat Adil (GPU MODE)",
+      "year": 2024,
+      "youtube_id": "DdTsX6DQk24",
+      "note": "Full hands-on Triton guide.",
+      "channel": "GPU MODE"
+    },
+    {
+      "resource_id": "R.yt.njgow_zaJMw",
+      "kind": "video",
+      "title": "Lecture 29: Triton Internals",
+      "url": "https://www.youtube.com/watch?v=njgow_zaJMw",
+      "verified": true,
+      "authors": "Kapil Sharma (Meta)",
+      "year": 2024,
+      "youtube_id": "njgow_zaJMw",
+      "note": "How Triton lowers tile IR to hardware instructions.",
+      "channel": "GPU MODE"
+    },
+    {
+      "resource_id": "R.yt.Cl2B_hmg4gA",
+      "kind": "video",
+      "title": "Lecture 75 [ScaleML Series] GPU Programming Fundamentals + ThunderKittens",
+      "url": "https://www.youtube.com/watch?v=Cl2B_hmg4gA",
+      "verified": true,
+      "authors": "William Brandon & Simran Arora",
+      "year": 2025,
+      "youtube_id": "Cl2B_hmg4gA",
+      "note": "Optional: modern tile-level GPU programming principles.",
+      "channel": "GPU MODE"
+    },
+    {
+      "resource_id": "R.web.cs336-playlist",
+      "kind": "doc",
+      "title": "Stanford CS336 Spring 2025 Official YouTube Playlist (Stanford Online)",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_",
+      "verified": true,
+      "note": "Official Stanford Online playlist for CS336. Opens on YouTube; it is not playable in the in-app player."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L11.EX1",
+      "title": "First Pallas kernels with interpret=True",
+      "objective_ids": [
+        "L11.O2"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels"
+      ],
+      "est_min": 12,
+      "homework_min": 0,
+      "difficulty": "warm-up",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/kernels/pallas_basics.py",
+      "suggested_test_class": "PallasBasicsTest",
+      "test_class": "PallasBasicsTest",
+      "functions": [
+        "add_vectors_pallas",
+        "fused_swiglu_pallas",
+        "rmsnorm_pallas"
+      ],
+      "stretch_functions": [],
+      "brief_md": "Write three small Pallas kernels in a scratch module, `nanolm/kernels/pallas_basics.py`. Every function defaults to `interpret=True`, the only mode that runs on CPU and GPU.\n\n**In class (12 min):** `add_vectors_pallas`, then `rmsnorm_pallas` (adapt the listing from the reading). `fused_swiglu_pallas` follows the same pattern; finish it after class if the 12 minutes run out.\n\n- `add_vectors_pallas(x, y, block_size=128, interpret=True)`: elementwise `x + y` for 1D arrays divisible by `block_size` using `pl.BlockSpec(block_shape=(block_size,), index_map=lambda i: (i,))`.\n- `fused_swiglu_pallas(gate, up, block_m=8, block_n=128, interpret=True)`: compute `jax.nn.silu(gate.astype(jnp.float32)) * up.astype(jnp.float32)` in a single 2D tiled kernel and cast back to `gate.dtype`.\n- `rmsnorm_pallas(x, w, block_m=8, eps=1e-6, interpret=True)`: row-wise RMSNorm over 2D `x` (`[M, D]`) and 1D `w` (`[D]`), keeping `w` loop-invariant (`index_map=lambda i: (0,)`), accumulating variance in `float32`.",
+      "hints_md": "- Kernel bodies must return `None` and mutate only `out_refs` via `o_ref[...] = ...`.\n- Always pass keyword args `pl.BlockSpec(block_shape=..., index_map=...)` and verify `index_map` returns **block indices** (`(i, j)`), not `(i * block_m, j * block_n)`.\n- For `rmsnorm_pallas`, `block_shape` for `x` is `(block_m, d)` so each kernel invocation sees the entire row to reduce along `axis=-1`.",
+      "done_when_md": "`PallasBasicsTest` passes against your code (`LAB_STARTER=1`): You are done when, with `interpret=True` on CPU: (1) `add_vectors_pallas(x, y)` equals `x + y` exactly for 1D `float32` inputs of length 512; (2) `fused_swiglu_pallas(gate, up)` matches `jax.nn.silu(gate) * up` within `1e-5` on a `[16, 256]` `float32` input and within `1e-2` on bf16; (3) `rmsnorm_pallas(x, w)` matches your L07 `rms_norm(x, w)` within `1e-5` on `[16, 256]`; and (4) each kernel body returns `None` and writes only through `o_ref[...]`.",
+      "starter_file": "labs/lecture_11/exercises.py",
+      "test_file": "labs/lecture_11/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::PallasBasicsTest",
+      "test_command_cwd": "labs/lecture_11"
+    },
+    {
+      "exercise_id": "L11.EX2",
+      "title": "Blocked matmul kernel in Pallas & scratchpad sizing",
+      "objective_ids": [
+        "L11.O2",
+        "L11.O3"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.roofline_model"
+      ],
+      "est_min": 12,
+      "homework_min": 15,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/kernels/pallas_basics.py",
+      "suggested_test_class": "PallasMatmulTest",
+      "test_class": "PallasMatmulTest",
+      "functions": [
+        "matmul_pallas",
+        "matmul_scratchpad_bytes",
+        "tile_pipeline_compute_bound"
+      ],
+      "stretch_functions": [
+        "choose_best_matmul_tile"
+      ],
+      "brief_md": "Implement a 3D-grid blocked matmul with resident fp32 accumulation, plus the scratchpad and pipeline-balance calculators (same scratch module as Exercise 1).\n\n**In class (12 min):** `matmul_pallas`. **Homework (about 15 min):** `matmul_scratchpad_bytes` and `tile_pipeline_compute_bound`. `choose_best_matmul_tile` (the largest aligned tile that fits a given scratchpad) is an optional stretch.\n\n- `matmul_pallas(x, y, bm=16, bn=16, bk=16, interpret=True)`: compute `x @ y` for `x: [M, K]`, `y: [K, N]` over `grid=(M // bm, N // bn, K // bk)`. Accumulate in `float32` via `out_shape=jax.ShapeDtypeStruct((M, N), jnp.float32)`, zero `o_ref` with `@pl.when(pl.program_id(2) == 0)`, and cast the returned array back to `x.dtype` outside `pallas_call`. Make `o_ref`'s `index_map=lambda i, j, k: (i, j)` independent of `k`.\n- `matmul_scratchpad_bytes(bm, bn, bk, input_bytes=2, accum_bytes=4, double_buffer_inputs=True)`: return `(buf * (bm*bk + bk*bn) * input_bytes) + (bm*bn*accum_bytes)` where `buf = 2` if `double_buffer_inputs` else `1`.\n- `tile_pipeline_compute_bound(bm, bn, bk, spec, input_bytes=2)`: return `True` if one `k`-step's compute time `(2·bm·bn·bk) / spec.peak_flops_per_s` is `≥` its DMA transfer time `((bm·bk + bk·bn)·input_bytes) / spec.hbm_bw_bytes_per_s` (meaning double buffering completely hides HBM latency!).",
+      "hints_md": "- Check `x_ref` `index_map=lambda i, j, k: (i, k)` and `y_ref` `index_map=lambda i, j, k: (k, j)`.\n- For `bm=256, bn=256, bk=128, input_bytes=2, accum_bytes=4, double_buffer_inputs=True`, `matmul_scratchpad_bytes` must return `524288` (512 KiB).\n- Notice `tile_pipeline_compute_bound` simplifies to `2·bm·bn ÷ ((bm + bn)·input_bytes) ≥ ridge_point` — independent of `bk`!",
+      "done_when_md": "`PallasMatmulTest` passes against your code (`LAB_STARTER=1`): You are done when: (1) `matmul_pallas(x, y, interpret=True)` matches `x @ y` within `1e-4` for a non-square case such as `48×64 @ 64×32` with `bm = bn = bk = 16` on `float32` inputs, and within `1e-2` on bf16; (2) the output `BlockSpec` you wrote does not depend on `k`; (3) `matmul_scratchpad_bytes(256, 256, 128)` returns `524288` (512 KiB); and (4) `matmul_scratchpad_bytes(128, 128, 64)` returns `131072`, which fits one H100 SM's 228 KB while 512 KiB does not.",
+      "starter_file": "labs/lecture_11/exercises.py",
+      "test_file": "labs/lecture_11/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::PallasMatmulTest",
+      "test_command_cwd": "labs/lecture_11"
+    },
+    {
+      "exercise_id": "L11.EX3",
+      "title": "Pallas FlashAttention forward kernel",
+      "objective_ids": [
+        "L11.O2"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.flash_attention"
+      ],
+      "est_min": 15,
+      "homework_min": 20,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/kernels/flash_pallas.py",
+      "suggested_test_class": "PallasFlashForwardTest",
+      "test_class": "PallasFlashForwardTest",
+      "functions": [
+        "flash_pallas_fwd_head",
+        "flash_pallas_fwd"
+      ],
+      "stretch_functions": [
+        "flash_pallas_fwd_gqa"
+      ],
+      "brief_md": "Port L10's `flash_fwd_head` into `nanolm/kernels/flash_pallas.py` as a Pallas kernel. `interpret=True` is the default because it is the only mode that runs on CPU and GPU; `interpret=False` compiles on a TPU.\n\n**In class (15 min):** `flash_pallas_fwd_head`, adapting the kernel from the reading. **Homework (20 min budgeted; allow more on a first attempt):** `flash_pallas_fwd` and the causal, non-causal and `scale` checks. `flash_pallas_fwd_gqa` is an optional stretch.\n\n- `flash_pallas_fwd_head(q, k, v, block_q=32, block_k=32, causal=True, scale=None, interpret=True)`: for single-head `[T, d_h]` inputs, run `pl.pallas_call` on `grid=(T // block_q, T // block_k)`. Keep `q_ref` invariant to `j`. Store running fp32 `acc` as `(block_q, d_h)` and `m`, `l` as `(block_q, 1)` columns in `j`-invariant output buffers (portable across `interpret=True` and TPU without backend-specific memory spaces), initialize them on `j == 0`, skip strictly masked causal blocks (`j * block_k >= (i + 1) * block_q`) with `@pl.when`, and on `j == n_kv - 1` write `acc / l` and `lse = m + ln(l)`. `scale=None` means `d_h ** -0.5`. Return `(out, lse)` with `lse.shape == (T,)`, dropping the state buffers.\n- `flash_pallas_fwd(q, k, v, block_q=32, block_k=32, causal=True, scale=None, interpret=True)`: apply across `[B, H, T, d_h]` via `jax.vmap` over batch and head.\n- After class: `flash_pallas_fwd_gqa` for `H_kv < H_q`.",
+      "hints_md": "- On `j == n_kv - 1`, remember to write `o_ref` only inside `@pl.when(j == n_kv - 1)` if `o_ref` is separate from `acc_ref`, or reuse `acc_ref` as an `float32` accumulator and divide at the end (then cast `out` to `q.dtype` outside `pallas_call`).\n- Guard `exp(m_prev - m_new)` and `exp(s_ij - m_new)` against `m_new == -jnp.inf` just like L10.EX1.\n- Reduce with `keepdims=True` (`jnp.max(s_ij, axis=-1, keepdims=True)`, `jnp.sum(p_tilde, axis=-1, keepdims=True)`) so `m` and `l` stay `(block_q, 1)`; mixing `(block_q,)` and `(block_q, 1)` silently broadcasts to `(block_q, block_q)`.\n- Use `jnp.dot(..., preferred_element_type=jnp.float32)` for both `Q·Kᵀ` and `P̃·V`.",
+      "done_when_md": "`PallasFlashForwardTest` passes against your code (`LAB_STARTER=1`): You are done when, with `interpret=True`: (1) `flash_pallas_fwd_head` matches L10's `flash_fwd_head` on both `out` and `lse` within `1e-5` (fp32) for `T = 64, d_h = 16`, with `causal=True` and `causal=False`; (2) `m` and `l` are `(block_q, 1)` everywhere in your kernel, with no `[:, None]` applied to them; (3) `lse` comes back with shape `(64,)`; and (4) `flash_pallas_fwd` on `[2, 2, 64, 16]` inputs matches L10's `flash_fwd` within `1e-5`.",
+      "starter_file": "labs/lecture_11/exercises.py",
+      "test_file": "labs/lecture_11/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::PallasFlashForwardTest",
+      "test_command_cwd": "labs/lecture_11"
+    },
+    {
+      "exercise_id": "L11.EX4",
+      "title": "Wiring jax.custom_vjp & roofline verification",
+      "objective_ids": [
+        "L11.O3",
+        "L11.O4"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "autodiff.custom_rules",
+        "sys.roofline_model"
+      ],
+      "est_min": 12,
+      "homework_min": 15,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/kernels/flash_pallas.py",
+      "suggested_test_class": "PallasAutodiffTest",
+      "test_class": "PallasAutodiffTest",
+      "functions": [
+        "flash_pallas_attention",
+        "flash_kernel_tflops",
+        "check_tpu_tile_alignment"
+      ],
+      "stretch_functions": [
+        "benchmark_flash_vs_pallas"
+      ],
+      "brief_md": "Finish `nanolm/kernels/flash_pallas.py` so it drops straight into `nanolm`'s training loop.\n\n**In class (12 min):** `flash_pallas_attention`. **Homework (about 15 min):** `flash_kernel_tflops` and `check_tpu_tile_alignment`. `benchmark_flash_vs_pallas` (timing both paths with `block_until_ready()`; meaningful only on an accelerator) is an optional stretch.\n\n- `flash_pallas_attention(q, k, v, block_q=32, block_k=32, causal=True, scale=None, interpret=True)`: decorate with `@functools.partial(jax.custom_vjp, nondiff_argnums=(3, 4, 5, 6, 7))`. `_fwd` calls `flash_pallas_fwd` and saves `(q, k, v, out, lse)`. `_bwd` computes `(dq, dk, dv)` using the recomputing tiled backward pass from L10 (`flash_bwd_head` vmapped over `(B, H)`), returning matching dtypes.\n- `flash_kernel_tflops(batch, heads, seq_len, head_dim, elapsed_s, causal=True)`: compute achieved forward TFLOP/s = `(4 · B · H · T² · d_h · (0.5 if causal else 1.0)) / (elapsed_s · 1e12)`.\n- `check_tpu_tile_alignment(block_shape, sublanes=8, lanes=128)`: return `True` if `len(block_shape) >= 2` and `block_shape[-2] % sublanes == 0` and `block_shape[-1] % lanes == 0` (ignoring any `None` squeezed dims by inspecting the last two non-`None` entries).",
+      "hints_md": "- Verify your `flash_pallas_attention` works under *both* `jax.jit(jax.value_and_grad(loss, argnums=(0, 1, 2)))` and `jax.vmap` over an extra batch axis!\n- Remember `nondiff_argnums=(3, 4, 5, 6, 7)` puts all 5 static args at the front of `_bwd`: `_bwd(block_q, block_k, causal, scale, interpret, res, do)`.\n- Watch `flash_pallas_attention` return *only* `out` (not `(out, lse)`), matching `reference_attention`'s signature.",
+      "done_when_md": "`PallasAutodiffTest` passes against your code (`LAB_STARTER=1`): You are done when, with `interpret=True`: (1) for random `float32` `q, k, v` of shape `[2, 2, 64, 16]`, `dQ`, `dK` and `dV` from `jax.grad` through `flash_pallas_attention` match those through L10's `reference_attention` within `1e-4`; (2) the same gradient function compiles under `jax.jit`; (3) `flash_kernel_tflops(1, 32, 4096, 128, elapsed_s=1.0, causal=False)` returns about `0.2749` and half of that with `causal=True`; and (4) `check_tpu_tile_alignment((8, 128))` is `True` while `(16, 100)` and `(128,)` are `False`.",
+      "starter_file": "labs/lecture_11/exercises.py",
+      "test_file": "labs/lecture_11/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::PallasAutodiffTest",
+      "test_command_cwd": "labs/lecture_11"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L11.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L11.S06",
+      "objective_ids": [
+        "L11.O2"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels"
+      ],
+      "prompt": "Inside a Pallas kernel body you write `o_ref[...] = x_ref[...] + 1.0`. Does this mutate the caller's JAX array or violate purity outside `pl.pallas_call`?",
+      "choices": [
+        "Yes; once a kernel assigns to a `Ref`, `jax.jit` and `jax.vmap` can no longer wrap that call.",
+        "No; mutation stays inside the kernel's `Ref`s, and `pallas_call` returns fresh immutable arrays.",
+        "Yes; `x_ref` aliases the caller's array, so the `+ 1.0` is applied in place to its HBM copy.",
+        "Only on GPU; on TPU a `Ref` assignment is copied, so the caller's array is never touched."
+      ],
+      "answer_index": 1,
+      "explanation": "Pallas encapsulates `Ref` mutation inside the kernel boundary; externally `pl.pallas_call` is a pure JAX primitive returning fresh immutable arrays.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L11.Q02",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L11.S06",
+      "objective_ids": [
+        "L11.O2"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels"
+      ],
+      "prompt": "Given `x` of shape `(1024, 512)` and `pl.BlockSpec(block_shape=(128, 256), index_map=lambda i, j: (i, j))`, which slice of `x` is loaded at grid coordinate `(i=2, j=1)`?",
+      "choices": [
+        "`x[2:130, 1:257]`",
+        "`x[128:256, 0:256]`",
+        "`x[256:512, 128:256]`",
+        "`x[256:384, 256:512]`"
+      ],
+      "answer_index": 3,
+      "explanation": "`index_map` returns **block indices**, not element offsets: rows `2·128..3·128 = 256:384` and columns `1·256..2·256 = 256:512`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L11.Q03",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L11.S06",
+      "objective_ids": [
+        "L11.O1",
+        "L11.O3"
+      ],
+      "concept_ids": [
+        "sys.roofline_model"
+      ],
+      "prompt": "Why can't a hand-written Pallas kernel push a large, already compute-bound bf16 GEMM past 989 TFLOP/s on an H100 SXM (while staying in dense bf16)?",
+      "choices": [
+        "A kernel can cut HBM traffic or launch overhead, but not exceed the chip's dense bf16 compute roof.",
+        "Pallas kernels are traced on the host CPU, so their matmuls never reach the GPU's Tensor Cores.",
+        "HBM bandwidth caps every GEMM at 989 GB/s, and a kernel cannot change how many bytes it reads.",
+        "Each `BlockSpec` adds one tile copy per grid step, which halves the clock rate that the SMs run at."
+      ],
+      "answer_index": 0,
+      "explanation": "Attainable speed is bounded by `min(peak, I × BW)`. Once already on the flat compute roof, only lower precision (e.g. FP8) or sparsity raises peak.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L11.Q01"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "sys.roofline_model"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "sys.roofline_model",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L11.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L11.S14",
+      "objective_ids": [
+        "L11.O2"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels"
+      ],
+      "prompt": "In a TPU Pallas blocked matmul with `grid=(M_b, N_b, K_b)` where `o_ref` is initialized at `k == 0` and accumulated across `k`, what should `dimension_semantics` be?",
+      "choices": [
+        "`(\"parallel\", \"parallel\", \"parallel\")`",
+        "`(\"arbitrary\", \"parallel\", \"parallel\")`",
+        "`(\"parallel\", \"parallel\", \"arbitrary\")`",
+        "`(\"parallel\", \"arbitrary\", \"parallel\")`"
+      ],
+      "answer_index": 2,
+      "explanation": "Output axes `i` and `j` are independent (`\"parallel\"`), while the `k` reduction axis carries a read-modify-write dependency on `o_ref` (`\"arbitrary\"`).",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L11.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L11.S14",
+      "objective_ids": [
+        "L11.O2"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels"
+      ],
+      "prompt": "What does passing `interpret=True` to `pl.pallas_call` do?",
+      "choices": [
+        "Compiles the kernel to FP8 machine code so that the same tiles run faster on Tensor Cores.",
+        "Evaluates the kernel with ordinary JAX ops, so you can test it on CPU without a Mosaic compiler.",
+        "Derives the backward pass automatically, so `jax.grad` works without any `custom_vjp` wrapper.",
+        "Translates the Pallas kernel into an equivalent Triton source file for use in your PyTorch projects."
+      ],
+      "answer_index": 1,
+      "explanation": "`interpret=True` evaluates the `pallas_call` body with portable JAX ops, letting you verify tile math and indexing on CPU (or any backend) before profiling on a TPU.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L11.Q06",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L11.S14",
+      "objective_ids": [
+        "L11.O4"
+      ],
+      "concept_ids": [
+        "autodiff.custom_rules"
+      ],
+      "prompt": "Why do we wrap `flash_pallas_fwd` in `@jax.custom_vjp` before calling `jax.grad`?",
+      "choices": [
+        "To switch off reverse-mode differentiation there and fall back to finite differences instead.",
+        "Because `jax.custom_vjp` lets the kernel cache its `Ref`s in HBM between forward and backward.",
+        "Because `jax.grad` accepts only two-argument functions, and the wrapper packs `(q, k, v)` into one.",
+        "Because reverse mode cannot see through `pallas_call`; we supply the forward and the pullback."
+      ],
+      "answer_index": 3,
+      "explanation": "JAX cannot automatically transpose a stateful `pallas_call` body; `custom_vjp` supplies the explicit `_fwd` (which saves residuals) and the `_bwd` pullback.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L11.Q04"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "autodiff.custom_rules"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "autodiff.custom_rules",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L11.Q07",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L11.S20",
+      "objective_ids": [
+        "L11.O2"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels"
+      ],
+      "prompt": "How does addressing a 2D tile differ between Pallas and Triton?",
+      "choices": [
+        "Pallas declares `BlockSpec(block_shape, index_map)` in block indices; Triton builds element-offset pointers and masks.",
+        "Pallas takes raw strided pointers into HBM; Triton declares `BlockSpec`s whose `index_map` returns block indices.",
+        "Both address tiles by element offsets; they differ only in whether offsets are computed on the host or on chip.",
+        "Triton requires every dimension to be a multiple of 128; Pallas pads odd sizes automatically inside `BlockSpec`."
+      ],
+      "answer_index": 0,
+      "explanation": "Pallas abstracts strides behind declarative `BlockSpec`s returning block indices; Triton computes explicit strided pointer offsets passed to `tl.load`/`tl.store` with masks.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L11.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L11.S20",
+      "objective_ids": [
+        "L11.O3"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.accelerator_architecture"
+      ],
+      "prompt": "On TPU v5p, why should the last two dimensions of a Pallas `BlockSpec` `block_shape` generally be multiples of `(8, 128)`?",
+      "choices": [
+        "Because the MXU only multiplies 8-bit by 128-bit operands, so other shapes must be converted first.",
+        "Because DMA copies 8 rows of 128 bytes per transfer, so other tiles need several round trips.",
+        "Because VREGs are 8 sublanes × 128 lanes; misaligned shapes waste VMEM padding or can fail Mosaic TPU lowering on non-full trailing blocks.",
+        "Because a TensorCore runs 8 SMs of 128 warps each, and each warp must own exactly one element."
+      ],
+      "answer_index": 2,
+      "explanation": "TPU VREGs and VMEM tiling align to 8 sublanes × 128 lanes. Misaligned minor dimensions either incur padding waste or cause Mosaic TPU lowering to reject invalid non-full trailing blocks rather than silently padding them.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L11.Q09",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L11.S20",
+      "objective_ids": [
+        "L11.O1",
+        "L11.O3"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels"
+      ],
+      "prompt": "Why does Mosaic TPU double-buffer streaming input tiles in VMEM (and Mosaic GPU use multi-stage `copy_gmem_to_smem`)?",
+      "choices": [
+        "To run each tile's matmul twice and compare the two results, catching soft errors in the MXU early.",
+        "To halve peak VMEM use, because only half of each streamed tile is resident at any moment.",
+        "To double the effective HBM bandwidth, because two DMA engines read the same tile at once.",
+        "To fetch tile `t + 1` while computing on tile `t`, hiding HBM latency when compute ≥ transfer."
+      ],
+      "answer_index": 3,
+      "explanation": "Double buffering uses 2× tile SRAM so async DMA fetches the next tile while the MXU/Tensor Core computes on the current one, hiding latency.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L11.Q08"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L11.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L11.S20",
+      "objective_ids": [
+        "L11.O3"
+      ],
+      "concept_ids": [
+        "sys.pallas_kernels",
+        "sys.accelerator_architecture"
+      ],
+      "prompt": "A blocked matmul uses `B_m = 256, B_n = 256, B_k = 128` with bf16 (2 B) double-buffered `A` and `B` tiles and one fp32 (4 B) resident `C` accumulator. Total on-chip scratchpad bytes needed?",
+      "choices": [
+        "256 KiB",
+        "512 KiB",
+        "768 KiB",
+        "1,024 KiB"
+      ],
+      "answer_index": 1,
+      "explanation": "`A`: 2·256·128·2 = 128 KiB; `B`: 2·128·256·2 = 128 KiB; `C`: 256·256·4 = 256 KiB; total = 512 KiB.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L11.Q02"
+          },
+          {
+            "type": "correct",
+            "quiz_id": "L11.Q08"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for L11, computed with course.json gap_policy at the mastery prior (0.3).",
+    "contrasts": [
+      {
+        "segment_id": "L11.S14",
+        "question": "Wait, what is custom_vjp and how does defvjp work?",
+        "primary_concept_id": "autodiff.custom_rules",
+        "probe": "definitional",
+        "t_lec": 4,
+        "t_q": 2,
+        "contrast_delta": 2,
+        "relation": "reviewed",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe: step back to a tiny 1-op `custom_vjp` (e.g. `f(x) = x²` with `_fwd` returning `(y, x)` and `_bwd` returning `(2*x*g,)`), inject the `autodiff.custom_rules` bridge + frontier diagnostics, and schedule a gate."
+      },
+      {
+        "segment_id": "L11.S07",
+        "question": "What does HBM stand for?",
+        "primary_concept_id": "sys.accelerator_architecture",
+        "probe": "definitional",
+        "t_lec": 4,
+        "t_q": 4,
+        "contrast_delta": 0,
+        "relation": "assumed",
+        "gap_score": 0.35,
+        "severity": "minor",
+        "response": "Minor (same-tier prerequisite): briefly contrast large, slower off-die HBM with tiny, fast on-chip SRAM (VMEM/SMEM), and insert one quick check question."
+      },
+      {
+        "segment_id": "L11.S02",
+        "question": "Why does arithmetic intensity limit how fast a kernel can run?",
+        "primary_concept_id": "sys.roofline_model",
+        "probe": "conceptual",
+        "t_lec": 4,
+        "t_q": 4,
+        "contrast_delta": 0,
+        "relation": "reviewed",
+        "gap_score": 0.175,
+        "severity": "on_level",
+        "response": "On-level (same-tier conceptual check): remind the learner of `min(peak, I × BW)` and move straight into how Pallas raises `I`; inject nothing."
+      },
+      {
+        "segment_id": "L11.S04",
+        "question": "How does BlockSpec decide which slice of the array enters the kernel?",
+        "primary_concept_id": "sys.pallas_kernels",
+        "probe": "conceptual",
+        "t_lec": 4,
+        "t_q": 4,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: trace `index_map(i, j)` returning block indices multiplied by `block_shape` on the `(128, 256)` example; inject nothing."
+      },
+      {
+        "segment_id": "L11.S14",
+        "question": "How does shard_map work across a multi-chip mesh?",
+        "primary_concept_id": "dist.gspmd_shard_map",
+        "probe": "conceptual",
+        "t_lec": 4,
+        "t_q": 4,
+        "contrast_delta": 0,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: explain in two sentences that `shard_map` runs one `pallas_call` per device shard cleanly (for example, wrapping SplashAttention in ring/context parallelism); add a stretch card pointing to L14."
+      }
+    ]
+  }
+}

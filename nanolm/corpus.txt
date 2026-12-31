@@ -1,0 +1,59 @@
+# NanoLM Public-Domain Training Corpus (CC0 / Original Course Text)
+# Every paragraph is distinct; train/validation splits use contiguous
+# non-overlapping slices so validation tokens are strictly held out.
+
+Chapter One: The Workshop by the Harbor
+
+At dawn the harbor mist lifted from the timber pier, revealing rows of brass lanterns along the stone seawall. Mara unlocked the workshop door, set her kettle on the iron stove, and opened the ledger where she recorded every gear, spring, and balance wheel she assembled. Precision was never an accident in the harbor workshop; it was the quiet result of measuring twice, filing once, and testing every mechanism under steady load before nightfall.
+
+Each morning the apprentice Jonas carried baskets of cedar shavings, coiled copper wire, and fresh oilcloth across the courtyard. He liked to ask why the oldest chronometers kept truer time than the newest factory clocks. Mara would tap the brass casing and answer that a machine only behaves as well as the assumptions built into its frame. When heat expands a brass rod, or salt air stiffens an unguarded pivot, the error accumulates one small tick at a time until the dial drifts minutes behind the sun.
+
+By noon the sea breeze cleared the narrow windows above the workbench. Sunlight fell across the calipers, the steel rulers, and the neat wooden trays sorted by thread pitch. Ships moored near the breakwater sounded their bells on the hour, giving Mara and Jonas an audible reference against which to check every escapement. Whenever a pendulum swung unevenly, they listened for the subtle catch in the beat, traced the friction to a single burr on a tooth, and polished the edge until the rhythm returned.
+
+Chapter Two: Notes on Measurement and Scale
+
+Before building any larger engine, Mara insisted on drawing a complete budget on linen paper. On the left column she listed the weight of each casting, the tension of each spring, and the travel of every lever. On the right column she wrote the losses she expected from friction, heat, and backlash. A sketch without numbers was merely decoration; a budget with clear units was a prediction that nature could test and correct.
+
+Jonas learned to keep a small notebook in his apron pocket. Whenever he tested a wooden pulley or wound a fresh mainspring, he wrote down the starting height, the suspended mass, and the elapsed seconds. After a week of patient trials, clear patterns emerged from the columns of figures. Doubling the radius of a drum halved the turns required for the same lift, yet doubled the torque demanded at the axle. Every gain in speed asked for an honest payment in force or energy.
+
+One rainy afternoon a surveyor from the lighthouse brought a damaged signal lamp into the workshop. Its rotating mirror had slowed to half its rated pace, leaving passing vessels in darkness for perilous seconds. Mara inspected the drive train with a magnifying glass and noticed that a thin film of hardened grease had gummed the smallest pinion. Rather than replacing the entire clockwork, she cleaned the spindle, balanced the brass counterweight, and timed ten full revolutions with her pocket watch. The mirror turned smoothly again, proving once more that diagnosis beats guesswork.
+
+Chapter Three: Patterns in Signals and Language
+
+In the quiet hours after supper, Mara read old navigation logs collected from retired captains along the coast. The logbooks were filled with terse entries describing wind direction, barometric pressure, cloud cover, and tidal drift. Reading hundreds of pages taught her how predictable daily language could be: certain phrases recurred whenever a storm approached from the west, while calm summer mornings repeated the same serene vocabulary of clear horizons and steady swells.
+
+Jonas noticed that the signal flags hoisted above the harbor tower followed a compact code. Instead of spelling out every common message letter by letter, the signalmen assigned short two-flag symbols to frequent instructions such as anchor clear, fog ahead, or pilot aboard. Less common words were still spelled from individual alphabet pennants, so no message was ever impossible to transmit, yet ordinary harbor traffic traveled in half the time.
+
+That evening Mara sketched a simple table on the chalkboard to explain why compact codes save effort. Suppose a message contains repeated pairs of characters or frequent short syllables. By merging the most common neighboring pairs into a single reusable symbol, a clerk can compress a long ledger without losing a single letter. When the receiver reverses the table step by step, the exact original spelling reappears with zero distortion. Compression and exact reconstruction were simply two sides of the same carefully ordered table.
+
+Chapter Four: The Geometry of Motion and Rhythm
+
+When winter storms rattled the shutters, Mara and Jonas studied the motion of waves rolling past the stone jetty. Short ripples rose and vanished within a few paces, while deep ocean swells carried steady rhythm across the entire bay. A buoy anchored outside the channel bobbed with both motions at once: rapid oscillations layered over a slow, stately heave. Separating fast changes from slow trends required looking at the same motion across several different frequencies at the same time.
+
+To illustrate the idea indoors, Mara built a wooden board fitted with four brass dials geared at different ratios. Turning the main crank by one notch rotated the fastest dial sharply, nudged the second dial moderately, moved the third dial gently, and barely shifted the slowest dial at all. Yet if Jonas read all four dials together, every single crank position from zero to a thousand produced a distinct pattern of angles. Better still, advancing the crank by a fixed step rotated every dial by a fixed angle, regardless of where the count began.
+
+Jonas marveled at how clean the relative rule was. If two measurements were separated by ten notches, the difference between their dial angles was always the same ten-notch turn, whether he measured near the beginning of the ledger or far down the page. Relative spacing survived translation untouched. That simple geometric invariance meant the workshop could compare distant observations without memorizing a separate chart for every starting point.
+
+Chapter Five: Balance, Stability, and Steady Progress
+
+A good apprentice soon discovers that pushing a mechanism too hard breaks more parts than it improves. When Jonas tried to speed up the lathe by tightening the drive belt far beyond its mark, the bearings grew hot within minutes and the cutting edge chattered against the brass. Mara eased the tension back, added a drop of light oil, and showed him how steady, well-damped motion removes metal faster and leaves a cleaner finish than frantic force.
+
+The same principle governed the water wheel behind the mill down the lane. During spring thaw, snowmelt surged down the narrow flume and threatened to overspeed the paddles. A clever governor kept the wheel safe: two weighted arms swung outward as the shaft spun faster, gradually closing the sluice gate until the flow settled into a calm equilibrium. Whenever a system lacked negative feedback, a tiny disturbance could snowball into violent oscillation; whenever a system measured its own pace and tempered its step, it stayed balanced across wide swings in load.
+
+Mara kept a ledger of failures right beside her ledger of successes. Every cracked spring, stripped gear, and drifted dial received a dated entry with its cause and its cure. She told Jonas that hiding a failure wastes the most expensive lesson a workshop can buy. A reproducible failure, studied calmly with proper instruments, turns mystery into craft. Once you know why a bearing seized or why a signal drifted, you can design a simple check that catches the fault on the very first turn.
+
+Chapter Six: Craft Across Generations
+
+Spring returned to the harbor with bright mornings and busy docks. Captains brought sextants for alignment, merchants ordered balanced scales for the grain warehouse, and the lighthouse keeper asked for a spare regulator before the autumn gales arrived. Each instrument left the bench accompanied by a small card listing its test readings, its tolerances, and the date of its final inspection.
+
+Jonas now led the morning checks himself. He inspected the brass pivots, recorded the pendulum periods across two separate clocks to guard against hidden bias, and checked that every spare wheel matched its blueprint down to the narrowest groove. If a measurement looked suspiciously neat, he repeated the trial under a harder load rather than celebrating early. Honest verification was the quiet promise written into every mechanism that carried the harbor workshop mark.
+
+At dusk Mara closed the wooden shutters and banked the embers in the iron stove. Outside, the harbor lanterns reflected in long golden ribbons across the dark tide, and the distant lighthouse beam swept across the water with unhurried precision. Good engineering rarely shouted for attention; it simply kept true time through fog and clear weather alike, turning careful math, patient testing, and humble observation into tools that endured.
+
+Chapter Seven: The Harbor Almanac and Shared Standards
+
+In late summer the town council opened a small maritime library above the customs house. Shipwrights, watchmakers, and cartographers gathered there on Thursday evenings to compare measurements and share working drawings. One watchmaker brought a brass thermometer calibrated against melting ice and boiling rainwater; a cartographer shared tide tables computed from three winters of harbor soundings. Everyone agreed that progress accelerated the moment neighbors stopped guarding their rulers and started verifying each other's tables.
+
+Mara contributed a slim handbook titled Notes on Practical Mechanisms. In its opening pages she wrote that every reliable design rests on four habits: clear definitions, honest accounting of costs, repeatable experiments on unseen conditions, and exact records that allow a work to be paused and resumed without losing a single grain of state. A reader who could rebuild an instrument from its notes and match every test reading on the bench truly understood the machine.
+
+Jonas copied the diagrams in neat india ink so the apprentices from neighboring ports could study them over the winter. He added worked examples showing how to inspect an assembly before running it at full speed, how to verify that a fast shortcut produces the exact same motion as the slower reference linkage, and how to confirm that a restored part behaves identically after storage. By autumn the slim handbook sat open on benches all along the coast, guiding steady hands through another season of quiet, exact craft.

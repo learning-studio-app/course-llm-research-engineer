@@ -1,0 +1,1385 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L24",
+  "number": 24,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P6",
+  "title": "Capstone: reproduce a frontier paper at small scale",
+  "short_title": "Capstone: evals & paper reproduction",
+  "subtitle": "Benchmark contamination auditing, isoFLOP scale-down, multi-seed JAX harnesses and honest reporting",
+  "expected_tier": 5,
+  "duration_min": 120,
+  "summary": "Turn a paper claim into a controlled comparison. Audit data, budget runs, prepare reproducible configurations and practice reporting with example results. Running the reproduction is a separate project.",
+  "builds_on": {
+    "lecture_ids": [
+      "L23",
+      "L08",
+      "L16"
+    ],
+    "math": "Scaling-law extrapolation and 6·N·D isoFLOP budgeting (L08) decide what a small-scale result does and does not imply; unbiased pass@k (hypergeometric) and paired bootstrap CIs quantify uncertainty.",
+    "mental_model": "Research engineering is the loop this course has practised: predict, build, measure on a clean benchmark, and explain the gap honestly.",
+    "codebase": "In `capstone/`, reuse L17 and L20 evaluators in `eval_audit.py`. Build `budget.py`, `harness.py` and `report.py` around one proposed experiment. Connecting the harness to a training or serving loop is extended project work."
+  },
+  "feeds_into": {
+    "lecture_id": null,
+    "handoff_md": "End of the base curriculum. For the extended project, run the planned comparison, save logs and plots, and publish your repository and four-page report. An inconclusive or negative result is valid."
+  },
+  "lab": {
+    "title": "labs/lecture_24 (capstone/)",
+    "deliverable": "The four core test classes (`EvalAuditTest`, `BudgeterTest`, `HarnessTest`, `ReportTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`EvalAuditStretchTest`, `BudgeterStretchTest`, `HarnessStretchTest`, `ReportStretchTest`) verify after-class functions.",
+    "starter_status": "bundled_runnable"
+  },
+  "objectives": [
+    {
+      "objective_id": "L24.O1",
+      "bloom": "evaluate",
+      "text": "Select a paper and write its central claim as a falsifiable measurement with a baseline.",
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "math.probability_basics"
+      ]
+    },
+    {
+      "objective_id": "L24.O2",
+      "bloom": "apply",
+      "text": "Budget the experiment with 6·N·D and the roofline, and plan the scale-down.",
+      "concept_ids": [
+        "train.scaling_laws",
+        "frontier.paper_reproduction"
+      ]
+    },
+    {
+      "objective_id": "L24.O3",
+      "bloom": "create",
+      "text": "Construct a configuration matrix for a baseline, method and ablations across at least three seeds, then verify deterministic step keys.",
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "dist.production_stacks",
+        "jax.prng_keys"
+      ]
+    },
+    {
+      "objective_id": "L24.O4",
+      "bloom": "create",
+      "text": "Generate a report from example metrics, including uncertainty, costs and a verdict tied to the claim.",
+      "concept_ids": [
+        "frontier.paper_reproduction"
+      ]
+    }
+  ],
+  "teaches": [
+    "frontier.paper_reproduction"
+  ],
+  "previews": [],
+  "reviews": [
+    "train.scaling_laws"
+  ],
+  "assumes": [
+    "train.scaling_laws",
+    "dist.production_stacks",
+    "frontier.moe",
+    "post.grpo_rlvr",
+    "inf.kv_cache",
+    "math.probability_basics",
+    "train.flop_memory_arithmetic",
+    "jax.prng_keys"
+  ],
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 50,
+    "manim": 2,
+    "paper": 9,
+    "quiz": 11,
+    "reading": 26,
+    "recap": 3,
+    "video": 14
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "duration_min": 3,
+      "kind": "reading",
+      "title": "Orientation: predict, build, measure, explain the gap",
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**Choose one result you could test with `nanolm`.** For example, does a compressed MLA cache save memory without a practically important loss increase? Today you will plan a fair comparison and check the tools for running and reporting it. Work with tiny examples or mock logs, clearly labeled as such. The full reproduction, including training, evaluation and a four-page report, takes additional time and compute.\n\n1. *Can we trust the metric?* (evaluation methodology, benchmark contamination, unbiased `pass@k`, paired bootstrap)\n2. *What can a small-scale run actually prove?* (falsifiable claims, isoFLOP scale-down, `6·N·D` + seed budgeting)\n3. *How will we reproduce the run?* (deterministic JAX PRNG folding, config hashing, Orbax checkpoints, single-variable ablations)\n4. *How do we report it honestly?* (curves, error bars, compute cost, and a candid discrepancy log)\n\n**Plan.** A · Evaluation rigor & contamination (0:00–0:27) → B · Scaling down & budgeting (0:27–0:57) → break → C · Reproducible multi-seed JAX harness (1:00–1:30) → D · The four-page reproduction report (1:30–1:57) → course synthesis."
+      },
+      "tutor_context": "Capstone orientation tying all six phases of nanolm together into evaluation, budgeting, harness, and reporting.",
+      "segment_id": "L24.S01",
+      "order": 1,
+      "start_min": 0,
+      "tier": 5
+    },
+    {
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Evaluating language models across scenarios with HELM",
+      "objective_ids": [
+        "L24.O1"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction"
+      ],
+      "content": {
+        "media_id": "L24.V1",
+        "start_s": 208,
+        "end_s": 508,
+        "notes_md": "Watch 3:28–8:28 ('What is HELM?'). Use HELM as a starting point for your capstone: choose a deployment scenario and a second metric that might reverse the ranking by accuracy alone."
+      },
+      "tutor_context": "Evaluating language models across scenarios with HELM. Use HELM as a starting point for your capstone. Choose a deployment scenario and a second metric that might reverse the ranking by accuracy alone.",
+      "segment_id": "L24.S02",
+      "order": 2,
+      "start_min": 3,
+      "tier": 5
+    },
+    {
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Evaluation rigor, contamination auditing and falsifiable claims",
+      "objective_ids": [
+        "L24.O1"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "math.probability_basics"
+      ],
+      "content": {
+        "body_md": "**A benchmark score without a contamination check and an error bar is an anecdote, not a measurement.** Before trusting a published number — or your own — audit four failure modes:\n\n- **Data contamination (memorization masquerading as reasoning):** test prompts leak into web-scale pretraining or post-training corpora (including paraphrased variants, repos, and solutions). Screen for *exact* and *n-gram* overlap (e.g., 13-gram substring match, normalized for case/whitespace), *MinHash/Jaccard* near-duplicates, *canary strings* (unique random tokens inserted into private evals), and *temporal/live cutoffs* (problems published strictly after the corpus snapshot). When you lack access to the training corpus, check the **perplexity gap** between original wording and a meaning-preserving paraphrase (or compare contaminated vs clean slices separately).\n- **Format and prompt fragility:** changing MCQ option order (`A/B/C/D`), spacing, or few-shot delimiters routinely swings accuracy by 2–5 points. Lock the exact prompt template, evaluate both baseline and method with the *same* parser, and report option-shuffled variance.\n- **LLM-as-a-judge biases:** automated judges exhibit *position bias* (favoring the first answer — swap A/B and require agreement or average), *verbosity bias* (favoring longer answers), and *self-preference* (favoring their own model family). Always anchor a judge on a human-labeled or programmatic subset (Lecture 20) and report inter-rater agreement.\n- **Biased `pass@k` and missing uncertainty:** for coding/math with `n` sampled solutions and `c` correct ones (`k ≤ n`), the plug-in `1 − (1 − c/n)^k` is **biased downward** for `k > 1` and independent draws with success probability `0 < p < 1`. The function `f(p) = 1 − (1 − p)^k` is concave. By Jensen’s inequality, `E[f(c/n)] ≤ f(E[c/n]) = f(p)`. With `n=5, k=2, p=0.5`, the plug-in averages 0.70 instead of 0.75. For `k=1` the two coincide. Use the unbiased estimator from Lecture 20, which averages over size-k subsets without replacement:\n\n`pass@k = 1 − C(n − c, k) ÷ C(n, k)`  (computed stably as `1 − Π_{i=0}^{k−1} (n − c − i) ÷ (n − i)`, returning `1.0` whenever `n − c < k`).\n\nFor two models evaluated on the **same** `M` independent prompts, draw `M` prompt indices with replacement and compute `mean(score_B − score_A)` at those shared indices. Repeat 2,000 times and take the 2.5th and 97.5th percentiles for a **paired bootstrap** interval. Per prompt, `Var(B − A) = Var(A) + Var(B) − 2 Cov(A, B)`. Pairing reduces variance relative to independent sampling when covariance is positive, not universally. At 50% accuracy on 100 items the single-model binomial standard error is 5 percentage points. To assess a three-point gain, estimate the paired CI rather than judging it from that single-model error bar.\n\n**Writing a falsifiable claim.** Replace *'MLA improves Transformers'* with: *'On dataset D with fixed training compute C = 1.08 × 10¹⁷ FLOPs (30M active params × 600M tokens, so 6 · 3×10⁷ · 6×10⁸ = 1.08×10¹⁷), replacing GQA-4 with MLA (d_c = 64, d_r = 16) reduces KV-cache bytes per token by ≥ 3× while staying within +0.02 nats of GQA-4 validation cross-entropy across 3 seeds, under identical tokenizer, data order, and cosine AdamW schedule.'*\n\n**Decision rule.** Require both `GQA bytes / MLA bytes ≥ 3` and an upper confidence bound for `loss_MLA − loss_GQA` at or below `+0.02` nats. This is a noninferiority margin, not a test that MLA beats GQA. Predeclare the interval and sampling unit. A prompt bootstrap measures prompt variation for fixed checkpoints; to assess training variation, pair runs by seed and report seed differences separately. With only three seeds, estimates of that variation are uncertain.",
+        "resource_ids": [
+          "R.arxiv.2107.03374",
+          "R.web.oreilly-com-library-view-ai-engineering-9781098166298",
+          "R.web.oreilly-com-library-view-designing-machine-learning-systems-9781098107956",
+          "R.yt.8p0OjRkX8GA"
+        ]
+      },
+      "tutor_context": "Evaluation rigor: contamination checks (13-gram, MinHash, canary, temporal, paraphrase ppl gap), prompt fragility, LLM-as-a-judge biases, unbiased pass@k formula, paired bootstrap CIs, and falsifiable claim phrasing.",
+      "segment_id": "L24.S03",
+      "order": 3,
+      "start_min": 8,
+      "tier": 5,
+      "prediction": {
+        "prompt_md": "Before reading: suppose you generate n = 10 solutions to a coding problem and c = 1 passes all tests. Compare the biased plug-in estimate 1 − (1 − c/n)¹⁰ against the exact unbiased pass@10 = 1 − C(n − c, k) / C(n, k).",
+        "hint_md": "With c = 1 correct out of n = 10, if you inspect all k = 10 samples without replacement, you are *guaranteed* to find that 1 correct solution.",
+        "expected_key_idea_md": "Unbiased pass@10 = 1 − C(9, 10)/C(10, 10) = 1 − 0 = 1.0, whereas the naive plug-in gives 1 − 0.9¹⁰ ≈ 0.651 (systematically downward-biased for k > 1 by Jensen’s inequality). Note that n = k = 10 is *already* unbiased (it just has high variance, outputting only 0 or 1); sampling n > k (e.g. n = 64 for pass@10) lowers the estimator’s variance without introducing bias."
+      },
+      "proposition_ids": [
+        "P-frontier-repro-rigor"
+      ]
+    },
+    {
+      "segment_id": "L24.S04",
+      "order": 4,
+      "start_min": 13,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: Reproducible eval harness & capstone pipeline",
+      "tier": 5,
+      "objective_ids": [
+        "L24.O1"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "math.probability_basics"
+      ],
+      "content": {
+        "media_id": "L24.M2",
+        "notes_md": "Study the diagram end-to-end (Reproducible eval harness & capstone pipeline), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L24: Reproducible eval harness & capstone pipeline."
+    },
+    {
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 1: contamination auditor, unbiased pass@k and paired bootstrap",
+      "objective_ids": [
+        "L24.O1"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "math.probability_basics"
+      ],
+      "content": {
+        "exercise_id": "L24.EX1"
+      },
+      "tutor_context": "In class: normalize_text. Follow-up: ngram_contamination_flags, unbiased_pass_at_k, paired_bootstrap_ci, split_clean_scores. Optional: minhash_jaccard_flag.",
+      "segment_id": "L24.S05",
+      "order": 5,
+      "start_min": 15,
+      "tier": 5
+    },
+    {
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Evaluation and multimodal benchmarking (CMU 11-711, opening)",
+      "objective_ids": [
+        "L24.O1",
+        "L24.O4"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction"
+      ],
+      "content": {
+        "media_id": "L24.V2",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Choose a possible shortcut on a multimodal benchmark. What control would reveal a model that ignores the image?"
+      },
+      "tutor_context": "Opening of Xiang Yue's CMU 11-711 lecture on evaluation methodology and multimodal benchmarks.",
+      "segment_id": "L24.S06",
+      "order": 6,
+      "start_min": 27,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: Chinchilla and fair isoFLOP baselines (Hoffmann et al.)",
+      "objective_ids": [
+        "L24.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws",
+        "frontier.paper_reproduction"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§2–§3):** revisiting the Kaplan scaling law with matched cosine learning-rate decay per run length showed that earlier frontier models were massively under-trained: for a fixed FLOP budget `C ≈ 6 · N · D`, loss is minimized when model size `N` and tokens `D` scale roughly equally (`D ≈ 20 · N` for Chinchilla's recipe). Crucially, stopping a cosine schedule early (before its decay phase completes) makes a run look artificially worse than a shorter run with a properly tuned schedule, reversing which model appears to win.\n\n**Why it matters here:** two of the most common bugs in small-scale paper reproductions are (1) comparing a new method against an under-tuned or un-decayed baseline, and (2) tuning `N` without fixing `C = 6 · N_active · D`.",
+        "attribution": "Hoffmann et al., Training Compute-Optimal Large Language Models, arXiv:2203.15556, §2–§3. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2203.15556",
+        "section": "§2 Related Work & §3 Estimating the optimal parameter/training tokens allocation"
+      },
+      "tutor_context": "Paraphrased Chinchilla §2–§3 applied to fair reproduction: isoFLOP matching, matched LR schedule decay, and avoiding under-trained baselines.",
+      "segment_id": "L24.S07",
+      "order": 7,
+      "start_min": 32,
+      "tier": 5,
+      "proposition_ids": [
+        "P-train-chinchilla-optimal",
+        "P-frontier-repro-rigor"
+      ],
+      "prediction": {
+        "prompt_md": "Before reading Chinchilla isoFLOP baselines: a paper replaces GELU with a new 3-matrix activation (using 1.5× more FLOPs/token) and reports lower validation loss after training both models for the exact same 10B tokens. Why is that comparison NOT compute-fair, and how do you fix it?",
+        "hint_md": "Check total training compute C = 6·N·D when N_new = 1.5·N_base and D is held fixed.",
+        "expected_key_idea_md": "The new model received 1.5× more training compute! A fair reproduction matches total FLOPs C (e.g. giving the baseline 1.5× more tokens or scaling its width to match N_new) and runs an IsoFLOP comparison across multiple seeds so architectural gains aren't confused with simply buying more FLOPs."
+      }
+    },
+    {
+      "duration_min": 7,
+      "kind": "reading",
+      "title": "Scaling down a frontier claim and budgeting `6·N·D` across seeds",
+      "objective_ids": [
+        "L24.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws",
+        "frontier.paper_reproduction",
+        "train.flop_memory_arithmetic"
+      ],
+      "content": {
+        "body_md": "**Pick one clean, single-axis capstone claim — not an entire 671B technical report.** These four extended projects each reuse a different part of `nanolm`:\n\n- **Track 1 (MLA vs GQA, L23):** reproduce DeepSeek-V2/V3's KV-cache compression vs validation cross-entropy trade-off at isoFLOP and iso-active-params.\n- **Track 2 (Aux-loss-free vs Switch MoE, L23):** compare DeepSeek-V3 bias-based load balancing against Switch auxiliary loss on validation loss and expert-load CV (coefficient of variation).\n- **Track 3 (Serving Pareto, L21–L22):** measure W4A16-g128 + speculative decoding vs BF16 vs W8A16 on latency, HBM, and perplexity/task accuracy across batch sizes.\n- **Track 4 (GRPO vs DPO on a verifiable task, L18–L20):** compare outcome-verified GRPO against preference DPO on a clean programmatic benchmark (e.g., arithmetic/countdown/toy code), auditing for reward hacking.\n\n**What survives scale-down (and what does not).**\n\n- *Check directly:* KV bytes from a given layout and absorbed MLA parity follow from the shapes and algebra. Re-measure optimizer gains and systems speedups at the new scale; a smaller batch or different hardware can change the bottleneck.\n- *Often fails to transfer:* discrete multi-step reasoning emergence, subtle long-context retrieval beyond 32k, and exact absolute rankings when a method only wins after `N > 1B` or `D > 100B` (such as some fine-grained MoE routing advantages or heavy synthetic-data annealing). State these caveats *before* running!\n\n**Total campaign budget formula.** Never budget only one run. Count:\n\n`N_runs = (1 baseline + 1 method + k_ablations) × n_seeds + n_lr_sweep`\n`C_total = (1 + reserve_frac) · Σ_{r} 6 · N_active,r · D_r`   (plus attention FLOPs if `S ≫ d_model`, with `reserve_frac = 0.25` for failed/debug runs)\n`wall_hours = C_total ÷ (n_chips · peak_flops · MFU · 3600)`\n\n**Worked example.** Suppose `N_active = 25M`, `D = 500M` tokens (`D = 20 · N`, Chinchilla-optimal): one run costs `6 · 2.5e7 · 5e8 = 7.5e16` FLOPs. With 1 baseline + 1 method + 2 ablations = 4 configs × 3 seeds = 12 runs (plus 25% reserve = 15 run-equivalents), `C_total = 1.125e18` FLOPs. On a single H100 (`989 TFLOP/s` bf16) assuming `MFU = 0.30` (`296.7 TFLOP/s`), `wall_hours = 1.125e18 ÷ (2.967e14 · 3600) ≈ 1.05` hours of training. Measure MFU on a pilot run and add evaluation, data loading and checkpoint time. (Compare against choosing `1B × 20B` = `1.2e20` FLOPs per run: 15 run-equivalents would take ≈ 70 days on one H100!)",
+        "resource_ids": [
+          "R.arxiv.2203.15556",
+          "R.arxiv.2203.03466",
+          "R.web.jax-ml-github-io-scaling-book-roofline"
+        ]
+      },
+      "tutor_context": "Four capstone tracks, what does/doesn't survive scale-down, and complete multi-seed 6·N·D + MFU + 25% reserve budget calculation.",
+      "segment_id": "L24.S08",
+      "order": 8,
+      "start_min": 35,
+      "tier": 5,
+      "proposition_ids": [
+        "P-frontier-repro-rigor",
+        "P-train-chinchilla-optimal"
+      ]
+    },
+    {
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: pass@k, paired comparisons and compute budgets",
+      "objective_ids": [
+        "L24.O1",
+        "L24.O2"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "train.scaling_laws"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L24.Q01",
+          "L24.Q02",
+          "L24.Q03"
+        ]
+      },
+      "tutor_context": "Check-in 1: unbiased pass@2, why positive covariance helps paired comparisons, and a remedial Chinchilla compute calculation.",
+      "segment_id": "L24.S09",
+      "order": 9,
+      "start_min": 42,
+      "tier": 5
+    },
+    {
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 2: experiment spec and multi-seed `6·N·D` budgeter",
+      "objective_ids": [
+        "L24.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws",
+        "frontier.paper_reproduction"
+      ],
+      "content": {
+        "exercise_id": "L24.EX2"
+      },
+      "tutor_context": "In class: training_run_flops. Follow-up: chinchilla_config, campaign_budget, check_isoflop_fairness. Optional: estimate_moe_vs_dense_parity.",
+      "segment_id": "L24.S10",
+      "order": 10,
+      "start_min": 45,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: stand up, then lock down reproducibility",
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. After the break, prepare configurations and random keys for each seed, then practice writing a report from sample results."
+      },
+      "tutor_context": "Mid-lecture break separating evaluation/budgeting from harness engineering and report writing.",
+      "segment_id": "L24.S11",
+      "order": 11,
+      "start_min": 57,
+      "tier": 5
+    },
+    {
+      "duration_min": 4,
+      "kind": "video",
+      "title": "Interpreting and debugging NLP models (CMU 11-711, opening)",
+      "objective_ids": [
+        "L24.O3",
+        "L24.O4"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction"
+      ],
+      "content": {
+        "media_id": "L24.V3",
+        "start_s": 0,
+        "end_s": 240,
+        "notes_md": "Take one disagreement between two models. Assign it to an error category and name the next example you would inspect before changing the model."
+      },
+      "tutor_context": "Opening of Graham Neubig's CMU 11-711 lecture on error analysis and debugging NLP models.",
+      "segment_id": "L24.S12",
+      "order": 12,
+      "start_min": 60,
+      "tier": 5
+    },
+    {
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Reproducible multi-seed harnesses in JAX",
+      "objective_ids": [
+        "L24.O3"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "dist.production_stacks",
+        "jax.prng_keys"
+      ],
+      "content": {
+        "body_md": "**Can you replay the run tomorrow?** The class harness prepares configurations, keys and summary statistics. When you connect it to a training loop for the extended project, add checkpoint and zero-change tests.\n\n1. **Immutable, hashed config:** freeze the run settings. Convert the dataclass to a dictionary with `dataclasses.asdict(cfg)` and pass that to `config_hash`. Sort keys and use compact JSON before encoding as UTF-8. Record the full config, its 12-character SHA-256 prefix, git commit, JAX/XLA versions and dataset fingerprint with each run.\n2. **Deterministic step keys:** use `deterministic_step_keys(seed, step, n_keys=2)` to fold the step into a fresh seed key, then split it. Keep the number and order of streams fixed (batch, model). Resuming at the same step reproduces those keys, not necessarily the whole run: restore the data cursor and keep the sampler and runtime consistent.\n3. **Resume parity:** save model and optimizer state, next step, data cursor and config hash with Orbax (Lecture 16). Compare 100 uninterrupted steps with 50 steps followed by save, restore and 50 more. Declare numerical tolerances up front and document nondeterministic kernels.\n4. **Single-variable ablation matrix + sanity controls:** change *exactly one* flag per row relative to the baseline. Run a **zero-change parity control** (new code path with the new feature toggled off must match the baseline to `1e-5`) before burning a single GPU hour — this catches accidental LR, init, or mask bugs immediately.\n5. **Multi-seed aggregation (`n ≥ 3`):** report mean `x̄`, sample standard deviation `s = √(Σ(xᵢ − x̄)² ÷ (n − 1))`, standard error `SE = s ÷ √n`, and individual seed points (never hide 3 points behind a misleading bar chart alone!).\n\n```python\nimport dataclasses\nimport hashlib\nimport json\n\nimport jax\n\n@dataclasses.dataclass(frozen=True)\nclass RunConfig:\n    track: str\n    seed: int\n    n_layers: int\n    d_model: int\n    use_mla: bool = False\n    lr: float = 3e-4\n\ndef config_hash(cfg_dict):\n    blob = json.dumps(cfg_dict, sort_keys=True, separators=(\",\", \":\"))\n    return hashlib.sha256(blob.encode(\"utf-8\")).hexdigest()[:12]\n\ndef deterministic_step_keys(seed, step, n_keys=2):\n    root = jax.random.fold_in(jax.random.key(seed), step)\n    return jax.random.split(root, n_keys)\n\ncfg = RunConfig(\"mla\", 7, 4, 64, use_mla=True)\nrun_id = config_hash(dataclasses.asdict(cfg))\nassert config_hash({\"width\": 64, \"seed\": 7}) == \"3e20230cacc5\"\n```",
+        "resource_ids": [
+          "R.web.orbax-readthedocs-io",
+          "R.web.docs-jax-dev-en-latest-101-index-html",
+          "R.web.github-com-rasbt-reasoning-from-scratch"
+        ]
+      },
+      "tutor_context": "Five invariants for reproducible JAX harnesses: frozen hashed config, fold_in resume-safe PRNG keys, Orbax resume parity, single-variable ablation + zero-change control, and sample std/SE across ≥3 seeds.",
+      "segment_id": "L24.S13",
+      "order": 13,
+      "start_min": 64,
+      "tier": 5
+    },
+    {
+      "segment_id": "L24.S14",
+      "order": 14,
+      "start_min": 69,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: Unbiased pass@k and reproducible multi-seed evaluation harnesses",
+      "tier": 5,
+      "objective_ids": [
+        "L24.O3"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "dist.production_stacks",
+        "jax.prng_keys"
+      ],
+      "content": {
+        "media_id": "L24.M1",
+        "notes_md": "Watch this narrated animation (47s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L24: Unbiased pass@k and reproducible multi-seed evaluation harnesses."
+    },
+    {
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: DeepSeek-R1 — isolating stages via clean ablations (DeepSeek-AI)",
+      "objective_ids": [
+        "L24.O3",
+        "L24.O4"
+      ],
+      "concept_ids": [
+        "post.grpo_rlvr",
+        "frontier.paper_reproduction"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§2–§4):** DeepSeek-R1 separates pure RL on a base model (**DeepSeek-R1-Zero**, which develops self-verification and long chain-of-thought from verifiable rewards alone, yet suffers from readability issues and language mixing) from the staged **DeepSeek-R1** pipeline (cold-start SFT → reasoning RL → rejection sampling + general SFT → final alignment RL). Just as valuable for research engineers, §4 explicitly documents **unsuccessful attempts** (such as Process Reward Models and Monte Carlo Tree Search) and explains why they did not beat the simpler recipe.\n\n**Why it matters here:** separating each pipeline stage lets readers attribute every gain cleanly, and reporting failed attempts saves the community months of wasted compute — imitate both habits in your capstone report.",
+        "attribution": "DeepSeek-AI, DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning, arXiv:2501.12948v1, §2–§4. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2501.12948v1",
+        "section": "§2 Approach, §3 Experiment & §4 Discussion"
+      },
+      "tutor_context": "Paraphrased DeepSeek-R1 §2–§4 highlighting stage separation (R1-Zero vs R1) and candidly reporting unsuccessful attempts.",
+      "segment_id": "L24.S15",
+      "order": 15,
+      "start_min": 71,
+      "tier": 5,
+      "proposition_ids": [
+        "P-frontier-repro-rigor"
+      ]
+    },
+    {
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 3: multi-seed configurations, step keys and aggregation",
+      "objective_ids": [
+        "L24.O3"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "jax.prng_keys"
+      ],
+      "content": {
+        "exercise_id": "L24.EX3"
+      },
+      "tutor_context": "In class: config_hash. Follow-up: deterministic_step_keys, expand_ablation_matrix, is_single_variable_ablation, aggregate_seeds. Optional: verify_resume_parity.",
+      "segment_id": "L24.S16",
+      "order": 16,
+      "start_min": 74,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: determinism, ablations and seed statistics",
+      "objective_ids": [
+        "L24.O3"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "jax.prng_keys"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L24.Q04",
+          "L24.Q05",
+          "L24.Q06"
+        ]
+      },
+      "tutor_context": "Check-in 2: why fold_in beats sequential splitting on resume, zero-change parity control, plus remedial JAX PRNG key splitting question.",
+      "segment_id": "L24.S17",
+      "order": 17,
+      "start_min": 87,
+      "tier": 5
+    },
+    {
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Writing an honest four-page reproduction report",
+      "objective_ids": [
+        "L24.O4"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction"
+      ],
+      "content": {
+        "body_md": "**A negative result that is rigorously verified is far more valuable than a cherry-picked positive result.** Practice these six sections with labeled example records. For the extended project, use measured results in a four-page report:\n\n1. **Claim and scope (0.5 page):** exact citation (arXiv ID, section/table), your one-sentence falsifiable restatement, and a clear table of what changed when scaling down (`N`, `D`, `T`, dataset, hardware, batch size).\n2. **Method and controls (0.5 page):** how the baseline and method compose existing `nanolm` modules, the zero-change parity check result, the single-variable ablation matrix, and the contamination-audit summary for every evaluation split.\n3. **Main results (1 page):** validation loss vs FLOPs (not only steps!) with shaded `mean ± SE` across ≥ 3 seeds, a table of individual seeds and `mean ± std`, and a paired 95% CI on `method − baseline` with its sampling unit. Apply the prespecified rule for each claim: **Confirmed**, **Inconclusive**, or **Did not replicate**. A superiority interval spanning zero is inconclusive; a noninferiority claim uses its margin instead.\n4. **Error analysis and failure taxonomy (0.75 page):** sample at least 20 examples where baseline and method disagree (wins *and* regressions). Bucket them into concrete categories (e.g., truncation, formatting/parser error, arithmetic slip, rare-token loss, repetition) with verbatim snippets.\n5. **Compute, cost and MFU accounting (0.5 page):** total FLOPs, achieved MFU, total accelerator-hours (including failed and sweep runs!), estimated cloud dollar cost, and peak HBM per chip.\n6. **Discrepancy log and lessons (0.75 page):** whenever your number diverges from the paper's direction or magnitude, test four hypotheses in order: (a) *implementation bug* (check gradients, masks, dtypes), (b) *hyperparameter mismatch* (did the baseline get an equal LR sweep?), (c) *missing detail in the paper* (init scale, norm placement, data ordering, tokenizer), (d) *genuine scale-dependence or fragile claim*.\n\n**Extended project checklist (`capstone/`):** one `README.md` with exact reproduction command, pinned `requirements.txt` / lockfile, `configs/*.json`, `eval_audit.py`, `harness.py`, `report.md`, and saved `metrics.jsonl` (never only screenshots of plots!).",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-conclusion",
+          "R.web.oreilly-com-library-view-ai-engineering-9781098166298"
+        ]
+      },
+      "tutor_context": "Six-section structure for an honest 4-page reproduction report, verdict tags, error analysis taxonomy, full compute accounting, and 4-step discrepancy triage.",
+      "segment_id": "L24.S18",
+      "order": 18,
+      "start_min": 90,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: DeepSeek-V3 — transparent ablations and cost accounting",
+      "objective_ids": [
+        "L24.O4",
+        "L24.O2"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "frontier.moe"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§1 Table 1, §3.3 & §4.5):** beyond headline benchmark scores, DeepSeek-V3 breaks down its exact GPU-hour training cost across pretraining, context-length extension, and post-training (noting that the headline excludes prior R&D and ablation experiments — an explicit, honest boundary!). The report also publishes controlled small-scale ablations isolating auxiliary-loss-free load balancing, multi-token prediction, and FP8 vs BF16 relative loss error on identical token budgets.\n\n**Why it matters here:** separating *final-run* cost from *total campaign* cost (sweeps + ablations + dead ends) is the gold standard of transparent systems reporting.",
+        "attribution": "DeepSeek-AI, DeepSeek-V3 Technical Report, arXiv:2412.19437, §1 Table 1, §3.3 & §4.5. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2412.19437",
+        "section": "§1 Introduction, §3.3 FP8 Training & §4.5 Discussion"
+      },
+      "tutor_context": "Paraphrased DeepSeek-V3 §1 Table 1, §3.3 & §4.5 highlighting transparent cost-boundary reporting and controlled ablations.",
+      "segment_id": "L24.S19",
+      "order": 19,
+      "start_min": 96,
+      "tier": 5,
+      "proposition_ids": [
+        "P-frontier-repro-rigor"
+      ]
+    },
+    {
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 4: report artifact generator and discrepancy verdict audit",
+      "objective_ids": [
+        "L24.O4"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction"
+      ],
+      "content": {
+        "exercise_id": "L24.EX4"
+      },
+      "tutor_context": "In class: classify_claim_verdict. Follow-up: format_results_summary, compute_cost_report, render_capstone_report_md. Optional: build_error_taxonomy_counts.",
+      "segment_id": "L24.S20",
+      "order": 20,
+      "start_min": 99,
+      "tier": 5
+    },
+    {
+      "duration_min": 5,
+      "kind": "quiz",
+      "title": "Exit check: capstone rigor and full-stack synthesis",
+      "objective_ids": [
+        "L24.O1",
+        "L24.O2",
+        "L24.O3",
+        "L24.O4"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "train.scaling_laws",
+        "inf.kv_cache"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L24.Q07",
+          "L24.Q08",
+          "L24.Q09",
+          "L24.Q10"
+        ]
+      },
+      "tutor_context": "Final capstone quiz: verdict tagging when CI spans zero, LLM-judge position bias mitigation, plus two stretch questions on sample-size SE and full-stack isoFLOP comparison.",
+      "segment_id": "L24.S21",
+      "order": 21,
+      "start_min": 112,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "recap",
+      "title": "Course synthesis: the entire 2027 LLM research-engineer stack",
+      "objective_ids": [
+        "L24.O1",
+        "L24.O2",
+        "L24.O3",
+        "L24.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**You finished all 24 lectures (48 core hours).** Step back and look at the single `nanolm` system you now understand from first principles:\n\n- **Phase 1 (L01–L04):** pure-JAX pytrees, JVP/VJP, BPE, `forward(params, ids, cfg)`, `train_step`, and hand-derived `custom_vjp` pullbacks.\n- **Phase 2 (L05–L08):** stability diagnostics, SGD → AdamW → Shampoo/Muon, RMSNorm/RoPE/SwiGLU/GQA, Chinchilla scaling laws, and μP.\n- **Phase 3 (L09–L12):** GPU/TPU rooflines, online softmax, FlashAttention, Pallas kernels, activation checkpointing, and mixed precision.\n- **Phase 4 (L13–L16):** device meshes, FSDP, tensor/pipeline/context/expert parallelism, GSPMD/Shardy vs `shard_map`, and MaxText/Levanter.\n- **Phase 5 (L17–L20):** SFT/LoRA, reward modeling, DPO, REINFORCE/PPO/GRPO with verifiable rewards, reward-hacking audits, and Tunix.\n- **Phase 6 (L21–L24):** KV cache, PagedAttention, continuous batching, Pope et al. partitioning, speculative decoding, quantization, MoE, MLA, long context, multimodal fusion, contamination auditing, and reproducible paper reproduction.\n\n**The one habit to keep forever:** *predict before you run, control one variable at a time, measure against the roofline and a clean baseline, and write down the gap honestly.* Finish the JAX Scaling Book's *Conclusions and Further Reading*, then use the extended project to turn the plan into a measured result.",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-conclusion"
+        ]
+      },
+      "tutor_context": "Course-ending synthesis mapping all 6 phases of the 24-lecture curriculum and closing message.",
+      "segment_id": "L24.S22",
+      "order": 22,
+      "start_min": 117,
+      "tier": 5
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L24.M1",
+      "kind": "manim",
+      "title": "Unbiased pass@k and reproducible multi-seed evaluation harnesses",
+      "file": "lecture_24/l24_unbiased_pass_at_k.mp4",
+      "duration_s": 47,
+      "alt": "Narrated Manim animation: Unbiased pass@k and reproducible multi-seed evaluation harnesses.",
+      "bytes": 1093208,
+      "chapters": [
+        {
+          "t_s": 1,
+          "title": "1. Why Naive pass@k Has High Variance"
+        },
+        {
+          "t_s": 14,
+          "title": "2. Unbiased Combinatorial Estimator (Log-Space)"
+        },
+        {
+          "t_s": 30,
+          "title": "3. Decontamination, IsoFLOP, Seeds & Paired Bootstrap"
+        }
+      ],
+      "transcript_md": "Evaluating a coding or reasoning model by generating just k samples and checking whether any succeeds looks simple, yet that naive estimator suffers huge sampling variance and hides real benchmark differences. Instead, generate n greater than k samples, count the c that pass, and compute the unbiased pass-at-k formula: one minus n-minus-c choose k divided by n choose k, evaluated safely in log space to prevent overflow. Combining unbiased pass-at-k with decontamination audits, iso-FLOP scale-down budgets, deterministic JAX step keys, and paired bootstrap confidence intervals across multiple seeds turns flashy leaderboard claims into honest, reproducible scientific conclusions."
+    },
+    {
+      "media_id": "L24.M2",
+      "kind": "diagram",
+      "title": "Reproducible eval harness & capstone pipeline",
+      "file": "lecture_24/l24_eval_harness_reproducibility.png",
+      "alt": "Technical architecture diagram: Reproducible eval harness & capstone pipeline.",
+      "bytes": 994381
+    },
+    {
+      "media_id": "L24.V1",
+      "kind": "youtube",
+      "title": "Data Exchange Podcast (Episode 163): Percy Liang of Stanford on evaluating language models.",
+      "youtube_id": "8p0OjRkX8GA",
+      "url": "https://www.youtube.com/watch?v=8p0OjRkX8GA",
+      "resource_id": "R.yt.8p0OjRkX8GA",
+      "start_s": 208,
+      "end_s": 508,
+      "window_verified": true,
+      "chapters": [
+        {
+          "t_s": 35,
+          "title": "What are language models?"
+        },
+        {
+          "t_s": 208,
+          "title": "What is HELM (Holistic Evaluation of Language Models)?"
+        },
+        {
+          "t_s": 781,
+          "title": "Using HELM"
+        }
+      ],
+      "speaker": "Percy Liang (Data Exchange, Gradient Flow)",
+      "alt": "A discussion of the HELM project and how to evaluate language models across scenarios and metrics."
+    },
+    {
+      "media_id": "L24.V2",
+      "kind": "youtube",
+      "title": "CMU Advanced NLP Fall 2024 (17): Evaluation and Multimodal",
+      "youtube_id": "iEinTXrwK8A",
+      "url": "https://www.youtube.com/watch?v=iEinTXrwK8A",
+      "resource_id": "R.yt.iEinTXrwK8A",
+      "start_s": 0,
+      "end_s": 300,
+      "duration_s": 4500,
+      "window_verified": false,
+      "chapters": [],
+      "speaker": "Xiang Yue",
+      "alt": "CMU 11-711 lecture on rigorous evaluation methodology and multimodal benchmarks such as MMLU and MMMU."
+    },
+    {
+      "media_id": "L24.V3",
+      "kind": "youtube",
+      "title": "CMU Advanced NLP 2021 (11): Interpreting and Debugging NLP Models",
+      "youtube_id": "JEcmCFP5a8M",
+      "url": "https://www.youtube.com/watch?v=JEcmCFP5a8M",
+      "resource_id": "R.yt.JEcmCFP5a8M",
+      "start_s": 0,
+      "end_s": 240,
+      "duration_s": 4500,
+      "window_verified": false,
+      "chapters": [],
+      "speaker": "Graham Neubig",
+      "alt": "CMU 11-711 lecture on error analysis, probing, and debugging NLP models."
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-conclusion",
+      "kind": "book",
+      "title": "Conclusions and Further Reading",
+      "url": "https://jax-ml.github.io/scaling-book/conclusion/",
+      "verified": true,
+      "note": "Closing chapter of the JAX Scaling Book with curated next readings."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-roofline",
+      "kind": "book",
+      "title": "Intro to Rooflines (All About Rooflines)",
+      "url": "https://jax-ml.github.io/scaling-book/roofline/",
+      "verified": true,
+      "note": "Reference for EX2 wall-clock and MFU budgeting."
+    },
+    {
+      "resource_id": "R.arxiv.2412.19437",
+      "kind": "paper",
+      "title": "DeepSeek-V3 Technical Report",
+      "url": "https://arxiv.org/abs/2412.19437",
+      "verified": true,
+      "authors": "DeepSeek-AI",
+      "year": 2024,
+      "note": "Capstone candidate (MLA, aux-loss-free MoE) and model for transparent cost-boundary reporting."
+    },
+    {
+      "resource_id": "R.arxiv.2501.12948v1",
+      "kind": "paper",
+      "title": "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning",
+      "url": "https://arxiv.org/abs/2501.12948v1",
+      "verified": true,
+      "authors": "DeepSeek-AI",
+      "year": 2025,
+      "note": "Capstone candidate (GRPO vs DPO) and exemplar of documenting unsuccessful attempts (§4)."
+    },
+    {
+      "resource_id": "R.arxiv.2203.15556",
+      "kind": "paper",
+      "title": "Training Compute-Optimal Large Language Models (Chinchilla)",
+      "url": "https://arxiv.org/abs/2203.15556",
+      "verified": true,
+      "authors": "Hoffmann et al.",
+      "year": 2022,
+      "note": "IsoFLOP methodology and matched cosine-schedule rules for fair baselines."
+    },
+    {
+      "resource_id": "R.arxiv.2203.03466",
+      "kind": "paper",
+      "title": "Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer (muP)",
+      "url": "https://arxiv.org/abs/2203.03466",
+      "verified": true,
+      "authors": "Yang et al.",
+      "year": 2022,
+      "note": "When hyperparameters tuned at small capstone width transfer to wider models."
+    },
+    {
+      "resource_id": "R.web.cs336-stanford-edu",
+      "kind": "doc",
+      "title": "Stanford CS336 Canonical Website",
+      "url": "https://cs336.stanford.edu/",
+      "verified": true,
+      "note": "Course website with evaluation, contamination, and scaling references."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-ai-engineering-9781098166298",
+      "kind": "book",
+      "title": "AI Engineering: Building Applications with Foundation Models",
+      "url": "https://www.oreilly.com/library/view/ai-engineering/9781098166298/",
+      "verified": true,
+      "authors": "Chip Huyen",
+      "note": "Ch 3 (Evaluation Methodology), Ch 4 (Evaluate AI Systems), Ch 6 & Ch 10."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-designing-machine-learning-systems-9781098107956",
+      "kind": "book",
+      "title": "Designing Machine Learning Systems",
+      "url": "https://www.oreilly.com/library/view/designing-machine-learning/9781098107956/",
+      "verified": true,
+      "authors": "Chip Huyen",
+      "note": "Ch 6–10: offline evaluation, distribution shift, monitoring, and experiment tooling."
+    },
+    {
+      "resource_id": "R.web.orbax-readthedocs-io",
+      "kind": "doc",
+      "title": "Orbax Checkpointing Documentation",
+      "url": "https://orbax.readthedocs.io/",
+      "verified": true,
+      "note": "Deterministic checkpointing and resume for the capstone harness."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-101-index-html",
+      "kind": "doc",
+      "title": "JAX 101 Tutorial",
+      "url": "https://docs.jax.dev/en/latest/101/index.html",
+      "verified": true,
+      "note": "Reference for PRNG `key`, `split`, and `fold_in`."
+    },
+    {
+      "resource_id": "R.web.github-com-rasbt-reasoning-from-scratch",
+      "kind": "doc",
+      "title": "Build a Reasoning Model (From Scratch) — GitHub Companion",
+      "url": "https://github.com/rasbt/reasoning-from-scratch",
+      "verified": true,
+      "note": "Companion repo for compact reasoning-model reproduction."
+    },
+    {
+      "resource_id": "R.yt.8p0OjRkX8GA",
+      "kind": "video",
+      "title": "Data Exchange Podcast (Episode 163): Percy Liang of Stanford on evaluating language models.",
+      "url": "https://www.youtube.com/watch?v=8p0OjRkX8GA",
+      "verified": true,
+      "authors": "Percy Liang (Data Exchange, Gradient Flow)",
+      "youtube_id": "8p0OjRkX8GA",
+      "note": "A discussion of the HELM project and how to evaluate language models across scenarios and metrics."
+    },
+    {
+      "resource_id": "R.yt.iEinTXrwK8A",
+      "kind": "video",
+      "title": "CMU Advanced NLP Fall 2024 (17): Evaluation and Multimodal",
+      "url": "https://www.youtube.com/watch?v=iEinTXrwK8A",
+      "verified": true,
+      "authors": "Xiang Yue",
+      "year": 2024,
+      "youtube_id": "iEinTXrwK8A",
+      "approx_minutes": 75
+    },
+    {
+      "resource_id": "R.yt.JEcmCFP5a8M",
+      "kind": "video",
+      "title": "CMU Advanced NLP 2021 (11): Interpreting and Debugging NLP Models",
+      "url": "https://www.youtube.com/watch?v=JEcmCFP5a8M",
+      "verified": true,
+      "authors": "Graham Neubig",
+      "year": 2021,
+      "youtube_id": "JEcmCFP5a8M",
+      "approx_minutes": 75
+    },
+    {
+      "resource_id": "R.web.cs336-playlist",
+      "kind": "doc",
+      "title": "Stanford CS336 Spring 2025 Official YouTube Playlist (Stanford Online)",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_",
+      "verified": true,
+      "note": "Optional companion: the official Stanford CS336 lecture series."
+    },
+    {
+      "resource_id": "R.arxiv.2107.03374",
+      "kind": "paper",
+      "title": "Evaluating Large Language Models Trained on Code",
+      "url": "https://arxiv.org/abs/2107.03374",
+      "verified": true,
+      "authors": "Chen et al.",
+      "year": 2021,
+      "note": "§2.1 Equation 1 defines the unbiased pass@k estimator."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L24.EX1",
+      "title": "Contamination auditor, unbiased pass@k and paired bootstrap",
+      "objective_ids": [
+        "L24.O1"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "math.probability_basics"
+      ],
+      "est_min": 12,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "EvalAuditTest",
+      "functions": [
+        "normalize_text",
+        "ngram_contamination_flags",
+        "unbiased_pass_at_k",
+        "paired_bootstrap_ci",
+        "split_clean_scores"
+      ],
+      "stretch_functions": [
+        "minhash_jaccard_flag"
+      ],
+      "brief_md": "**In class (12 min):** start with `normalize_text` and one small example. **Homework (15 min):** work on the remaining functions and checks. These are time boxes, not completion estimates; budget extra time to finish or extend your implementation.\n\nIn `capstone/eval_audit.py`, import the two statistics helpers from `nanolm.post.eval` rather than changing their interfaces.\n\n- `normalize_text(text)`: lowercase, replace punctuation with spaces and collapse whitespace.\n- `ngram_contamination_flags(eval_texts, train_texts, n=13)`: flag each evaluation item sharing a normalized word n-gram with a training item. For an evaluation item shorter than n words, check exact normalized match.\n- Reuse L20’s `unbiased_pass_at_k(n, c, k)`: return the probability of at least one correct answer in a uniformly chosen k-subset. Reject `k < 1`, `k > n`, `c < 0` or `c > n` with `ValueError`.\n- Reuse L17’s `paired_bootstrap_ci(scores_a, scores_b, key, num_resamples=2000, alpha=0.05)`: supply a JAX key and return `(mean_diff, ci_low, ci_high)` for `b − a` using shared resampled indices.\n- `split_clean_scores(scores, is_contaminated)`: return `(all_mean, clean_mean, contaminated_mean, contaminated_frac)`. Report `None` for a mean over an empty slice.\n\n**Optional extension:** `minhash_jaccard_flag` — estimate overlap from shared MinHash positions and compare the flag to exact Jaccard on tiny sets.",
+      "hints_md": "- Compare `unbiased_pass_at_k` to `1 − C(n − c, k) / C(n, k)` with a small floating-point tolerance. For `n=10, k=5`, check both `c=0` and `c=6`.\n- For a bootstrap sanity check, give every prompt the same nonzero improvement. Every resampled difference must equal it; independent resampling would break the pairing.",
+      "done_when_md": "`EvalAuditTest` passes against your code (`LAB_STARTER=1`): **Self-check:** At `n=2`, training text “Red, fox!” flags “the red fox” but not “blue fox”. Verify `pass@2 ≈ 0.4` for one success in five draws. With `[0, 1, 2]` vs `[1, 2, 3]` and a fixed key, expect `(1, 1, 1)`. Check that a slice with no clean items returns `None` for its mean.",
+      "starter_file": "labs/lecture_24/exercises.py",
+      "test_file": "labs/lecture_24/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::EvalAuditTest",
+      "test_command_cwd": "labs/lecture_24",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "EvalAuditTest",
+      "target_module": "capstone/eval_audit.py"
+    },
+    {
+      "exercise_id": "L24.EX2",
+      "title": "Experiment spec and multi-seed `6·N·D` compute budgeter",
+      "objective_ids": [
+        "L24.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws",
+        "frontier.paper_reproduction"
+      ],
+      "est_min": 12,
+      "homework_min": 10,
+      "difficulty": "warm-up",
+      "test_class": "BudgeterTest",
+      "functions": [
+        "training_run_flops",
+        "chinchilla_config",
+        "campaign_budget",
+        "check_isoflop_fairness"
+      ],
+      "stretch_functions": [
+        "estimate_moe_vs_dense_parity"
+      ],
+      "brief_md": "**In class (12 min):** start with `training_run_flops` and one small example. **Homework (10 min):** work on the remaining functions and checks. These are time boxes, not completion estimates; budget extra time to finish or extend your implementation.\n\nTurn a capstone experiment plan into estimated FLOPs, chip-hours, and fairness checks.\n\n- `training_run_flops(n_active, n_tokens, n_layers=0, d_model=0, seq_len=0)`: compute `6 · n_active · n_tokens + 12 · n_layers · d_model · seq_len · n_tokens` (adding a full-square attention matmul estimate when model dims are given; remember forward+backward = 3× forward `4·L·d·S` per token!).\n- `chinchilla_config(flop_budget, tokens_per_param=20.0)`: solve `6 · N · (r · N) = C` for `(n_params, n_tokens)`.\n- `campaign_budget(runs, n_seeds, n_sweep_runs, reserve_frac, n_chips, peak_flops, mfu, dollar_per_chip_hr)`: let `runs` contain one training FLOP count per configuration and cost each sweep run like the baseline `runs[0]`. Before reserve, `nominal_flops = sum(runs) * n_seeds + runs[0] * n_sweep_runs`. Return a dict with `nominal_flops`, `total_flops`, `wall_hours`, `chip_hours`, and `total_cost_usd`.\n- `check_isoflop_fairness(baseline_flops, method_flops, tol=0.05)`: for a positive baseline, return `(rel_diff <= tol, rel_diff)` where `rel_diff = abs(method_flops - baseline_flops) / baseline_flops`.\n\n**Optional extension:** `estimate_moe_vs_dense_parity` — compare active compute and total weight memory for a sparse and a dense configuration.",
+      "hints_md": "- For `chinchilla_config`: `N = sqrt(C / (6 * r))`, `D = r * N`.\n- Remember `chip_hours = wall_hours * n_chips` and apply `(1 + reserve_frac)` to the full `(sum(runs)*n_seeds + sweep)` sum.",
+      "done_when_md": "`BudgeterTest` passes against your code (`LAB_STARTER=1`): **Self-check:** Without the attention term, 25M active parameters × 500M tokens cost `7.5e16` FLOPs. Four configurations × three seeds, no sweep and 25% reserve give `1.125e18` FLOPs, about 1.05 chip-hours at `989e12` FLOP/s and 30% MFU. A 100 vs 106 comparison fails at 5% tolerance.",
+      "starter_file": "labs/lecture_24/exercises.py",
+      "test_file": "labs/lecture_24/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::BudgeterTest",
+      "test_command_cwd": "labs/lecture_24",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "BudgeterTest",
+      "target_module": "capstone/budget.py"
+    },
+    {
+      "exercise_id": "L24.EX3",
+      "title": "Multi-seed configurations, step keys and ablation summaries",
+      "objective_ids": [
+        "L24.O3"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "jax.prng_keys"
+      ],
+      "est_min": 13,
+      "homework_min": 20,
+      "difficulty": "core",
+      "test_class": "HarnessTest",
+      "functions": [
+        "config_hash",
+        "deterministic_step_keys",
+        "expand_ablation_matrix",
+        "is_single_variable_ablation",
+        "aggregate_seeds"
+      ],
+      "stretch_functions": [
+        "verify_resume_parity"
+      ],
+      "brief_md": "**In class (13 min):** start with `config_hash` and one small example. **Homework (20 min):** work on the remaining functions and checks. These are time boxes, not completion estimates; budget extra time to finish or extend your implementation.\n\nBuild configuration and summary helpers in `capstone/harness.py`. Use sample records; this is not a training runner.\n\n- `config_hash(cfg_dict)`: serialize with `json.dumps(cfg_dict, sort_keys=True, separators=(\",\", \":\"))`, encode as UTF-8 and return the first 12 hex characters of SHA-256. Convert a dataclass with `dataclasses.asdict` before calling.\n- `deterministic_step_keys(seed, step, n_keys=2)`: use `jax.random.fold_in(jax.random.key(seed), step)` then `split(..., n_keys)`.\n- `expand_ablation_matrix(base_cfg, overrides_by_name, seeds)`: return list of `(run_name, cfg, run_hash)` including `baseline` and each named override across all `seeds`. Insert the seed into a fresh config before hashing; never mutate `base_cfg`.\n- `is_single_variable_ablation(base_cfg, abl_cfg)`: return True iff *exactly one* key differs between `base_cfg` and `abl_cfg` (ignoring `seed`).\n- `aggregate_seeds(values)`: return `(mean, sample_std, se, vmin, vmax)` using `ddof=1` (raise `ValueError` if `len(values) < 2`).\n\n**Optional extension:** `verify_resume_parity` — when a training loop is available, compare a split checkpoint run with the same uninterrupted steps.",
+      "hints_md": "- In `deterministic_step_keys`, verify `step = 0` and `step = 1` differ, and `deterministic_step_keys(7, 500)` equals itself across separate calls.\n- `se = sample_std / math.sqrt(len(values))`.",
+      "done_when_md": "`HarnessTest` passes against your code (`LAB_STARTER=1`): **Self-check:** Hash `{\"seed\": 7, \"width\": 64}` and the reversed ordering to `3e20230cacc5`. At seed 7, step 500, recover the same two keys after restart. One override and three seeds yield six runs; changing two settings fails the single-variable check. Values `[1, 2, 3]` give mean 2 and sample standard deviation 1.",
+      "starter_file": "labs/lecture_24/exercises.py",
+      "test_file": "labs/lecture_24/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::HarnessTest",
+      "test_command_cwd": "labs/lecture_24",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "HarnessTest",
+      "target_module": "capstone/harness.py"
+    },
+    {
+      "exercise_id": "L24.EX4",
+      "title": "Report artifact generator and discrepancy verdict audit",
+      "objective_ids": [
+        "L24.O4"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction"
+      ],
+      "est_min": 13,
+      "homework_min": 30,
+      "difficulty": "core",
+      "test_class": "ReportTest",
+      "functions": [
+        "classify_claim_verdict",
+        "format_results_summary",
+        "compute_cost_report",
+        "render_capstone_report_md"
+      ],
+      "stretch_functions": [
+        "build_error_taxonomy_counts"
+      ],
+      "brief_md": "**In class (13 min):** start with `classify_claim_verdict` and one small example. **Homework (30 min):** work on the remaining functions and checks. These are time boxes, not completion estimates; budget extra time to finish or extend your implementation.\n\nIn `capstone/report.py`, generate a draft report from labeled mock records, then use real JSONL logs for the extended project. Never present the mock values as measurements.\n\n- `classify_claim_verdict(ci_low, ci_high, higher_is_better=True, min_effect=0.0)`: for **superiority**, orient the difference toward improvement. Return `'confirmed'` if the lower bound exceeds `min_effect`, `'did_not_replicate'` if the upper bound is strictly negative and `'inconclusive'` otherwise.\n- For the **MLA noninferiority claim**, use a separate decision rule. Compute `ratio = gqa_bytes / mla_bytes` and a paired interval for `loss_MLA − loss_GQA` in nats. Confirm if `ratio >= 3` and `ci_high <= 0.02`. If `ratio < 3` or `ci_low > 0.02`, the joint claim did not replicate. Otherwise the evidence is inconclusive. Do not pass this claim through the zero-centered superiority rule.\n- `format_results_summary(grouped_metrics)`: for each configuration, include its name, seed count, `mean ± std`, `SE` and `[min, max]`.\n- `compute_cost_report(final_runs, debug_runs)`: report final chip-hours separately from total chip-hours including debug and sweep runs.\n- `render_capstone_report_md(meta, results_md, verdict, cost_md, discrepancies)`: include Claim & Scope, Method & Controls, Main Results, Error Analysis, Compute & Cost and Discrepancy Log, plus `config_hash` and `git_sha`.\n\n**Optional extension:** `build_error_taxonomy_counts` — count error buckets and check that the total equals the number of labeled disagreements.",
+      "hints_md": "- For `higher_is_better=False` (e.g., validation loss where `method - baseline < 0` is better), negate `(ci_high, ci_low)` into `(-ci_high, -ci_low)` and reuse the same logic!\n- Ensure `render_capstone_report_md` never drops a seed or silently omits the `debug_runs` total.",
+      "done_when_md": "`ReportTest` passes against your code (`LAB_STARTER=1`): **Self-check:** For higher-is-better superiority, `[−0.01, 0.015]` is inconclusive. The same interval for MLA loss degradation confirms noninferiority with 3.5× compression, but `[−0.01, 0.03]` is inconclusive and 2× compression fails the joint claim. Confirm that all six headings render and 4 final + 2 debug chip-hours appear as 4 final and 6 total.",
+      "starter_file": "labs/lecture_24/exercises.py",
+      "test_file": "labs/lecture_24/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::ReportTest",
+      "test_command_cwd": "labs/lecture_24",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "ReportTest",
+      "target_module": "capstone/report.py"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L24.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L24.S09",
+      "objective_ids": [
+        "L24.O1"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "math.probability_basics"
+      ],
+      "prompt": "You sample n = 5 code solutions for a problem and c = 1 passes all tests. What is the unbiased pass@2 estimate `1 − C(n − c, k) ÷ C(n, k)`?",
+      "choices": [
+        "0.20",
+        "0.36",
+        "0.40",
+        "0.50"
+      ],
+      "answer_index": 2,
+      "explanation": "C(4, 2) = 6 and C(5, 2) = 10, so 1 − 6/10 = 0.40. (0.36 is the biased plug-in 1 − 0.8².)",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L24.Q02",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L24.S09",
+      "objective_ids": [
+        "L24.O1"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction"
+      ],
+      "prompt": "When the models’ scores are positively correlated across prompts, why can a paired bootstrap estimate the mean score difference more precisely than independent resampling?",
+      "choices": [
+        "It treats two scores on each prompt as independent observations",
+        "It preserves the positive covariance that reduces difference variance",
+        "It automatically excludes prompts with matching model scores",
+        "It resamples only prompts on which the two models disagree"
+      ],
+      "answer_index": 1,
+      "explanation": "Var(B − A) = Var(A) + Var(B) − 2 Cov(A, B). A positive covariance reduces the variance; independent resampling loses that contribution.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L24.Q03",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L24.S09",
+      "objective_ids": [
+        "L24.O2"
+      ],
+      "concept_ids": [
+        "train.scaling_laws"
+      ],
+      "prompt": "Under Chinchilla's `D ≈ 20 · N` rule and `C ≈ 6 · N · D`, roughly how many FLOPs does a single training run of a 50M-parameter model take?",
+      "choices": [
+        "3.0 × 10¹⁷ FLOPs",
+        "5.0 × 10¹⁶ FLOPs",
+        "1.0 × 10¹⁷ FLOPs",
+        "6.0 × 10¹⁷ FLOPs"
+      ],
+      "answer_index": 0,
+      "explanation": "D = 20 × 5×10⁷ = 10⁹ tokens; C ≈ 6 × (5×10⁷) × 10⁹ = 3.0 × 10¹⁷ FLOPs.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L24.Q01"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "train.scaling_laws"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "train.scaling_laws",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L24.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L24.S17",
+      "objective_ids": [
+        "L24.O3"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "jax.prng_keys"
+      ],
+      "prompt": "What can `fold_in(key(seed), step)` recover after a restart that sequential splitting would otherwise require saving or replaying?",
+      "choices": [
+        "The previous minibatch, without restoring sampler state",
+        "The original ordering of concurrent accelerator operations",
+        "The optimizer state after the most recent update",
+        "The same step key directly from the seed and step"
+      ],
+      "answer_index": 3,
+      "explanation": "The step key depends only on the seed and step under a fixed PRNG implementation. Data order and numerical determinism still depend on the sampler and runtime.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L24.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L24.S17",
+      "objective_ids": [
+        "L24.O3"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction"
+      ],
+      "prompt": "What is the purpose of running a 'zero-change parity control' before launching a multi-seed ablation campaign?",
+      "choices": [
+        "Check that disabling the new feature recovers the baseline",
+        "Check that using another seed reproduces every baseline update",
+        "Estimate the feature’s benefit from the baseline loss alone",
+        "Pick the best learning rate before tuning the baseline"
+      ],
+      "answer_index": 0,
+      "explanation": "An unexpected difference with the feature off is a reason to check masks, initialization, learning rate and numerical tolerances before attributing any change to the method.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L24.Q06",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L24.S17",
+      "objective_ids": [
+        "L24.O3"
+      ],
+      "concept_ids": [
+        "jax.prng_keys"
+      ],
+      "prompt": "If you pass the *same* JAX PRNG key `k` to `jax.random.normal(k, (4,))` twice without splitting or folding in, what happens?",
+      "choices": [
+        "JAX raises a `KeyReusedError` by default",
+        "You get the exact same four numbers both times",
+        "JAX silently advances a global counter and gives independent numbers",
+        "The second call returns all zeros"
+      ],
+      "answer_index": 1,
+      "explanation": "JAX randomness is purely functional: identical key plus shape/dtype always produces identical output until you explicitly split or fold_in.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L24.Q04"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "jax.prng_keys"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "jax.prng_keys",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L24.Q07",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L24.S21",
+      "objective_ids": [
+        "L24.O4"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction"
+      ],
+      "prompt": "Your method beats the baseline by +0.8% mean accuracy, and the paired-bootstrap 95% confidence interval for `method − baseline` is `[−1.4%, +3.0%]`. How should you classify the claim that the method improves accuracy?",
+      "choices": [
+        "Confirmed: the estimated gain is positive",
+        "Did not replicate: the interval includes negative gains",
+        "Inconclusive: the interval includes zero",
+        "Confirmed: the upper bound exceeds the point estimate"
+      ],
+      "answer_index": 2,
+      "explanation": "A 95% CI containing zero cannot rule out zero effect (or a small regression). Report it as inconclusive; never drop an unfavorable seed.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L24.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L24.S21",
+      "objective_ids": [
+        "L24.O1"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction"
+      ],
+      "prompt": "When using a pairwise LLM-as-a-judge to compare outputs A and B, what is the standard mitigation for position bias?",
+      "choices": [
+        "Use the same ordering for every comparison",
+        "Score both orders and average the results",
+        "Repeat the same order at a lower temperature",
+        "Match response lengths before judging once"
+      ],
+      "answer_index": 1,
+      "explanation": "Swapping presentation order and requiring consistency (or averaging) cancels the judge's systematic preference for the first or second slot.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L24.Q09",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L24.S21",
+      "objective_ids": [
+        "L24.O1"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "math.probability_basics"
+      ],
+      "prompt": "On a 100-item binary benchmark where a model scores around 50%, you want to shrink the binomial standard error `√(p(1 − p) ÷ M)` from 5.0% down to 1.0%. Roughly how many items M do you need?",
+      "choices": [
+        "500 items",
+        "1,000 items",
+        "5,000 items",
+        "2,500 items"
+      ],
+      "answer_index": 3,
+      "explanation": "Standard error shrinks as 1 ÷ √M, so cutting SE by 5× requires 5² = 25× more items: 25 × 100 = 2,500.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L24.Q02"
+          },
+          {
+            "type": "correct",
+            "quiz_id": "L24.Q07"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L24.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L24.S21",
+      "objective_ids": [
+        "L24.O2",
+        "L24.O4"
+      ],
+      "concept_ids": [
+        "frontier.paper_reproduction",
+        "train.scaling_laws",
+        "inf.kv_cache"
+      ],
+      "prompt": "You compare a sparse MoE model (120M total, 30M active params) against a 30M dense baseline at identical step count, batch size, and learning rate. Which comparison fairness issue is still most critical to check?",
+      "choices": [
+        "Tune each family fairly and report all resident MoE weights",
+        "Match total parameter counts because all experts run on each token",
+        "Charge KV cache in proportion to the number of routed experts",
+        "Equalize optimizer memory instead of checking active training FLOPs"
+      ],
+      "answer_index": 0,
+      "explanation": "Both run ~30M active params/token, so tune LR independently per family (so neither is handicapped) and report the full 120M HBM footprint alongside loss.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L24.Q05"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for L24, computed with course.json gap_policy at the mastery prior (0.3). The sidecar recomputes every number.",
+    "contrasts": [
+      {
+        "segment_id": "L24.S07",
+        "question": "What are Chinchilla scaling laws?",
+        "primary_concept_id": "train.scaling_laws",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 3,
+        "contrast_delta": 2,
+        "relation": "reviewed",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe gap (reviewed T3 concept at T5): pause the budgeter, inject the Chinchilla/6·N·D bridge (D ≈ 20·N) and two pop questions, and link back to L08."
+      },
+      {
+        "segment_id": "L24.S12",
+        "question": "What is a JAX PRNG key?",
+        "primary_concept_id": "jax.prng_keys",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 2,
+        "contrast_delta": 3,
+        "relation": "assumed",
+        "gap_score": 2.1,
+        "severity": "severe",
+        "response": "Severe gap (T2 assumed concept): inject a bridge on explicit stateless keys (`key`, `split`, `fold_in`) before explaining resume-safe seeding."
+      },
+      {
+        "segment_id": "L24.S03",
+        "question": "How do I compute the expected value of a random variable?",
+        "primary_concept_id": "math.probability_basics",
+        "probe": "procedural",
+        "t_lec": 5,
+        "t_q": 1,
+        "contrast_delta": 4,
+        "relation": "assumed",
+        "gap_score": 2.1,
+        "severity": "severe",
+        "response": "Severe gap (T1 assumed, procedural): review E[X] = Σ p(x)·x and bridge before proving unbiased pass@k."
+      },
+      {
+        "segment_id": "L24.S16",
+        "question": "Why should I run at least three seeds for an ablation study?",
+        "primary_concept_id": "frontier.paper_reproduction",
+        "probe": "conceptual",
+        "t_lec": 5,
+        "t_q": 5,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: explain that random init/data order noise can mimic a small method gain; n ≥ 3 lets you compute sample std and SE and catch outlier runs; inject nothing."
+      },
+      {
+        "segment_id": "L24.S07",
+        "question": "What is a KV cache?",
+        "primary_concept_id": "inf.kv_cache",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 5,
+        "contrast_delta": 0,
+        "relation": "assumed",
+        "gap_score": 0.35,
+        "severity": "minor",
+        "response": "Minor gap (same-tier assumed T5 concept, depth = 0.5 → 0.5 × 1.0 × 0.7 = 0.35): give a brief refresher on cached K/V tensors (2·L·B·T·n_kv·d_h·b) and insert one pop question."
+      }
+    ]
+  }
+}

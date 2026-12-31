@@ -1,0 +1,1461 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L23",
+  "number": 23,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P6",
+  "title": "Frontier architectures: mixture of experts, multi-head latent attention, long context and multimodal inputs",
+  "short_title": "Frontier: MoE, MLA, long context & VLMs",
+  "subtitle": "DeepSeek-V3-class sparsity and latent KV compression, RoPE extension, and multimodal prefix-LM fusion",
+  "expected_tier": 5,
+  "duration_min": 120,
+  "summary": "Study the design moves of DeepSeek-V3-class models and their neighbours: sparse experts, a compressed latent KV cache, long-context techniques, and feeding non-text modalities.",
+  "builds_on": {
+    "lecture_ids": [
+      "L22",
+      "L21",
+      "L15",
+      "L07"
+    ],
+    "math": "Low-rank factorisation (SVD) and matrix associativity for MLA's latent KV cache; routing load balancing and E ÷ k batch-size scaling for MoE; RoPE frequency scaling and T² vs T·W accounting for long context.",
+    "mental_model": "Frontier architectures are answers to the cost models you already own: fewer active parameters (MoE), fewer cached bytes (MLA), longer sequences (RoPE/SWA/CP), and non-text tokens (multimodal projectors).",
+    "codebase": "Use the L07 block dimensions and L21 cache accounting to write small reference modules in `nanolm/frontier/`: `moe.py`, `mla.py`, `long_context.py` and `multimodal.py`. Integrating them into a training or serving stack is a separate project."
+  },
+  "feeds_into": {
+    "lecture_id": "L24",
+    "handoff_md": "Two of the L24 capstone tracks build on these modules: MLA vs GQA at equal FLOPs, and bias-based vs auxiliary-loss balancing in MoE. Use the reference checks before planning a larger comparison."
+  },
+  "lab": {
+    "title": "labs/lecture_23 (nanolm/frontier/)",
+    "deliverable": "The four core test classes (`MoeTest`, `MlaTest`, `LongContextTest`, `MultimodalTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`MoeStretchTest`, `MlaStretchTest`, `LongContextStretchTest`, `MultimodalStretchTest`) verify after-class functions.",
+    "starter_status": "bundled_runnable"
+  },
+  "objectives": [
+    {
+      "objective_id": "L23.O1",
+      "bloom": "apply",
+      "text": "Implement a mixture-of-experts layer with top-k routing and a load-balancing term, and cost it.",
+      "concept_ids": [
+        "frontier.moe",
+        "dist.pipeline_context_expert"
+      ]
+    },
+    {
+      "objective_id": "L23.O2",
+      "bloom": "apply",
+      "text": "Implement multi-head latent attention and compare its KV-cache bytes with GQA.",
+      "concept_ids": [
+        "frontier.mla",
+        "inf.kv_cache",
+        "math.svd_low_rank"
+      ]
+    },
+    {
+      "objective_id": "L23.O3",
+      "bloom": "evaluate",
+      "text": "Compare PI and NTK-aware RoPE scaling, then calculate the cache cost of local and global attention.",
+      "concept_ids": [
+        "frontier.long_context",
+        "tfm.rope",
+        "sys.flash_attention"
+      ]
+    },
+    {
+      "objective_id": "L23.O4",
+      "bloom": "apply",
+      "text": "Project image patches into the token stream and check prefix attention and suffix loss masks.",
+      "concept_ids": [
+        "frontier.multimodal",
+        "tfm.embeddings"
+      ]
+    }
+  ],
+  "teaches": [
+    "frontier.moe",
+    "frontier.mla",
+    "frontier.long_context",
+    "frontier.multimodal"
+  ],
+  "previews": [],
+  "reviews": [
+    "inf.kv_cache",
+    "math.svd_low_rank"
+  ],
+  "assumes": [
+    "tfm.transformer_block",
+    "dist.pipeline_context_expert",
+    "inf.kv_cache",
+    "math.svd_low_rank",
+    "tfm.rope",
+    "sys.flash_attention",
+    "tfm.embeddings",
+    "tfm.swiglu_gqa",
+    "tfm.self_attention",
+    "sys.roofline_model"
+  ],
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 46,
+    "manim": 2,
+    "paper": 11,
+    "quiz": 11,
+    "reading": 23,
+    "recap": 3,
+    "video": 19
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "duration_min": 3,
+      "kind": "reading",
+      "title": "Orientation: four architectural answers to your cost models",
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**Frontier architectures are not arbitrary inventions — every single one answers a bottleneck from Lectures 1–22.** DeepSeek-V3-class models, Mixtral, and PaliGemma/Gemini-style VLMs all keep the pre-norm residual stream from Lecture 7 and swap targeted blocks to escape four hard walls.\n\n1. **Dense FLOPs = `6 · N · D`:** *Sparse Mixture of Experts (MoE)* decouples total stored capacity `N_total` from active per-token compute `N_active`.\n2. **KV cache = `2 · L · B · T · n_kv · d_h · b`:** *Multi-Head Latent Attention (MLA)* compresses `K` and `V` jointly into one low-rank latent vector, absorbing up-projections at inference.\n3. **Quadratic `O(T²)` attention & RoPE drift:** *Long-context modeling* pairs RoPE frequency scaling (NTK/YaRN), sliding-window/hybrid blocks, and Ring Attention.\n4. **Text-only embeddings:** *Multimodal fusion* turns images (and audio) into patch or discrete tokens projected into the same residual stream.\n\n**Plan.** A · Sparse MoE (0:00–0:29) → B · Multi-Head Latent Attention (0:29–0:58) → break → C · Long-context modeling (1:01–1:24) → D · Multimodal tokenization & fusion (1:24–1:57) → recap."
+      },
+      "tutor_context": "Orientation for L23 showing how MoE, MLA, long-context, and multimodal architectures directly answer cost-model limits from earlier lectures.",
+      "segment_id": "L23.S01",
+      "order": 1,
+      "start_min": 0,
+      "tier": 5
+    },
+    {
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Revisit: sparse routing and active parameters",
+      "objective_ids": [
+        "L23.O1"
+      ],
+      "concept_ids": [
+        "frontier.moe"
+      ],
+      "content": {
+        "media_id": "L23.V1",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Revisit the L15 routing example. Keep two active experts but double the number available. Predict what happens to stored parameters, active FLOPs and the number of tokens seen by each expert."
+      },
+      "tutor_context": "Revisit: sparse routing and active parameters. Revisit the L15 routing example. Keep two active experts but double the number available. Predict what happens to stored parameters, active FLOPs and the number of tokens seen by each expert.",
+      "segment_id": "L23.S02",
+      "order": 2,
+      "start_min": 3,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: Switch Transformers (Fedus et al.)",
+      "objective_ids": [
+        "L23.O1"
+      ],
+      "concept_ids": [
+        "frontier.moe"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§2):** replacing the dense FFN in each Transformer block with `E` parallel FFNs (experts) and routing each token to only `k = 1` expert (Switch routing) keeps per-token FLOPs constant while scaling parameter count into the trillions — and simplifies router dispatch compared with `k ≥ 2`. To prevent **routing collapse** (where the gate sends every token to one or two 'winning' experts), the authors add a differentiable auxiliary load-balancing loss `L_aux = α · E · Σᵢ fᵢ · Pᵢ`, where `fᵢ` is the fraction of tokens dispatched to expert `i` and `Pᵢ` is the mean router probability assigned to expert `i`. Because hardware prefers static tensor shapes, each expert receives a fixed buffer sized by `capacity = ceil(C_f · T ÷ E)` (capacity factor `C_f`, typically 1.0–1.25); overflow tokens are skipped via the residual connection ('token dropping'), and the router logits/softmax are cast to float32 for stability.\n\n**Check the value at uniform routing.** With `fᵢ = Pᵢ = 1/E`, the sum is `1/E`, so `L_aux = α`. This is a reference value, not a lower bound: hard assignments and mean probabilities can favor different experts. For two experts, let three tokens have probabilities `(0.51, 0.49)` and a fourth `(0.01, 0.99)`. Then `f = (0.75, 0.25)` but `P = (0.385, 0.615)`, giving `2 f·P = 0.885`. At the other extreme, if every token picks one expert, `L_aux` approaches `α · E` only as its mean probability approaches 1.",
+        "attribution": "Fedus, Zoph & Shazeer, Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity, arXiv:2101.03961, §2. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2101.03961",
+        "section": "§2 Switch Transformer"
+      },
+      "tutor_context": "Paraphrased Switch Transformer paper: top-1 routing, auxiliary load-balancing loss α·E·Σ f_i·P_i, capacity factor, token dropping, and fp32 router precision.",
+      "segment_id": "L23.S03",
+      "order": 3,
+      "start_min": 8,
+      "tier": 5
+    },
+    {
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "Sparse MoE: routing, load balancing and serving arithmetic",
+      "objective_ids": [
+        "L23.O1"
+      ],
+      "concept_ids": [
+        "frontier.moe",
+        "dist.pipeline_context_expert",
+        "inf.kv_cache"
+      ],
+      "content": {
+        "body_md": "**A routed layer computes `y(x) = Σᵢ gᵢ(x) · FFNᵢ(x)` over the selected experts.** The router forms fp32 logits `x @ W_r` even for bf16 experts. Top-k indices are discrete. The main loss can still update the router through the selected weights, but **not** through a renormalized top-1 weight: it is identically 1. Switch instead retains the selected softmax probability without that renormalization; the auxiliary loss also has its own gradient path.\n\n**Three upgrades from Switch/Mixtral to DeepSeekMoE / DeepSeek-V3:**\n\n- **Fine-grained experts:** split one large expert of width `d_ff` into `m` narrower experts of width `d_ff / m` and activate `m · k` of them. Expert parameters and active FFN matmul FLOPs stay identical (router overhead grows), while combinatorial specialization `C(mE, mk)` explodes (DeepSeek-V3 uses `E = 256` routed experts, `k = 8` active per token; 671B total vs 37B active parameters).\n- **Shared (always-on) experts:** keep 1 (or a few) small dense FFNs that *every* token passes through so routed experts do not waste capacity duplicating common syntax.\n- **Auxiliary-loss-free load balancing (DeepSeek-V3):** a large `α` in `L_aux` hurts language-modeling quality, while a tiny `α` lets experts collapse. Instead, add a per-expert scalar bias `bᵢ` *only* inside the `TopK` selection step (`TopK(sᵢ + bᵢ)`), leaving the gating weights `gᵢ` computed from the unbiased sigmoid scores `sᵢ`! After each step, nudge `bᵢ ← bᵢ − γ` if expert `i` was overloaded and `bᵢ ← bᵢ + γ` if underloaded — zero gradient interference with the LM loss.\n\n**A dense reference for sparse routing.** A two-matrix SiLU expert uses `silu(x @ W_up) @ W_down`. Here we use **three-matrix SwiGLU** instead, with a separate gate. Choose softmax probabilities for the Switch-style balance term (`bias=None`) or sigmoid affinities for V3-style selection (`bias` starts at zeros). Both modes renormalize the selected weights here; neither reproduces a complete production router. In sigmoid mode, normalize the selected *unbiased* affinities, not the bias-adjusted scores.\n\n```python\ndef routed_swiglu(x, w_router, w_gate, w_up, w_down, k=2, bias=None):\n    # [T, D] inputs, [D, E] router, [E, D, F] gate/up, [E, F, D] down.\n    logits = x.astype(jnp.float32) @ w_router.astype(jnp.float32)\n    if bias is None:\n        scores = jax.nn.softmax(logits, axis=-1)\n        log_weights = logits  # full-softmax denominator cancels\n    else:\n        scores = jax.nn.sigmoid(logits) + bias[None, :]\n        log_weights = jax.nn.log_sigmoid(logits)\n    _, idx = jax.lax.top_k(scores, k)  # k is static; idx: [T, k]\n    selected = jnp.take_along_axis(log_weights, idx, axis=-1)\n    weights = jax.nn.softmax(selected, axis=-1)\n    gate = jax.nn.silu(jnp.einsum('td,edf->tef', x, w_gate))\n    h = gate * jnp.einsum('td,edf->tef', x, w_up)\n    all_y = jnp.einsum('tef,efd->ted', h, w_down)\n    y = jnp.take_along_axis(all_y, idx[:, :, None], axis=1)\n    return (y * weights[:, :, None]).sum(axis=1).astype(x.dtype), idx, logits\n```\n\nThis reference evaluates **all E** routed experts before gathering, about `6 · E · D · F` forward matmul FLOPs per token. Sparse dispatch evaluates only **k**, about `6 · k · D · F` (excluding router, shared experts and elementwise work).\n\n**The inference catch (why MoE shifts `B_crit` by `E ÷ k`).** With real sparse dispatch, forward weight matmuls cost roughly `2 · N_active` FLOPs per token; training with backprop costs roughly `6 · N_active`. During *serving*, however, **all `N_total` weights must still sit in HBM**, and in a balanced batch of `B` decode tokens, each expert sees only `B · k ÷ E` tokens on average! So to reach compute-bound intensity `R` on a routed expert in bf16, you need `B_crit_moe = R · (E ÷ k)` — for `E = 256, k = 8` (`E/k = 32`), that is 32× larger than a dense model! Combine this with **expert parallelism (EP)** from Lecture 15: two AllToAll collectives per MoE layer dispatch tokens to owning chips and collect results back (capped by node-limited routing in DeepSeek-V3 so each token crosses to at most `M` nodes).",
+        "resource_ids": [
+          "R.arxiv.2101.03961",
+          "R.arxiv.2412.19437",
+          "R.web.magazine-sebastianraschka-com-p-the-big-llm-architecture-comparison"
+        ]
+      },
+      "tutor_context": "Sparse MoE mechanics: fine-grained & shared experts, DeepSeek-V3 aux-loss-free bias balancing, static-shape JAX reference code, and serving B_crit_moe = R · (E/k).",
+      "segment_id": "L23.S04",
+      "order": 4,
+      "start_min": 11,
+      "tier": 5,
+      "prediction": {
+        "prompt_md": "Before reading: an MoE model has 8 experts with top-2 routing, totaling 47B parameters with 13B active per token. At batch size B = 64 during inference, is it closer in speed to a 13B dense model or a 47B dense model—and what about its HBM memory footprint?",
+        "hint_md": "At B = 64, almost every one of the 8 experts receives at least one token from the batch, so every expert's weights must be read from HBM!",
+        "expected_key_idea_md": "Its HBM capacity footprint is always 47B (all 8 experts must stay resident). Its FLOPs per token match a 13B dense model (so compute-bound prefill/large-batch is ~3.6× cheaper), **but** in memory-bound decode at moderate B where all 8 experts are touched, HBM must stream nearly all 47B weights—making low-to-medium-batch decode much closer to 47B bandwidth than 13B!"
+      },
+      "proposition_ids": [
+        "P-frontier-moe-routing"
+      ]
+    },
+    {
+      "segment_id": "L23.S05",
+      "order": 5,
+      "start_min": 15,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: Sparse MoE & Multi-Head Latent Attention (MLA)",
+      "tier": 5,
+      "objective_ids": [
+        "L23.O1"
+      ],
+      "concept_ids": [
+        "frontier.moe",
+        "dist.pipeline_context_expert",
+        "inf.kv_cache"
+      ],
+      "content": {
+        "media_id": "L23.M2",
+        "notes_md": "Study the diagram end-to-end (Sparse MoE & Multi-Head Latent Attention (MLA)), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L23: Sparse MoE & Multi-Head Latent Attention (MLA)."
+    },
+    {
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 1: sparse top-k MoE with auxiliary and bias balancing",
+      "objective_ids": [
+        "L23.O1"
+      ],
+      "concept_ids": [
+        "frontier.moe"
+      ],
+      "content": {
+        "exercise_id": "L23.EX1"
+      },
+      "tutor_context": "In class: switch_aux_loss. Follow-up: update_routing_bias, moe_forward, moe_param_and_flop_summary. Optional: capacity_factor_dispatch.",
+      "segment_id": "L23.S06",
+      "order": 6,
+      "start_min": 17,
+      "tier": 5
+    },
+    {
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Multi-Head Latent Attention (MLA) from scratch",
+      "objective_ids": [
+        "L23.O2"
+      ],
+      "concept_ids": [
+        "frontier.mla",
+        "inf.kv_cache"
+      ],
+      "content": {
+        "media_id": "L23.V2",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Compare one cached position under GQA and MLA. Which dimensions disappear when a shared latent replaces the keys and values? Which rotary information must remain?"
+      },
+      "tutor_context": "Vizuara walkthrough of Multi-Head Latent Attention (MLA) from scratch.",
+      "segment_id": "L23.S07",
+      "order": 7,
+      "start_min": 29,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: DeepSeek-V2 and Multi-Head Latent Attention (DeepSeek-AI)",
+      "objective_ids": [
+        "L23.O2"
+      ],
+      "concept_ids": [
+        "frontier.mla",
+        "inf.kv_cache"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§§2.1.2–2.1.4):** while MQA and GQA cut KV-cache memory by sharing heads, aggressive head reduction degrades model quality relative to full MHA. Multi-Head Latent Attention (MLA) instead projects each token's hidden state `h_t` down into a single low-dimensional latent vector `c_t^KV ∈ ℝ^(d_c)` (with `d_c ≪ n_h · d_h`), and during generation **caches both `c_t^KV` and a tiny shared decoupled rotary key `k_t^R`** (576 scalars total for `d_c = 512, d_h^R = 64`, not 512 alone) — shrinking KV bytes dramatically while allowing up-projection back to full multi-head expressivity. At inference time, the key up-projection matrix `W^UK` is algebraically absorbed into the query projection `W^UQ` (and `W^UV` into the output projection `W^O`), so full keys and values are never materialized during decode. Because standard RoPE places a position-dependent rotation between `W^UQ` and `W^UK` and breaks matrix absorption, MLA introduces **decoupled RoPE**: a tiny extra shared positional key `k_t^R` carries rotary positions alongside `c_t^KV`.\n\n**Why it matters here:** MLA turns Lecture 1's low-rank factorization directly into a serving-memory breakthrough, beating GQA on both KV-cache size and perplexity per FLOP.",
+        "attribution": "DeepSeek-AI, DeepSeek-V2: A Strong, Economical, and Efficient Mixture-of-Experts Language Model, arXiv:2405.04434, §§2.1.2–2.1.4. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2405.04434",
+        "section": "§2.1.2 Low-Rank Key-Value Joint Compression, §2.1.3 Decoupled Rotary Position Embedding & §2.1.4 Comparison of Key-Value Cache"
+      },
+      "tutor_context": "Paraphrased DeepSeek-V2 §2.1 MLA: low-rank joint KV latent c_t^KV, matrix absorption trick, and decoupled RoPE.",
+      "segment_id": "L23.S08",
+      "order": 8,
+      "start_min": 34,
+      "tier": 5,
+      "proposition_ids": [
+        "P-frontier-mla-absorb",
+        "P-tfm-rope-relative"
+      ],
+      "prediction": {
+        "prompt_md": "Before reading MLA: MLA projects h_t down to a tiny latent c_KV = W_DKV·h_t, then projects up via K = W_UK·c_KV. During decode, how can you avoid caching K—and avoid even *re-multiplying* W_UK·c_KV for every cached token—and why does RoPE break that trick unless decoupled?",
+        "hint_md": "Look at associativity in (W_Q·h_q)ᵀ·(W_UK·c_KV) vs (R_m·W_Q·h_q)ᵀ·(R_n·W_UK·c_KV).",
+        "expected_key_idea_md": "Without RoPE, associativity lets you absorb W_UK into the query projection: ((W_UKᵀ·W_Q)·h_q)ᵀ·c_KV, so you store and dot directly against the compact latent c_KV. Inserting R_(n−m) between W_Q and W_UK depends on position and blocks absorption—so MLA splits off a tiny shared rotary key k^R_t and caches the pair (c_KV, k^R_t) (576 scalars total for d_c = 512, d_h^R = 64)."
+      }
+    },
+    {
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "MLA algebra: low-rank KV, matrix absorption and decoupled RoPE",
+      "objective_ids": [
+        "L23.O2"
+      ],
+      "concept_ids": [
+        "frontier.mla",
+        "math.svd_low_rank",
+        "tfm.rope",
+        "inf.kv_cache"
+      ],
+      "content": {
+        "body_md": "**Three lines of linear algebra explain why MLA is both tiny in HBM and fast to decode.** For each token `t` with hidden state `h_t ∈ ℝ^d`:\n\n**1. Joint KV compression (what you cache):**\n\n- `c_t^KV = W^DKV · h_t ∈ ℝ^(d_c)`  (followed by RMSNorm)\n- `k_t^C = W^UK · c_t^KV ∈ ℝ^(n_h · d_h^C)`,   `v_t^C = W^UV · c_t^KV ∈ ℝ^(n_h · d_h^V)`  (uncompressed content heads)\n\n**2. The matrix-absorption trick (avoiding materializing `k^C` and `v^C` at decode).** The derivation uses column vectors; store the transposed projections for `nanolm` row-vector code. For head `i`, let `q_{t,i}^C ∈ ℝ^(d_h^C)` attend to cached latent `c_s^KV ∈ ℝ^(d_c)`:\n\n`(q_{t,i}^C)ᵀ · k_{s,i}^C = (q_{t,i}^C)ᵀ · (W_i^UK · c_s^KV) = ((W_i^UK)ᵀ · q_{t,i}^C)ᵀ · c_s^KV = (q̃_{t,i}^C)ᵀ · c_s^KV`!\n\nWe map the single *query* into the `d_c`-dimensional latent space (`q̃_{t,i}^C`) instead of up-projecting *every* cached token `c_s^KV` across `s = 1..T`! Similarly, on the value side, compute the attention-weighted sum *directly* on `c_s^KV` (`õ_{t,i} = Σ_s a_{t,s,i} · c_s^KV ∈ ℝ^(d_c)`), then multiply once by the absorbed matrix `W_i^O · W_i^UV` at the end!\n\n**3. Why naive RoPE breaks absorption — and decoupled RoPE fixes it.** If we applied RoPE `R_t` to `q_{t,i}^C` and `R_s` to `k_{s,i}^C`, the score would be `(q_{t,i}^C)ᵀ · R_{s−t} · W_i^UK · c_s^KV`. Because `R_{s−t}` depends on `s` and does not commute with `W_i^UK`, you can no longer pre-multiply `W_i^UK` into `q_{t,i}^C`! MLA therefore splits each head into a **content** part (no RoPE, absorbed into `c^KV`) and a tiny **RoPE** part (`d_h^R = 64`), where the positional key `k_t^R = RoPE(W^KR · h_t, t)` is **shared across all heads** (MQA-style):\n\n`score(t, s, i) = [(q̃_{t,i}^C)ᵀ · c_s^KV + (q_{t,i}^R)ᵀ · k_s^R] ÷ √(d_h^C + d_h^R)`.\n\n**Cache-byte comparison (per token, per layer, bf16 `b = 2`):**\n\n- **MHA** (`n_h = 128, d_h = 128`): `2 · 128 · 128 · 2 = 65,536` bytes (32,768 scalars).\n- **GQA-8** (`n_kv = 8, d_h = 128`): `2 · 8 · 128 · 2 = 4,096` bytes (2,048 scalars).\n- **MLA** (`d_c = 512, d_h^R = 64`): `(512 + 64) · 2 = 1,152` bytes (576 scalars) — **56.9× smaller than MHA** and **3.56× smaller than GQA-8**! (DeepSeek-V2/V3 also compress queries via `c_t^Q` with `d_c' = 1536` to cut training *activation* memory, without affecting the KV cache.)\n\n**Trade-off to remember:** during *prefill* (large `T`), MLA's non-absorbed form is faster because `d_h^C = 128 < d_c = 512` reduces the inner dimension of the content-score matmul by 4× (not the entire attention cost); during *decode*, the absorbed form shines because it reads only 576 scalars per token from HBM, and all `n_h = 128` query heads share that *same* latent vector (`c_s^KV`), so loading the latent once across heads can give high arithmetic intensity. Count both score and value matmuls and measure actual traffic: the result depends on cache reuse.\n\n**Row-vector (`nanolm`) shapes for one layer** (`h: [B, T, d]`, cached `c^KV: [B, T, d_c]`, `k^R: [B, T, d_h^R]`):\n\n| Tensor | Shape (`nanolm` `x @ W`) | Role |\n|---|---|---|\n| `W_dkv`, `W_kr` | `[d, d_c]`, `[d, d_h^R]` | Compress `h` into shared cached latent & shared RoPE key |\n| `W_uk`, `W_uv` | `[n_h, d_c, d_h^C]`, `[n_h, d_c, d_h^V]` | Unabsorbed up-projections (prefill) or folded into `q`/`W_o` (decode; matches `labs/lecture_23`) |\n| `q̃^C` (absorbed) | `[B, n_h, 1, d_c]` | `einsum('bhid,hcd->bhic', q_c, W_uk)` — computed once for the single query |\n| `õ` (absorbed) | `[B, n_h, 1, d_c]` | `probs @ c_kv`, then projected via `einsum('bhic,hcd->bhid', o_tilde, W_uv)` |",
+        "resource_ids": [
+          "R.arxiv.2405.04434",
+          "R.arxiv.2412.19437"
+        ]
+      },
+      "tutor_context": "MLA math: c_t^KV projection, matrix absorption on both K and V, why RoPE fails to commute with W^UK, decoupled RoPE, byte comparison (1,152 vs 4,096 vs 65,536 bytes/layer/token), and decode intensity from shared latent reuse.",
+      "segment_id": "L23.S09",
+      "order": 9,
+      "start_min": 37,
+      "tier": 5,
+      "proposition_ids": [
+        "P-frontier-mla-absorb",
+        "P-tfm-rope-relative"
+      ]
+    },
+    {
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: MoE routing and MLA cache math",
+      "objective_ids": [
+        "L23.O1",
+        "L23.O2"
+      ],
+      "concept_ids": [
+        "frontier.moe",
+        "frontier.mla",
+        "math.svd_low_rank"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L23.Q01",
+          "L23.Q02",
+          "L23.Q03"
+        ]
+      },
+      "tutor_context": "Check-in 1: Switch auxiliary loss at uniform routing, MLA cache bytes, plus a remedial rank-bottleneck question.",
+      "segment_id": "L23.S10",
+      "order": 10,
+      "start_min": 43,
+      "tier": 5
+    },
+    {
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 2: Multi-Head Latent Attention (naive vs absorbed parity)",
+      "objective_ids": [
+        "L23.O2"
+      ],
+      "concept_ids": [
+        "frontier.mla",
+        "math.svd_low_rank",
+        "inf.kv_cache"
+      ],
+      "content": {
+        "exercise_id": "L23.EX2"
+      },
+      "tutor_context": "In class: mla_kv_bytes_per_token_layer. Follow-up: mla_prefill_unabsorbed, mla_decode_absorbed, compare_kv_compression. Optional: mla_with_query_compression.",
+      "segment_id": "L23.S11",
+      "order": 11,
+      "start_min": 46,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: stand up, then stretch the context window",
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. In the second hour we move from per-token cost (MoE and MLA) to scaling sequence length `T` to 100k–1M+ tokens and injecting images into the token stream."
+      },
+      "tutor_context": "Mid-lecture break separating MoE/MLA from long-context and multimodal.",
+      "segment_id": "L23.S12",
+      "order": 12,
+      "start_min": 58,
+      "tier": 5
+    },
+    {
+      "duration_min": 4,
+      "kind": "video",
+      "title": "Long sequence models (CMU 11-711, opening)",
+      "objective_ids": [
+        "L23.O3"
+      ],
+      "concept_ids": [
+        "frontier.long_context"
+      ],
+      "content": {
+        "media_id": "L23.V3",
+        "start_s": 0,
+        "end_s": 240,
+        "notes_md": "Distinguish fitting a longer sequence into memory from using evidence in its middle. Design one diagnostic for each failure."
+      },
+      "tutor_context": "Opening of Graham Neubig's CMU 11-711 lecture on long-sequence models.",
+      "segment_id": "L23.S13",
+      "order": 13,
+      "start_min": 61,
+      "tier": 5
+    },
+    {
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "Long context: RoPE extension, hybrid attention and systems limits",
+      "objective_ids": [
+        "L23.O3"
+      ],
+      "concept_ids": [
+        "frontier.long_context",
+        "tfm.rope",
+        "sys.flash_attention",
+        "dist.pipeline_context_expert"
+      ],
+      "content": {
+        "body_md": "**Extending a model from `T = 4k` to `T = 128k` fails for two separate reasons: out-of-distribution positions and quadratic cost.**\n\n**1. Position extrapolation with RoPE.** Recall from Lecture 7 that RoPE rotates channel pair `i ∈ [0, d/2)` by angle `t · θᵢ`, where `θᵢ = base^(−2i/d)` (high frequencies track local syntax; low frequencies track long-range order). Three ways to extend by scale factor `s = T_target ÷ T_train`:\n\n- **Position Interpolation (PI):** shrink every angle uniformly `t' = t ÷ s`. Stays inside the trained range, but compresses high-frequency pairs so adjacent tokens become hard to distinguish without fine-tuning.\n- **NTK-aware / ABF (Adjusted Base Frequency):** increase `base` (e.g., from 10,000 to 500,000 or 10,000,000; `base' = base · s^(d / (d − 2))`). High frequencies (`i ≈ 0`) barely move, while low frequencies stretch out to cover `T_target`!\n- **YaRN (Yet another RoPE extensioN):** smoothly ramps per-dimension wavelength scaling between unchanged (high-frequency, many rotations inside `T_train`), interpolated (low-frequency), and blended (mid-band), plus multiplies each of `Q` and `K` by `√(1/t) ≈ 0.1 · ln(s) + 1` (scaling attention logits by `1/t`) to stabilize softmax entropy at long lengths.\n\n**Why the NTK and YaRN formulas take that exact shape.** Each RoPE pair `i ∈ {0, …, d_h/2 − 1}` has wavelength `λ_i = 2π / θ_i = 2π · base^(2i / d_h)` and completes `r_i = T_train / λ_i` full rotations across the training window. To stretch the lowest frequency (`i = d_h/2 − 1`) by `1/s` while leaving the highest frequency (`i = 0`, `θ_0 = 1`) untouched, set `(base')^(−(d_h − 2)/d_h) = base^(−(d_h − 2)/d_h) / s`, giving `base' = base · s^(d_h / (d_h − 2))`. YaRN replaces that single curve with a piecewise-linear ramp `γ_i = clip((r_i − α) / (β − α), 0, 1)` (typically `α = 1, β = 32` rotations) so `θ_i' = (1 − γ_i)·(θ_i / s) + γ_i·θ_i`: fast pairs with `r_i ≥ β` stay exact, slow pairs with `r_i ≤ α` interpolate cleanly, and mid-band pairs blend.\n\n```python\ndef rope_inv_freq(d_head: int, base: float = 10000.0, scale: float = 1.0, method: str = 'none'):\n    if d_head <= 2 or d_head % 2 != 0 or scale <= 0:\n        raise ValueError('Require even d_head > 2 and scale > 0')\n    idx = jnp.arange(0, d_head, 2, dtype=jnp.float32) / d_head\n    if method == 'none':\n        return base ** (-idx)\n    if method == 'pi':\n        return (base ** (-idx)) / scale\n    if method == 'ntk':\n        eff_base = base * (scale ** (d_head / (d_head - 2)))\n        return eff_base ** (-idx)\n    raise ValueError(f'Unknown method: {method}')\n```\n\n**2. Taming `O(T²)` FLOPs and `O(T)` KV cache.**\n\n- **Sliding-window attention (SWA):** each token attends to itself and up to `W − 1` preceding tokens (e.g., `W = 4096`), capping KV cache per layer at `O(W)` and FLOPs at `O(T · W)`. Across `L`, the theoretical receptive field reaches `1 + L · (W − 1)` tokens for stacked local layers.\n- **Hybrid local/global architectures:** interleave mostly cheap SWA layers (e.g., 3:1 or 5:1) with a few full global-attention layers (or MLA layers) for exact long-range retrieval, as in Gemma 2/3-style and modern open models. **Worked KV check (5:1 hybrid):** in a 48-layer model (40 SWA layers with `W = 4,096` + 8 global layers) serving `T = 131,072`, total cached token-layers are `40 × 4,096 + 8 × 131,072 = 1,212,416` versus `48 × 131,072 = 6,291,456` for all-global — **19.3%** of the cache (`≈ 5.2×` smaller) with zero change to attention kernels.\n- **Hybrid SSM / linear-attention layers (brief preview):** selective state-space models (e.g., Mamba) keep a *constant-size* recurrent state `O(1)` per sequence instead of a growing `O(T)` KV cache — huge throughput win, though pure SSMs struggle on exact associative recall ('copy this arbitrary 12-digit UUID from 100k tokens ago'), which is why interleaving ~10–25% full attention layers works best.\n- **Context parallelism / Ring Attention (Lecture 15):** shard the sequence `S` across `C` chips; each chip keeps `T/C` queries and passes `T/C` KV blocks around a ring while running FlashAttention (Lecture 10). Use **zig-zag / striped** token assignment so causal masking balances FLOPs evenly across all `C` chips.\n\n**3. Effective vs claimed context length.** Never trust a '1M context' label from single-needle Needle-in-a-Haystack (NIAH) alone — models exhibit **lost-in-the-middle** degradation and fail much earlier on *multi-needle* retrieval, variable tracking, aggregation, and multi-hop reasoning (include these tests if you extend the capstone to long context).",
+        "resource_ids": [
+          "R.arxiv.2104.09864",
+          "R.arxiv.2309.00071",
+          "R.arxiv.2307.08691",
+          "R.yt.t_FZAGUjbks"
+        ]
+      },
+      "tutor_context": "Long-context techniques: RoPE PI vs NTK/ABF vs YaRN, sliding-window & hybrid local/global attention, hybrid SSMs vs associative recall, zig-zag Ring Attention, and NIAH vs effective context.",
+      "segment_id": "L23.S14",
+      "order": 14,
+      "start_min": 65,
+      "tier": 5,
+      "prediction": {
+        "prompt_md": "Before reading: to extend a 4k-context RoPE model to 64k (s = 16×), why does linear Position Interpolation (dividing *every* angle by 16) hurt performance compared to YaRN's frequency-selective NTK-by-parts scaling?",
+        "hint_md": "High-frequency RoPE dimensions complete many full 2π rotations inside 4k tokens (tracking adjacent/local tokens); low-frequency dimensions complete less than 1 rotation.",
+        "expected_key_idea_md": "Dividing high-frequency dimensions by 16 compresses adjacent tokens 16× closer in angle, blurring crisp local relative positions (like token i vs i+1). YaRN leaves short-wavelength (high-frequency) dimensions untouched, interpolates only the long-wavelength (low-frequency) dimensions that would extrapolate past training angles, and blends smoothly in between."
+      },
+      "proposition_ids": [
+        "P-frontier-yarn-rope"
+      ]
+    },
+    {
+      "segment_id": "L23.S15",
+      "order": 15,
+      "start_min": 69,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: Sparse MoE routing & Multi-Head Latent Attention (MLA) compression",
+      "tier": 5,
+      "objective_ids": [
+        "L23.O3"
+      ],
+      "concept_ids": [
+        "frontier.long_context",
+        "tfm.rope",
+        "sys.flash_attention",
+        "dist.pipeline_context_expert"
+      ],
+      "content": {
+        "media_id": "L23.M1",
+        "notes_md": "Watch this narrated animation (45s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L23: Sparse MoE routing & Multi-Head Latent Attention (MLA) compression."
+    },
+    {
+      "duration_min": 10,
+      "kind": "exercise",
+      "title": "Exercise 3: RoPE scaling, sliding-window mask and hybrid KV audit",
+      "objective_ids": [
+        "L23.O3"
+      ],
+      "concept_ids": [
+        "frontier.long_context",
+        "tfm.rope",
+        "inf.kv_cache"
+      ],
+      "content": {
+        "exercise_id": "L23.EX3"
+      },
+      "tutor_context": "In class: sliding_window_causal_mask. Follow-up: rope_inv_freq, hybrid_kv_cache_bytes. Optional: zigzag_ring_partition.",
+      "segment_id": "L23.S16",
+      "order": 16,
+      "start_min": 71,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: long-context RoPE and hybrid attention",
+      "objective_ids": [
+        "L23.O3"
+      ],
+      "concept_ids": [
+        "frontier.long_context",
+        "tfm.rope"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L23.Q04",
+          "L23.Q05",
+          "L23.Q06"
+        ]
+      },
+      "tutor_context": "Check-in 2: NTK-aware base scaling vs uniform PI, hybrid SWA KV cache savings, plus remedial RoPE relative-position question.",
+      "segment_id": "L23.S17",
+      "order": 17,
+      "start_min": 81,
+      "tier": 5
+    },
+    {
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Coding a Multimodal VLM from scratch (PaliGemma / SigLIP)",
+      "objective_ids": [
+        "L23.O4"
+      ],
+      "concept_ids": [
+        "frontier.multimodal"
+      ],
+      "content": {
+        "media_id": "L23.V4",
+        "start_s": 8310,
+        "end_s": 8610,
+        "notes_md": "Watch 2:18:30–2:23:30 ('PaliGemma Architecture review' and 'PaliGemma input processor' at 2:21:19). Sketch where projected image patches enter a language model, which prefix tokens attend bidirectionally, and which positions contribute to the loss."
+      },
+      "tutor_context": "Opening of Umar Jamil's PaliGemma/SigLIP multimodal VLM walkthrough.",
+      "segment_id": "L23.S18",
+      "order": 18,
+      "start_min": 84,
+      "tier": 5
+    },
+    {
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Multimodal tokenization and fusion: images (and beyond) in `nanolm`",
+      "objective_ids": [
+        "L23.O4"
+      ],
+      "concept_ids": [
+        "frontier.multimodal",
+        "tfm.embeddings",
+        "tfm.self_attention"
+      ],
+      "content": {
+        "body_md": "**A Transformer does not care whether a vector in its residual stream came from a BPE subword, an image patch, or 25 ms of audio.** Every modern vision-language model (VLM) converts an image `I ∈ ℝ^(H × W × 3)` into a sequence of `N_p` vectors in `ℝ^(d_llm)` and runs the *exact same* Transformer blocks.\n\n**1. Patchification + encoder + projector (LLaVA / PaliGemma recipe).** Slice `I` into non-overlapping `P × P` patches (`P = 14` or `16`). The number of visual tokens is:\n\n`N_p = (H ÷ P) · (W ÷ P)`\n\nFor `224 × 224` with `P = 14`, `N_p = 16 · 16 = 256` tokens. Double resolution to `448 × 448` and `N_p` quadruples to **1,024 tokens** (so a single high-res screenshot can cost more prefill FLOPs and KV-cache bytes than a 1,000-token essay — dynamic/'anyres' tiling splits tall documents into crops plus a thumbnail, often pooled 2×2 to cut tokens 4×). Pass patches through a pretrained vision encoder (e.g., SigLIP, producing `[N_p, d_vis]`), then map into the LLM dimension with a linear layer or 2-layer GELU MLP projector `ℝ^(d_vis) → ℝ^(d_llm)`.\n\n**2. Prefix-LM attention mask (PaliGemma-style).** Unlike text, an image has no left-to-right causal order — restricting top-left patches from seeing bottom-right patches hurts spatial reasoning. So VLMs commonly use a **prefix-LM mask**:\n\n- **Image + prompt prefix tokens** attend **bidirectionally** to all prefix tokens (never to future suffix tokens).\n- **Generated answer suffix tokens** attend **causally** to all prefix tokens, earlier suffix tokens and themselves (so KV caching and autoregressive decoding from Lecture 21 still work unchanged!).\n\n```python\ndef patchify_and_project(img, w_proj, patch_size=14):\n    # img: [B, H, W, C], w_proj: [P*P*C, d_llm]\n    B, H, W, C = img.shape\n    P = patch_size\n    gh, gw = H // P, W // P\n    patches = img.reshape(B, gh, P, gw, P, C).transpose(0, 1, 3, 2, 4, 5)\n    patches = patches.reshape(B, gh * gw, P * P * C)\n    return patches @ w_proj                           # [B, N_p, d_llm]\n\ndef prefix_lm_mask(seq_len: int, prefix_len: int) -> jax.Array:\n    # True means query i may attend to key j.\n    q = jnp.arange(seq_len)[:, None]\n    k = jnp.arange(seq_len)[None, :]\n    return (k <= q) | (k < prefix_len)\n```\n\n**Worked token budget & loss-mask boundary (connecting to L17).** One `336 × 336` image at `P = 14` yields `(336 ÷ 14)² = 24² = 576` visual tokens. Followed by a `256`-token text prompt and a `128`-token answer, the sequence has `prefix_len = 832` (bidirectional) and suffix length `128` (causal), so `T = 960`. In the shifted next-token cross-entropy of L17 (`logits[t]` predicts `ids[t + 1]`), set `loss_mask = 0` on all prefix targets (positions `0 .. prefix_len − 1`) and `1` only on the `128` suffix target tokens — so `logits[prefix_len − 1]` is the first supervised prediction (predicting the first answer token), and visual patches are never asked to predict each other under a bidirectional mask (which would leak future tokens inside the prefix).\n\n**3. Fusion taxonomy and other modalities.** *Early fusion / token concatenation* (PaliGemma, Gemini, Qwen-VL-style) appends projected visual tokens directly into the input stream — simple and strong for OCR/reasoning, at the cost of extra KV cache. *Cross-attention* keeps text sequence length short and attends into frozen visual features inside dedicated cross-attention layers (cheaper for many images, slightly weaker tight alignment). *Native / encoder-free early fusion* projects raw patches or discrete VQ/RVQ tokens directly (unified for text, images, and audio waveforms), while *audio* models typically patchify log-mel spectrograms or emit discrete residual-vector-quantized (RVQ) codes.",
+        "resource_ids": [
+          "R.web.oreilly-com-library-view-hands-on-large-language-9781098150952",
+          "R.yt.vAmKB7iPkWw"
+        ]
+      },
+      "tutor_context": "Multimodal tokenization & fusion: patch count (H/P)(W/P), encoder + projector, prefix-LM attention mask in JAX, early fusion vs cross-attention vs native, and audio tokens.",
+      "segment_id": "L23.S19",
+      "order": 19,
+      "start_min": 89,
+      "tier": 5,
+      "proposition_ids": [
+        "P-frontier-multimodal-tokens"
+      ]
+    },
+    {
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: DeepSeek-V3 — aux-loss-free MoE and multi-token prediction",
+      "objective_ids": [
+        "L23.O1",
+        "L23.O2"
+      ],
+      "concept_ids": [
+        "frontier.moe",
+        "frontier.mla"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§2):** DeepSeek-V3 pairs MLA (from DeepSeek-V2) with a 671B-parameter MoE backbone that activates 37B parameters per token (256 fine-grained routed experts with `k = 8` plus 1 shared expert, using sigmoid affinity scores and node-limited routing). Two additions stand out: (1) **auxiliary-loss-free load balancing**, which updates a per-expert selection bias outside the gradient graph to keep expert counts balanced without distorting the language-modeling objective (retaining only a tiny sequence-wise balance term to prevent single-sequence collapse); and (2) **multi-token prediction (MTP)**, adding lightweight sequential prediction heads during pretraining that both densify the training signal and can be reused directly as a speculative-decoding drafter at inference time (connecting straight back to Lecture 22!).\n\n**Why it matters here:** modern frontier recipes compose training efficiency, architectural sparsity, and inference acceleration into one coherent design.",
+        "attribution": "DeepSeek-AI, DeepSeek-V3 Technical Report, arXiv:2412.19437, §2. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2412.19437",
+        "section": "§2.1 Basic Architecture & §2.2 Multi-Token Prediction"
+      },
+      "tutor_context": "Paraphrased DeepSeek-V3 §2 combining MLA, 671B/37B MoE, aux-loss-free load balancing, and MTP heads reused for speculative decoding.",
+      "segment_id": "L23.S20",
+      "order": 20,
+      "start_min": 95,
+      "tier": 5,
+      "proposition_ids": [
+        "P-frontier-moe-routing",
+        "P-frontier-mla-absorb"
+      ]
+    },
+    {
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 4: project image patches and construct prefix-LM inputs",
+      "objective_ids": [
+        "L23.O4"
+      ],
+      "concept_ids": [
+        "frontier.multimodal",
+        "tfm.embeddings"
+      ],
+      "content": {
+        "exercise_id": "L23.EX4"
+      },
+      "tutor_context": "In class: prefix_lm_mask. Follow-up: patchify, mlp_projector, build_multimodal_inputs. Optional: pixel_shuffle_2x2.",
+      "segment_id": "L23.S21",
+      "order": 21,
+      "start_min": 98,
+      "tier": 5
+    },
+    {
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Paper: Mixtral of Experts (Jiang et al.)",
+      "objective_ids": [
+        "L23.O1"
+      ],
+      "concept_ids": [
+        "frontier.moe"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§2):** Mixtral 8×7B places 8 SwiGLU feed-forward experts in every layer and routes each token to its top `k = 2` experts via a softmax gate, while keeping attention (with GQA), embeddings, and RMSNorm shared across experts. Because only the FFN blocks are replicated 8×, total parameter count is 46.7B (not 56B), and each token executes only 12.9B active parameters — delivering the inference FLOPs of a ~13B dense model alongside the quality of a much larger dense model.\n\n**Why it matters here:** a classic sanity check when reading any '8×7B' label — always separate replicated FFN parameters from shared attention/embedding parameters, and remember HBM still pays for all 46.7B.",
+        "attribution": "Jiang et al., Mixtral of Experts, arXiv:2401.04088, §2. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2401.04088",
+        "section": "§2 Architectural details"
+      },
+      "tutor_context": "Paraphrased Mixtral 8×7B §2: 46.7B total vs 12.9B active parameters, shared attention/GQA, why 8×7B is not 56B.",
+      "segment_id": "L23.S22",
+      "order": 22,
+      "start_min": 110,
+      "tier": 5
+    },
+    {
+      "duration_min": 5,
+      "kind": "quiz",
+      "title": "Exit check: frontier architecture trade-offs",
+      "objective_ids": [
+        "L23.O1",
+        "L23.O2",
+        "L23.O3",
+        "L23.O4"
+      ],
+      "concept_ids": [
+        "frontier.moe",
+        "frontier.mla",
+        "frontier.multimodal",
+        "frontier.long_context"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L23.Q07",
+          "L23.Q08",
+          "L23.Q09",
+          "L23.Q10"
+        ]
+      },
+      "tutor_context": "Exit check: visual patch count, why RoPE blocks MLA absorption, and stretch questions on routed-expert batch size and prefix-mask leakage.",
+      "segment_id": "L23.S23",
+      "order": 23,
+      "start_min": 112,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "recap",
+      "title": "Recap and the bridge to Lecture 24",
+      "objective_ids": [
+        "L23.O1",
+        "L23.O2",
+        "L23.O3",
+        "L23.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**What you can now do.**\n\n- Compare Switch-style auxiliary loss and V3-style bias balancing in a dense reference for top-k routing, and predict its `E ÷ k` shift in `B_crit`.\n- Implement MLA in both prefill (unabsorbed) and decode (absorbed + decoupled RoPE) forms and quantify its KV-cache advantage over MHA and GQA.\n- Implement PI and NTK-aware scaling in `rope_inv_freq`, explain how YaRN differs, and budget hybrid sliding-window + global KV caches.\n- Patchify images, project them into `nanolm`'s residual stream, and apply a prefix-LM mask without leaking suffix tokens into the prefix.\n\n**Next: Lecture 24 — the capstone.** Choose a paper claim, audit the evaluation and plan a controlled multi-seed reproduction. The class exercises cover budgeting, configuration and report helpers. Running the experiment and writing the full report take additional project time."
+      },
+      "tutor_context": "Recap of L23 frontier architectures and bridge to L24 capstone.",
+      "segment_id": "L23.S24",
+      "order": 24,
+      "start_min": 117,
+      "tier": 5
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L23.M1",
+      "kind": "manim",
+      "title": "Sparse MoE routing & Multi-Head Latent Attention (MLA) compression",
+      "file": "lecture_23/l23_moe_mla_compression.mp4",
+      "duration_s": 45,
+      "alt": "Narrated Manim animation: Sparse MoE routing & Multi-Head Latent Attention (MLA) compression.",
+      "bytes": 960397,
+      "chapters": [
+        {
+          "t_s": 1,
+          "title": "1. Dense FFN vs Sparse Top-K MoE Routing"
+        },
+        {
+          "t_s": 15,
+          "title": "2. DeepSeek-V3 Scale & Aux-Loss-Free Bias Balancing"
+        },
+        {
+          "t_s": 30,
+          "title": "3. Multi-Head Latent Attention (MLA) KV Compression"
+        }
+      ],
+      "transcript_md": "Scaling dense transformers forces every token through every weight, tying FLOPs per token directly to total parameters (note that batched MoE decode can still stream nearly all expert weights from HBM). Sparse Mixture of Experts breaks that lock: a lightweight router activates only top-K experts per token. In DeepSeek-V3-class models, hundreds of billions of total parameters sit behind only tens of billions active per token, balanced without distorting gradients by adjusting per-expert routing biases instead of harsh auxiliary losses. To shrink the K-V cache bottleneck too, Multi-Head Latent Attention projects keys and values into a single compressed latent vector c-K-V, using decoupled RoPE and matrix absorption to slash memory by over ninety percent."
+    },
+    {
+      "media_id": "L23.M2",
+      "kind": "diagram",
+      "title": "Sparse MoE & Multi-Head Latent Attention (MLA)",
+      "file": "lecture_23/l23_sparse_moe_deepseek_mla.png",
+      "alt": "Technical architecture diagram: Sparse MoE & Multi-Head Latent Attention (MLA).",
+      "bytes": 956454
+    },
+    {
+      "media_id": "L23.V1",
+      "kind": "youtube",
+      "title": "CMU Advanced NLP Fall 2024 (14): Ensembling and Mixture of Experts",
+      "youtube_id": "E4Rg4qTw4xw",
+      "url": "https://www.youtube.com/watch?v=E4Rg4qTw4xw",
+      "resource_id": "R.yt.E4Rg4qTw4xw",
+      "start_s": 0,
+      "end_s": 300,
+      "window_verified": false,
+      "chapters": [],
+      "speaker": "Graham Neubig",
+      "alt": "CMU lecture on ensembling and sparse mixture-of-experts models."
+    },
+    {
+      "media_id": "L23.V2",
+      "kind": "youtube",
+      "title": "Multi-Head Latent Attention From Scratch | One of the major DeepSeek innovation",
+      "youtube_id": "NlDQUj1olXM",
+      "url": "https://www.youtube.com/watch?v=NlDQUj1olXM",
+      "resource_id": "R.yt.NlDQUj1olXM",
+      "start_s": 0,
+      "end_s": 300,
+      "window_verified": false,
+      "chapters": [],
+      "speaker": "Vizuara",
+      "alt": "Walkthrough of Multi-Head Latent Attention compression, matrix absorption, and decoupled RoPE."
+    },
+    {
+      "media_id": "L23.V3",
+      "kind": "youtube",
+      "title": "CMU Advanced NLP Fall 2024 (13): Long Sequence Models",
+      "youtube_id": "t_FZAGUjbks",
+      "url": "https://www.youtube.com/watch?v=t_FZAGUjbks",
+      "resource_id": "R.yt.t_FZAGUjbks",
+      "start_s": 0,
+      "end_s": 240,
+      "duration_s": 4500,
+      "window_verified": false,
+      "chapters": [],
+      "speaker": "Graham Neubig",
+      "alt": "CMU 11-711 lecture on long-sequence modeling, lost-in-the-middle, Needle-in-a-Haystack, and hybrid SSMs."
+    },
+    {
+      "media_id": "L23.V4",
+      "kind": "youtube",
+      "title": "Coding a Multimodal (Vision) Language Model from scratch in PyTorch with full explanation",
+      "youtube_id": "vAmKB7iPkWw",
+      "url": "https://www.youtube.com/watch?v=vAmKB7iPkWw",
+      "resource_id": "R.yt.vAmKB7iPkWw",
+      "start_s": 8310,
+      "end_s": 8610,
+      "window_verified": true,
+      "chapters": [
+        {
+          "t_s": 1753,
+          "title": "Vision Transformer"
+        },
+        {
+          "t_s": 8310,
+          "title": "PaliGemma Architecture review"
+        },
+        {
+          "t_s": 8479,
+          "title": "PaliGemma input processor"
+        }
+      ],
+      "speaker": "Umar Jamil",
+      "alt": "Walkthrough of building a PaliGemma/SigLIP multimodal vision-language model from scratch."
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.arxiv.2412.19437",
+      "kind": "paper",
+      "title": "DeepSeek-V3 Technical Report",
+      "url": "https://arxiv.org/abs/2412.19437",
+      "verified": true,
+      "authors": "DeepSeek-AI",
+      "year": 2024,
+      "note": "Primary reference: MLA + 671B/37B MoE, aux-loss-free load balancing, and multi-token prediction."
+    },
+    {
+      "resource_id": "R.arxiv.2405.04434",
+      "kind": "paper",
+      "title": "DeepSeek-V2: A Strong, Economical, and Efficient Mixture-of-Experts Language Model (MLA)",
+      "url": "https://arxiv.org/abs/2405.04434",
+      "verified": true,
+      "authors": "DeepSeek-AI",
+      "year": 2024,
+      "note": "Original MLA derivation, absorption equations, and decoupled RoPE."
+    },
+    {
+      "resource_id": "R.arxiv.2101.03961",
+      "kind": "paper",
+      "title": "Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity",
+      "url": "https://arxiv.org/abs/2101.03961",
+      "verified": true,
+      "authors": "Fedus et al.",
+      "year": 2021,
+      "note": "Top-1 routing, auxiliary load-balancing loss, and capacity factor."
+    },
+    {
+      "resource_id": "R.arxiv.2401.04088",
+      "kind": "paper",
+      "title": "Mixtral of Experts",
+      "url": "https://arxiv.org/abs/2401.04088",
+      "verified": true,
+      "authors": "Jiang et al.",
+      "year": 2024,
+      "note": "8-expert top-2 sparse MoE (46.7B total, 12.9B active)."
+    },
+    {
+      "resource_id": "R.arxiv.2104.09864",
+      "kind": "paper",
+      "title": "RoFormer: Enhanced Transformer with Rotary Position Embedding (RoPE)",
+      "url": "https://arxiv.org/abs/2104.09864",
+      "verified": true,
+      "authors": "Su et al.",
+      "year": 2021,
+      "note": "Reference for rotary frequency formulas extended in EX3."
+    },
+    {
+      "resource_id": "R.arxiv.2307.08691",
+      "kind": "paper",
+      "title": "FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning",
+      "url": "https://arxiv.org/abs/2307.08691",
+      "verified": true,
+      "authors": "Tri Dao",
+      "year": 2023,
+      "note": "IO-aware attention foundation for long-context training and Ring Attention."
+    },
+    {
+      "resource_id": "R.web.magazine-sebastianraschka-com-p-the-big-llm-architecture-comparison",
+      "kind": "doc",
+      "title": "Ahead of AI: The Big LLM Architecture Comparison",
+      "url": "https://magazine.sebastianraschka.com/p/the-big-llm-architecture-comparison",
+      "verified": true,
+      "note": "Side-by-side comparison of MoE, MLA, GQA, and sliding-window architectures."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-hands-on-large-language-9781098150952",
+      "kind": "book",
+      "title": "Hands-On Large Language Models",
+      "url": "https://www.oreilly.com/library/view/hands-on-large-language/9781098150952/",
+      "verified": true,
+      "authors": "Jay Alammar, Maarten Grootendorst",
+      "note": "Ch 9: Multimodal Large Language Models."
+    },
+    {
+      "resource_id": "R.yt.E4Rg4qTw4xw",
+      "kind": "video",
+      "title": "CMU Advanced NLP Fall 2024 (14): Ensembling and Mixture of Experts",
+      "url": "https://www.youtube.com/watch?v=E4Rg4qTw4xw",
+      "verified": true,
+      "authors": "Graham Neubig",
+      "youtube_id": "E4Rg4qTw4xw",
+      "note": "CMU lecture on ensembling and sparse mixture-of-experts models."
+    },
+    {
+      "resource_id": "R.yt.NlDQUj1olXM",
+      "kind": "video",
+      "title": "Multi-Head Latent Attention From Scratch | One of the major DeepSeek innovation",
+      "url": "https://www.youtube.com/watch?v=NlDQUj1olXM",
+      "verified": true,
+      "authors": "Vizuara",
+      "year": 2025,
+      "youtube_id": "NlDQUj1olXM"
+    },
+    {
+      "resource_id": "R.yt.t_FZAGUjbks",
+      "kind": "video",
+      "title": "CMU Advanced NLP Fall 2024 (13): Long Sequence Models",
+      "url": "https://www.youtube.com/watch?v=t_FZAGUjbks",
+      "verified": true,
+      "authors": "Graham Neubig",
+      "year": 2024,
+      "youtube_id": "t_FZAGUjbks",
+      "approx_minutes": 75
+    },
+    {
+      "resource_id": "R.yt.vAmKB7iPkWw",
+      "kind": "video",
+      "title": "Coding a Multimodal (Vision) Language Model from scratch in PyTorch with full explanation",
+      "url": "https://www.youtube.com/watch?v=vAmKB7iPkWw",
+      "verified": true,
+      "authors": "Umar Jamil",
+      "year": 2024,
+      "youtube_id": "vAmKB7iPkWw"
+    },
+    {
+      "resource_id": "R.yt.ws7angQYIxI",
+      "kind": "video",
+      "title": "Lecture 13: Ring Attention",
+      "url": "https://www.youtube.com/watch?v=ws7angQYIxI",
+      "verified": true,
+      "authors": "Andreas Köpf (GPU MODE)",
+      "year": 2024,
+      "youtube_id": "ws7angQYIxI",
+      "note": "Optional: deep dive on Ring Attention and causal load balancing."
+    },
+    {
+      "resource_id": "R.yt.78zic2E8DRU",
+      "kind": "video",
+      "title": "Build Deep Seek from Scratch 20 minute summary",
+      "url": "https://www.youtube.com/watch?v=78zic2E8DRU",
+      "verified": true,
+      "authors": "Vizuara",
+      "year": 2025,
+      "youtube_id": "78zic2E8DRU",
+      "note": "Optional 20-minute synthesis tying MLA, MoE, MTP, and FP8 together."
+    },
+    {
+      "resource_id": "R.web.cs336-playlist",
+      "kind": "doc",
+      "title": "Stanford CS336 Spring 2025 Official YouTube Playlist (Stanford Online)",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_",
+      "verified": true,
+      "note": "Optional companion: the official Stanford CS336 lecture series."
+    },
+    {
+      "resource_id": "R.arxiv.2309.00071",
+      "kind": "paper",
+      "title": "YaRN: Efficient Context Window Extension of Large Language Models",
+      "url": "https://arxiv.org/abs/2309.00071",
+      "verified": true,
+      "authors": "Peng et al.",
+      "year": 2023,
+      "note": "§3.2 NTK-by-parts interpolation and §3.4 YaRN (v2; §3.3 in ICLR v3) attention temperature scaling √(1/t)."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L23.EX1",
+      "title": "Sparse top-k MoE layer and load balancing",
+      "objective_ids": [
+        "L23.O1"
+      ],
+      "concept_ids": [
+        "frontier.moe"
+      ],
+      "est_min": 12,
+      "homework_min": 20,
+      "difficulty": "core",
+      "test_class": "MoeTest",
+      "functions": [
+        "switch_aux_loss",
+        "update_routing_bias",
+        "moe_forward",
+        "moe_param_and_flop_summary"
+      ],
+      "stretch_functions": [
+        "capacity_factor_dispatch"
+      ],
+      "brief_md": "**In class (12 min):** start with `switch_aux_loss` and one small example. **Homework (20 min):** work on the remaining functions and checks. These are time boxes, not completion estimates; budget extra time to finish or extend your implementation.\n\nImplement `moe_forward` as a dense reference for two routing modes with three-matrix SwiGLU experts. Compare balancing strategies, not dispatch performance.\n\n- `switch_aux_loss(router_probs, top_idx, alpha=0.01)`: use softmax probabilities. Let `f_i` be the fraction of the `T · k` assignments going to expert `i` and `P_i` its mean probability. Return `alpha * E * sum(f * P)` (a top-k extension of Switch).\n- `update_routing_bias(bias, counts, gamma=1e-3)`: outside the optimizer, return `bias - gamma * jnp.sign(counts - jnp.mean(counts))`.\n- `moe_forward(x, params, k=2, bias=None)`: use `routed_swiglu` from the reading. Without bias, compute the auxiliary loss from softmax probabilities. Otherwise select on sigmoid scores plus bias, weight by normalized sigmoid scores alone, and use zero auxiliary loss for this comparison. Add any always-on shared expert outputs and return `(y, {\"counts\": counts, \"aux_loss\": loss})`.\n- `moe_param_and_flop_summary(d_model, d_ff_expert, n_experts, k, n_shared=0, d_ff_shared=0)`: return `(total_ffn_params, active_ffn_params, b_crit_multiplier)`. For `D = d_model`, `F = d_ff_expert`, count `3 · D · F` per routed expert (E stored, k active), plus `3 · D · d_ff_shared` per shared expert in both counts. The multiplier is `E/k` for routed experts. Double the active count for sparse forward matmul FLOPs; double the total for this dense reference.\n\n**Optional extension:** `capacity_factor_dispatch` — cap the assignments per expert and count dropped routes.",
+      "hints_md": "- Use `jax.nn.one_hot(top_idx, E).sum(axis=(0, 1))` for counts. They must sum to `T · k`.\n- Hold assignments fixed away from ties and differentiate a scalar projection of `y` alone. With two distinct selected expert outputs and a nondegenerate input, a router gradient is possible for `k=2`; with normalized `k=1` it vanishes. Selection bias affects only indices, so the main loss has no gradient through it.",
+      "done_when_md": "`MoeTest` passes against your code (`LAB_STARTER=1`): **Self-check:** Recover `α` for uniform routing and `0.885α` for the four tokens in the reading. For counts `[3, 1]`, bias `[0, 0]` becomes `[−γ, +γ]`. With `D=4, F=8, E=4, k=2` and no shared experts, expect `(384, 192, 2)`. Check that selecting one expert returns its output unchanged.",
+      "starter_file": "labs/lecture_23/exercises.py",
+      "test_file": "labs/lecture_23/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::MoeTest",
+      "test_command_cwd": "labs/lecture_23",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "MoeTest",
+      "target_module": "nanolm/frontier/moe.py"
+    },
+    {
+      "exercise_id": "L23.EX2",
+      "title": "Multi-Head Latent Attention with matrix absorption",
+      "objective_ids": [
+        "L23.O2"
+      ],
+      "concept_ids": [
+        "frontier.mla",
+        "math.svd_low_rank",
+        "inf.kv_cache"
+      ],
+      "est_min": 12,
+      "homework_min": 20,
+      "difficulty": "core",
+      "test_class": "MlaTest",
+      "functions": [
+        "mla_prefill_unabsorbed",
+        "mla_decode_absorbed",
+        "mla_kv_bytes_per_token_layer",
+        "compare_kv_compression"
+      ],
+      "stretch_functions": [
+        "mla_with_query_compression"
+      ],
+      "brief_md": "**In class (12 min):** start with `mla_kv_bytes_per_token_layer` and one small example. **Homework (20 min):** work on the remaining functions and checks. These are time boxes, not completion estimates; budget extra time to finish or extend your implementation.\n\nImplement MLA with decoupled RoPE in both its standard (prefill) and matrix-absorbed (decode) forms, and prove they match numerically.\n\n- `mla_prefill_unabsorbed(h, params, rope_cos, rope_sin)`: given `h [B, T, D]`, compute the normalized latent `c_kv [B, T, d_c]` and rotated shared `k_rope [B, T, 1, d_r]`, up-project `k_c, v_c`, apply causal scaled dot-product attention with scale `1 / sqrt(d_h_c + d_r)`, and return `(out, (c_kv, k_rope))`.\n- `mla_decode_absorbed(h_t, cache, params, rope_cos_t, rope_sin_t)`: for `h_t [B, 1, D]`, compute the new normalized latent and rotated shared key. **Append both to the prefix cache before scoring** so the token attends to itself. Form `q_c` and rotated `q_r`, absorb `W_uk` into `q_c` (`q_absorbed [B, n_h, d_c]`), score against the extended `c_kv` plus `q_r · k_rope` using the prefill scale, aggregate cached `c_kv` by attention weights, and multiply once by `W_uv` then `W_o` — never materializing full `[S, n_h, d_h]` keys or values. Return `(out_t, updated_cache)`.\n- `mla_kv_bytes_per_token_layer(d_c, d_r, bytes_per_elem=2)`: return `(d_c + d_r) * bytes_per_elem`.\n- `compare_kv_compression(n_h, n_kv, d_h, d_c, d_r)`: return dict with bytes and ratios vs MHA and GQA.\n\n**Optional extension:** `mla_with_query_compression` — add a low-rank query path and verify it does not change cache size.",
+      "hints_md": "- Rotate only `q_r` and `k_r`, not `q_c` or `c_kv`. Use the new token’s position, not position 0.\n- Transpose the column-vector derivation into `nanolm` layout: `W_uk [n_h, d_c, d_h_c]`, `W_uv [n_h, d_c, d_h_v]`. Use `jnp.einsum('bhd,hcd->bhc', q_c, W_uk)` after removing the singleton sequence axis of `q_c`.\n- Compare the output tensors, not the `(output, cache)` pairs. Also compare each updated cache leaf to full prefill.",
+      "done_when_md": "`MlaTest` passes against your code (`LAB_STARTER=1`): **Self-check:** For `(512, 64)` in bf16 get 1,152 bytes per layer per token. Prefill all but the final token, decode that token, and compare with the final row of full causal prefill (max absolute error ≤ `1e-4` in fp32). Include a one-token sequence with an empty prefix.",
+      "starter_file": "labs/lecture_23/exercises.py",
+      "test_file": "labs/lecture_23/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::MlaTest",
+      "test_command_cwd": "labs/lecture_23",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "MlaTest",
+      "target_module": "nanolm/frontier/mla.py"
+    },
+    {
+      "exercise_id": "L23.EX3",
+      "title": "RoPE frequency scaling and hybrid sliding-window KV audit",
+      "objective_ids": [
+        "L23.O3"
+      ],
+      "concept_ids": [
+        "frontier.long_context",
+        "tfm.rope",
+        "inf.kv_cache"
+      ],
+      "est_min": 10,
+      "homework_min": 10,
+      "difficulty": "warm-up",
+      "test_class": "LongContextTest",
+      "functions": [
+        "rope_inv_freq",
+        "sliding_window_causal_mask",
+        "hybrid_kv_cache_bytes"
+      ],
+      "stretch_functions": [
+        "zigzag_ring_partition"
+      ],
+      "brief_md": "**In class (10 min):** start with `sliding_window_causal_mask` and one small example. **Homework (10 min):** work on the remaining functions and checks. These are time boxes, not completion estimates; budget extra time to finish or extend your implementation.\n\nImplement the core RoPE-extension and hybrid-attention primitives.\n\n- `rope_inv_freq(d_head, base=10000.0, scale=1.0, method='none')`: return inverse frequencies `θ [d_head // 2]`. Use even `d_head > 2` and positive `scale`. Support `'none'`, `'pi'` (`θ / scale`), and `'ntk'` (`base' = base * scale ** (d_head / (d_head - 2))`).\n- `sliding_window_causal_mask(seq_len, window_size)`: return boolean `[seq_len, seq_len]` where entry `(q, k)` is True iff `0 <= q - k < window_size`.\n- `hybrid_kv_cache_bytes(n_local, n_global, window_size, seq_len, bytes_per_tok_layer)`: cap each local layer at `min(seq_len, window_size)` tokens and return total bytes.\n\n**Optional extension:** `zigzag_ring_partition` — pair early and late blocks and verify that every token belongs to one partition.",
+      "hints_md": "- For `method='ntk'` at `i = 0`, `θ_0 = base'^0 = 1.0` (unchanged!), whereas `'pi'` divides `θ_0` by `scale`.\n- At `seq_len <= window_size`, `hybrid_kv_cache_bytes` equals `(n_local + n_global) * seq_len * bytes_per_tok_layer`.",
+      "done_when_md": "`LongContextTest` passes against your code (`LAB_STARTER=1`): **Self-check:** With `S=4, W=2`, the last query sees keys 2 and 3 only. Two local layers and one global layer at 8 bytes per token per layer consume 64 bytes. At scale 4, the first inverse frequency is 1 for NTK and 0.25 for PI.",
+      "starter_file": "labs/lecture_23/exercises.py",
+      "test_file": "labs/lecture_23/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::LongContextTest",
+      "test_command_cwd": "labs/lecture_23",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "LongContextTest",
+      "target_module": "nanolm/frontier/long_context.py"
+    },
+    {
+      "exercise_id": "L23.EX4",
+      "title": "Image patch projector and prefix-LM multimodal fusion",
+      "objective_ids": [
+        "L23.O4"
+      ],
+      "concept_ids": [
+        "frontier.multimodal",
+        "tfm.embeddings"
+      ],
+      "est_min": 12,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "MultimodalTest",
+      "functions": [
+        "patchify",
+        "mlp_projector",
+        "prefix_lm_mask",
+        "build_multimodal_inputs"
+      ],
+      "stretch_functions": [
+        "pixel_shuffle_2x2"
+      ],
+      "brief_md": "**In class (12 min):** start with `prefix_lm_mask` and one small example. **Homework (15 min):** work on the remaining functions and checks. These are time boxes, not completion estimates; budget extra time to finish or extend your implementation.\n\nConnect raw image tensors into `nanolm`'s residual stream with PaliGemma-style prefix-LM masking.\n\n- `patchify(images, patch_size)`: given `[B, H, W, C]` (assert `H % P == 0` and `W % P == 0`), return `[B, (H//P)*(W//P), P*P*C]` in row-major patch order.\n- `mlp_projector(vis_feats, w1, b1, w2, b2)`: 2-layer GELU MLP mapping `[B, N_p, d_vis] → [B, N_p, d_llm]`.\n- `prefix_lm_mask(seq_len, prefix_len)`: boolean `[seq_len, seq_len]` with `(k <= q) | (k < prefix_len)`.\n- `build_multimodal_inputs(img_embeds, prompt_embeds, suffix_embeds)`: concatenate `[img, prompt, suffix]` along axis 1 and return `(x, mask, loss_mask)` where `loss_mask` is 1.0 only on suffix tokens (remember Lecture 17 prompt-loss masking!).\n\n**Optional extension:** `pixel_shuffle_2x2` — rearrange each 2×2 patch group into one token with four times the feature width.",
+      "hints_md": "- In `patchify`, reshape to `(B, H//P, P, W//P, P, C)` and transpose `(0, 1, 3, 2, 4, 5)` before flattening — never skip the transpose, or stripes get mixed across patches!\n- Check that no prefix query sees a suffix key. If you run a Transformer to test hidden-state invariance, disable dropout and use the prefix mask at every layer. Shift the suffix loss mask with the target IDs for next-token loss.",
+      "done_when_md": "`MultimodalTest` passes against your code (`LAB_STARTER=1`): **Self-check:** Patchify a single-channel `4 × 4` image numbered 0–15 using `P=2`: the first patch is `[0, 1, 4, 5]`. Project to text width. With four patches, one prompt token and two suffix tokens, expect a `7 × 7` mask: the first five rows see exactly the prefix, row 5 sees keys 0–5, and only the final two loss weights are 1.",
+      "starter_file": "labs/lecture_23/exercises.py",
+      "test_file": "labs/lecture_23/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::MultimodalTest",
+      "test_command_cwd": "labs/lecture_23",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "MultimodalTest",
+      "target_module": "nanolm/frontier/multimodal.py"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L23.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L23.S10",
+      "objective_ids": [
+        "L23.O1"
+      ],
+      "concept_ids": [
+        "frontier.moe"
+      ],
+      "prompt": "In Switch Transformers, the auxiliary load-balancing loss is L_aux = α · E · Σᵢ fᵢ · Pᵢ over E = 8 experts. What is its value under uniform routing (fᵢ = Pᵢ = 1/8 for all i)?",
+      "choices": [
+        "0",
+        "α ÷ 8",
+        "α",
+        "8 · α"
+      ],
+      "answer_index": 2,
+      "explanation": "The dot product is 8 · (1/8)² = 1/8, giving α after scaling. Collapse approaches 8α only in the one-hot probability limit.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L23.Q02",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L23.S10",
+      "objective_ids": [
+        "L23.O2"
+      ],
+      "concept_ids": [
+        "frontier.mla",
+        "inf.kv_cache"
+      ],
+      "prompt": "An MLA layer caches a latent vector of size d_c = 512 plus one shared decoupled RoPE key of size d_h^R = 64 in bf16 (2 bytes). How many bytes per token per layer does it store?",
+      "choices": [
+        "1,152 bytes",
+        "2,304 bytes",
+        "1,024 bytes",
+        "4,096 bytes"
+      ],
+      "answer_index": 0,
+      "explanation": "Only one joint latent plus one shared RoPE key is stored (no factor of 2 for separate K/V): (512 + 64) · 2 = 1,152 bytes.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L23.Q03",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L23.S10",
+      "objective_ids": [
+        "L23.O2"
+      ],
+      "concept_ids": [
+        "math.svd_low_rank"
+      ],
+      "prompt": "A layer projects h ∈ ℝ^4096 down to c ∈ ℝ^256 (W_down: 256×4096), then up to k ∈ ℝ^4096 (W_up: 4096×256). What is the maximum possible rank of the combined linear map W_up · W_down?",
+      "choices": [
+        "4,096",
+        "256",
+        "16",
+        "4,352"
+      ],
+      "answer_index": 1,
+      "explanation": "The rank of a matrix product cannot exceed the inner bottleneck dimension: rank(W_up · W_down) ≤ min(4096, 256) = 256.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L23.Q02"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.svd_low_rank"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.svd_low_rank",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L23.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L23.S17",
+      "objective_ids": [
+        "L23.O3"
+      ],
+      "concept_ids": [
+        "frontier.long_context",
+        "tfm.rope"
+      ],
+      "prompt": "How does increasing the RoPE base in NTK-aware scaling differ from dividing every position by the same factor in Position Interpolation?",
+      "choices": [
+        "It slows high frequencies most and preserves the lowest ones",
+        "It slows every frequency by the same constant factor",
+        "It slows low frequencies most and preserves the highest frequency",
+        "It speeds up low frequencies and slows high frequencies"
+      ],
+      "answer_index": 2,
+      "explanation": "In θᵢ = base^(−2i/d), raising `base` barely changes i ≈ 0 (local precision) while stretching larger i (long-range wavelengths).",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L23.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L23.S17",
+      "objective_ids": [
+        "L23.O3"
+      ],
+      "concept_ids": [
+        "frontier.long_context",
+        "inf.kv_cache"
+      ],
+      "prompt": "A 32-layer hybrid model has 24 sliding-window layers (window W = 4,096) and 8 global-attention layers. At sequence length T = 65,536, by roughly what factor is its total KV cache smaller than a 32-layer all-global model?",
+      "choices": [
+        "≈ 1.3× smaller",
+        "≈ 2.0× smaller",
+        "≈ 16× smaller",
+        "≈ 3.4× smaller"
+      ],
+      "answer_index": 3,
+      "explanation": "Hybrid effective layer-tokens: 24·4k + 8·64k = 96k + 512k = 608k, versus all-global 32·64k = 2,048k; 2,048 ÷ 608 ≈ 3.37×.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L23.Q06",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L23.S17",
+      "objective_ids": [
+        "L23.O3"
+      ],
+      "concept_ids": [
+        "tfm.rope"
+      ],
+      "prompt": "After applying RoPE to query q at position t and key k at position s, their dot product (R_t q)ᵀ (R_s k) depends on:",
+      "choices": [
+        "The offset s − t, given the two vectors",
+        "The sum t + s, given the two vectors",
+        "The absolute key position s, regardless of t",
+        "The absolute query position t, regardless of s"
+      ],
+      "answer_index": 0,
+      "explanation": "Rotation matrices satisfy R_tᵀ R_s = R_{s−t}, so RoPE injects purely relative positional distance into the attention score.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L23.Q04"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "tfm.rope"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "tfm.rope",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L23.Q07",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L23.S23",
+      "objective_ids": [
+        "L23.O4"
+      ],
+      "concept_ids": [
+        "frontier.multimodal"
+      ],
+      "prompt": "An RGB image of size 336 × 336 is split into non-overlapping 14 × 14 patches with no spatial pooling. How many visual tokens enter the Transformer?",
+      "choices": [
+        "24",
+        "576",
+        "196",
+        "1,728"
+      ],
+      "answer_index": 1,
+      "explanation": "(336 ÷ 14) × (336 ÷ 14) = 24 × 24 = 576 patches. The 3 RGB channels sit inside each patch's feature dimension, not token count.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L23.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L23.S23",
+      "objective_ids": [
+        "L23.O2"
+      ],
+      "concept_ids": [
+        "frontier.mla",
+        "tfm.rope"
+      ],
+      "prompt": "Why does MLA introduce a separate decoupled RoPE key instead of applying standard RoPE directly to the up-projected key W^UK · c_s^KV?",
+      "choices": [
+        "RoPE would make the joint latent depend on the number of query heads",
+        "RoPE would require a different softmax temperature for every key",
+        "The rotation depends on s, so one absorbed query cannot serve all keys",
+        "The same rotary projection would have to be applied to the values as well"
+      ],
+      "answer_index": 2,
+      "explanation": "The content score would include R_{s−t} between the query and key projection. Decoupling position lets the same transformed query score every cached latent.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L23.Q09",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L23.S23",
+      "objective_ids": [
+        "L23.O1"
+      ],
+      "concept_ids": [
+        "frontier.moe",
+        "sys.roofline_model"
+      ],
+      "prompt": "A dense bf16 model reaches B_crit = 160 on an accelerator. An MoE model has E = 64 routed experts and k = 4 active per token (perfectly balanced). Roughly what batch size B do the routed expert FFNs need to become compute-bound?",
+      "choices": [
+        "160",
+        "640",
+        "10,240",
+        "2,560"
+      ],
+      "answer_index": 3,
+      "explanation": "Each routed expert sees only k ÷ E = 4/64 = 1/16 of the batch, so B_crit scales by E ÷ k = 16: 160 × 16 = 2,560.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L23.Q01"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L23.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L23.S23",
+      "objective_ids": [
+        "L23.O4"
+      ],
+      "concept_ids": [
+        "frontier.multimodal",
+        "tfm.self_attention"
+      ],
+      "prompt": "In a PaliGemma-style prefix-LM mask `(k <= q) | (k < prefix_len)`, why must we NOT write `(k < prefix_len) | (q < prefix_len)`?",
+      "choices": [
+        "Prefix queries would see future suffix tokens",
+        "Image patches could only see earlier patches",
+        "Suffix queries could no longer attend to the image",
+        "Prompt tokens would lose access to the image prefix"
+      ],
+      "answer_index": 0,
+      "explanation": "`q < prefix_len` allows prefix queries to see all keys k ≥ prefix_len (future suffix tokens), leaking targets and invalidating cached prefix KV.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L23.Q07"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for L23, computed with course.json gap_policy at the mastery prior (0.3). The sidecar recomputes every number.",
+    "contrasts": [
+      {
+        "segment_id": "L23.S08",
+        "question": "What is an SVD?",
+        "primary_concept_id": "math.svd_low_rank",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 1,
+        "contrast_delta": 4,
+        "relation": "reviewed",
+        "gap_score": 2.8,
+        "severity": "severe",
+        "response": "Severe gap (reviewed T1 concept at T5): pause MLA absorption, inject the SVD/low-rank bridge (r·(m+n) vs m·n) and two pop questions before continuing."
+      },
+      {
+        "segment_id": "L23.S04",
+        "question": "What is expert parallelism?",
+        "primary_concept_id": "dist.pipeline_context_expert",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 4,
+        "contrast_delta": 1,
+        "relation": "assumed",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate gap (assumed T4 concept): briefly review placing disjoint experts on separate chips with two AllToAll collectives per layer, then insert a bridge pointing to L15."
+      },
+      {
+        "segment_id": "L23.S13",
+        "question": "What is RoPE?",
+        "primary_concept_id": "tfm.rope",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 3,
+        "contrast_delta": 2,
+        "relation": "assumed",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe gap (assumed T3 concept): inject the RoPE bridge (2D rotation by t·θᵢ yielding relative dot products) before explaining NTK/YaRN scaling."
+      },
+      {
+        "segment_id": "L23.S08",
+        "question": "Why does MLA need decoupled RoPE?",
+        "primary_concept_id": "frontier.mla",
+        "probe": "conceptual",
+        "t_lec": 5,
+        "t_q": 5,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: show that R_{s−t} sits between W^UQ and W^UK and breaks absorption, so a small shared k_t^R handles position separately; inject nothing."
+      },
+      {
+        "segment_id": "L23.S13",
+        "question": "How does an ablation study isolate MLA from GQA at equal FLOPs?",
+        "primary_concept_id": "frontier.paper_reproduction",
+        "probe": "conceptual",
+        "t_lec": 5,
+        "t_q": 5,
+        "contrast_delta": 0,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch (taught in L24): note that MLA vs GQA isoFLOP is one of the capstone tracks — freeze optimizer, data order, and active FLOPs across 3 seeds; add a stretch card pointing to L24."
+      }
+    ]
+  }
+}

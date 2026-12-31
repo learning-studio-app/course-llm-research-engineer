@@ -1,0 +1,1393 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L18",
+  "number": 18,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P5",
+  "title": "Reward modeling and Direct Preference Optimization",
+  "short_title": "Reward modeling and DPO",
+  "subtitle": "Bradley–Terry pairwise MLE, KL-regularized optimal policies, DPO's closed form, and implicit reward diagnostics",
+  "expected_tier": 5,
+  "duration_min": 120,
+  "summary": "Derive DPO from a Bradley–Terry preference model. Implement the reward head and pairwise loss, then compare offline DPO and SFT diagnostics.",
+  "builds_on": {
+    "lecture_ids": [
+      "L17"
+    ],
+    "math": "Maximum likelihood on pairs (the Bradley–Terry logistic model of reward differences) and KL regularization KL(π_θ ‖ π_ref) toward a reference policy.",
+    "mental_model": "A preference pair is a training signal with its own exact likelihood; under a KL constraint, the policy itself implicitly defines a reward model.",
+    "codebase": "Adds `nanolm/post/reward_model.py` and `nanolm/post/dpo.py`, reusing the L17 chat template, LoRA pytrees, SFT checkpoint (as `π_ref`), and `nanolm/post/eval.py` harness."
+  },
+  "feeds_into": {
+    "lecture_id": "L19",
+    "handoff_md": "DPO optimizes *offline* preference pairs, so it cannot explore new solutions when the model's current samples drift far from the dataset. L19 moves *on-policy*: it puts generation back inside the training loop, turning the exact same KL-regularized objective `max E[r] − β · KL(π_θ ‖ π_ref)` into REINFORCE, PPO, and GRPO with verifiable rewards."
+  },
+  "lab": {
+    "title": "labs/lecture_18 (nanolm/post/dpo.py)",
+    "deliverable": "The four core test classes (`RewardModelTest`, `DpoMathTest`, `DpoLossTest`, `DpoAuditTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`RewardModelStretchTest`, `DpoMathStretchTest`, `DpoLossStretchTest`, `DpoAuditStretchTest`) verify after-class functions.",
+    "starter_status": "bundled_runnable"
+  },
+  "objectives": [
+    {
+      "objective_id": "L18.O1",
+      "bloom": "apply",
+      "text": "Implement a scalar reward head and its Bradley–Terry likelihood on preference pairs.",
+      "concept_ids": [
+        "post.reward_modeling",
+        "math.mle"
+      ]
+    },
+    {
+      "objective_id": "L18.O2",
+      "bloom": "analyze",
+      "text": "Derive the DPO objective from the KL-regularised reward maximisation problem.",
+      "concept_ids": [
+        "post.dpo",
+        "post.reward_modeling",
+        "math.entropy_kl"
+      ]
+    },
+    {
+      "objective_id": "L18.O3",
+      "bloom": "apply",
+      "text": "Implement DPO with a frozen reference model and track the implicit reward margin.",
+      "concept_ids": [
+        "post.dpo",
+        "post.sft_lora",
+        "math.entropy_kl"
+      ]
+    },
+    {
+      "objective_id": "L18.O4",
+      "bloom": "evaluate",
+      "text": "Compare SFT and DPO metrics on matched preference data and diagnose likelihood displacement and length bias.",
+      "concept_ids": [
+        "post.dpo",
+        "post.sft_lora",
+        "tfm.lm_objective"
+      ]
+    }
+  ],
+  "teaches": [
+    "post.reward_modeling",
+    "post.dpo"
+  ],
+  "previews": [],
+  "reviews": [
+    "math.mle",
+    "math.entropy_kl"
+  ],
+  "assumes": [
+    "post.sft_lora",
+    "math.mle",
+    "math.entropy_kl",
+    "tfm.lm_objective"
+  ],
+  "segments": [
+    {
+      "segment_id": "L18.S01",
+      "order": 1,
+      "start_min": 0,
+      "duration_min": 2,
+      "kind": "reading",
+      "title": "Orientation: why comparisons beat demonstrations",
+      "tier": 5,
+      "objective_ids": [],
+      "concept_ids": [
+        "post.reward_modeling",
+        "post.dpo"
+      ],
+      "content": {
+        "body_md": "**It is far easier to judge two answers than to write a great one.** Even more importantly, SFT encourages higher likelihood on demonstrations; it never supplies an explicit negative signal pushing down fluent hallucinations, sycophancy, or unsafe replies.\n\n**In the next two hours you bridge classical RLHF and modern offline preference optimization:**\n\n1. *How do we turn pairwise human rankings into a scalar score?* (Bradley–Terry reward modeling)\n2. *How does DPO bypass fitting a separate reward model or running RL?* (inverting the KL-regularized optimal policy directly into a pairwise loss)\n3. *How do we run DPO cleanly in JAX without storing two copies of a 7B model?* (reference log-prob caching + LoRA adapter toggling)\n4. *When does DPO silently break?* (likelihood displacement, length bias, and off-policy distribution shift)\n\n**Plan.** A · Bradley–Terry reward models (0:00–0:32) → B · DPO derivation (0:32–0:59) → break → C · DPO in JAX (1:02–1:32) → D · SFT vs DPO & failure modes (1:32–1:58) → recap."
+      },
+      "tutor_context": "Lecture 18 orientation introducing preference learning, reward modeling, and DPO."
+    },
+    {
+      "segment_id": "L18.S02",
+      "order": 2,
+      "start_min": 2,
+      "duration_min": 6,
+      "kind": "video",
+      "title": "Learning from human feedback and preferences (CMU 11-711)",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O1"
+      ],
+      "concept_ids": [
+        "post.reward_modeling"
+      ],
+      "content": {
+        "media_id": "L18.V1",
+        "start_s": 0,
+        "end_s": 360,
+        "notes_md": "Imagine two fluent responses to one prompt. What can a preference label express that a single supervised target does not?"
+      },
+      "tutor_context": "Opening clip of Graham Neubig's CMU 11-711 lecture on RL and learning from human feedback."
+    },
+    {
+      "segment_id": "L18.S03",
+      "order": 3,
+      "start_min": 8,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "The Bradley–Terry preference model and pairwise MLE in JAX",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O1"
+      ],
+      "concept_ids": [
+        "post.reward_modeling",
+        "math.mle"
+      ],
+      "content": {
+        "body_md": "**A reward model maps a `(prompt, completion)` pair to a single scalar `r_φ(x, y) ∈ ℝ`.** Take the L17 SFT Transformer, drop the `(d_model → vocab_size)` unembedding head, and attach a single randomly initialized linear projection `w_r ∈ ℝ^(d_model × 1)` applied to the hidden state of the **final non-pad token** (`<|im_end|>`), which has causally attended to the entire conversation.\n\n**Bradley–Terry model (1952).** Given prompt `x` and two completions where `y_w` (winner) is preferred over `y_l` (loser), `y_w ≻ y_l`, assume:\n\np*(y_w ≻ y_l | x) = σ(r*(x, y_w) − r*(x, y_l)) = 1 ÷ [1 + exp(−(r*(x, y_w) − r*(x, y_l)))]\n\nMaximizing log-likelihood over a dataset `D = {(xᵢ, y_{w,i}, y_{l,i})}` gives the pairwise ranking loss:\n\nL_RM(φ) = − E_{(x, y_w, y_l) ~ D} [ log σ(r_φ(x, y_w) − r_φ(x, y_l)) ]\n\n**Two structural properties to memorize:**\n- **Prompt-dependent shift invariance:** adding *any* function `c(x)` to `r_φ(x, y)` leaves `r_φ(x, y_w) − r_φ(x, y_l)` and `L_RM` completely unchanged! Rewards are only comparable *within* the same prompt unless calibrated (e.g., adding a tiny centering regularizer or mean-zero whitening).\n- **Numerical stability:** never write `jnp.log(jax.nn.sigmoid(delta))`—it underflows to `−inf` for large negative `delta`. Always use `jax.nn.log_sigmoid(delta)` (which equals `−jax.nn.softplus(−delta)`).\n\n```python\nimport jax\nimport jax.numpy as jnp\n\ndef bradley_terry_loss(r_chosen, r_rejected, margin=0.0, l2_reg=0.0):\n    \"\"\"r_chosen, r_rejected: [B] scalar rewards for preferred/rejected pairs.\"\"\"\n    diff = (r_chosen - r_rejected).astype(jnp.float32)\n    loss = -jnp.mean(jax.nn.log_sigmoid(diff - margin))\n    if l2_reg > 0.0:\n        # Optional zero-centering anchor preventing reward drift to ±infinity.\n        loss = loss + l2_reg * jnp.mean((r_chosen + r_rejected) ** 2)\n    metrics = {\n        \"loss\": loss,\n        \"accuracy\": jnp.mean((diff > 0.0).astype(jnp.float32)),\n        \"margin_mean\": jnp.mean(diff),\n        \"reward_mean\": 0.5 * jnp.mean(r_chosen + r_rejected),\n    }\n    return loss, metrics\n```\n\nWhy does a reward model trained to `75%` human-agreement accuracy often already cap out? Because human labelers themselves typically agree only `~70–75%` of the time on subjective prompts—beyond that, training for multiple epochs memorizes label noise and causes *reward over-optimization*.",
+        "resource_ids": [
+          "R.arxiv.2203.02155",
+          "R.web.docs-jax-dev-en-latest-101-transformations-html"
+        ]
+      },
+      "tutor_context": "Reward model architecture (scalar head at final EOS token), Bradley-Terry MLE loss, shift invariance r(x,y)+c(x), log_sigmoid stability, optional margin/centering, and human inter-annotator ceiling.",
+      "prediction": {
+        "prompt_md": "Before reading: if you add +1000 to the reward model's score for *every* completion of prompt x_1 and −500 for *every* completion of prompt x_2, does the Bradley–Terry pairwise loss change at all?",
+        "hint_md": "Substitute r'(x, y) = r(x, y) + c(x) into σ(r'(x, y_w) − r'(x, y_l)).",
+        "expected_key_idea_md": "Zero change! The prompt-dependent shift c(x) cancels completely inside r(x, y_w) − r(x, y_l). Pairwise MLE only identifies relative reward differences per prompt—which is why raw reward values across different prompts cannot be compared directly without normalization."
+      },
+      "proposition_ids": [
+        "P-post-bradley-terry"
+      ]
+    },
+    {
+      "segment_id": "L18.S04",
+      "order": 4,
+      "start_min": 14,
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Paper: Stage 2 reward modeling and K-completion ranking (InstructGPT)",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O1"
+      ],
+      "concept_ids": [
+        "post.reward_modeling"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§3.5, Reward Modeling):** InstructGPT had labelers rank `K = 4` to `K = 9` completions per prompt, producing `C(K, 2) = K·(K−1)/2` pairwise comparisons per prompt (e.g., 36 pairs for `K = 9`). Crucially, the authors placed **all** `C(K, 2)` pairs from the same prompt into a *single* batch element (computing each completion's forward pass once and averaging the pairwise losses), rather than shuffling individual pairs across batches. Shuffling pairs from the same prompt caused overfitting within a single epoch because the model saw the exact same prompt-completion repeatedly across gradient steps. They also trained a 6B reward model (smaller than the 175B policy) for efficiency and stability.",
+        "attribution": "Ouyang et al., Training language models to follow instructions with human feedback, arXiv:2203.02155, §3.5. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2203.02155",
+        "section": "§3.5 Models"
+      },
+      "tutor_context": "Paraphrase of InstructGPT §3.5: C(K,2) pairwise comparisons grouped into one batch item per prompt to avoid intra-epoch overfitting and duplicate forward passes."
+    },
+    {
+      "segment_id": "L18.S05",
+      "order": 5,
+      "start_min": 16,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 1: Bradley–Terry reward head and pairwise ranking loss",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O1"
+      ],
+      "concept_ids": [
+        "post.reward_modeling",
+        "math.mle"
+      ],
+      "content": {
+        "exercise_id": "L18.EX1"
+      },
+      "tutor_context": "Core: gather_last_valid_hidden, reward_head_forward, bradley_terry_loss, listwise_k_ranking_loss. Optional: calibrate_rewards."
+    },
+    {
+      "segment_id": "L18.S06",
+      "order": 6,
+      "start_min": 28,
+      "duration_min": 4,
+      "kind": "quiz",
+      "title": "Check: Bradley–Terry, shift invariance, and MLE review",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O1"
+      ],
+      "concept_ids": [
+        "post.reward_modeling",
+        "math.mle"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L18.Q01",
+          "L18.Q02",
+          "L18.Q03"
+        ]
+      },
+      "tutor_context": "Check prompt-shift invariance, ranking groups and tie likelihood."
+    },
+    {
+      "segment_id": "L18.S07",
+      "order": 7,
+      "start_min": 32,
+      "duration_min": 6,
+      "kind": "video",
+      "title": "Delayed rewards, reference anchors, and RLHF (CMU 11-711)",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O2"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "media_id": "L18.V2",
+        "start_s": 0,
+        "end_s": 360,
+        "notes_md": "If a policy increases a reward by repeating a phrase, what would happen to its likelihood under the original policy? Explain the role of an anchor."
+      },
+      "tutor_context": "Opening clip of Graham Neubig's lecture on RL for LMs and delayed rewards, setting up the KL-regularized RLHF objective."
+    },
+    {
+      "segment_id": "L18.S08",
+      "order": 8,
+      "start_min": 38,
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Deriving DPO in four lines: from KL-RLHF to a supervised loss",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O2"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "post.reward_modeling",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "body_md": "**DPO eliminates the explicit reward model and the RL sampling loop with four lines of algebra.** Start from the standard KL-regularized RLHF objective (for any fixed reward function `r` and temperature `β > 0`):\n\nmax_π  E_{y ~ π(·|x)} [ r(x, y) ] − β · KL(π(·|x) ‖ π_ref(·|x))\n\n**Step 1 — Rewrite as a single KL minimization.** Divide by `−β` and expand the KL:\n\nE_{y ~ π} [ log(π(y|x) ÷ π_ref(y|x)) − (1/β) · r(x, y) ]\n= E_{y ~ π} [ log( π(y|x) ÷ [ (1/Z(x)) · π_ref(y|x) · exp(r(x, y) / β) ] ) ] − log Z(x)\n\nwhere the partition function `Z(x) = ∑_y π_ref(y|x) · exp(r(x, y) / β)` normalizes the denominator into a valid distribution `π*(y|x)` and does **not** depend on `π` or `y`.\n\n**Step 2 — Closed-form Gibbs optimal policy.** Because `KL(π ‖ π*) ≥ 0` with equality iff `π = π*`, the unique global maximizer is:\n\nπ*(y|x) = (1 / Z(x)) · π_ref(y|x) · exp(r(x, y) / β)\n\n**Step 3 — Invert to express reward in terms of the optimal policy.** Take logs and solve for `r(x, y)`:\n\nr(x, y) = β · log(π*(y|x) ÷ π_ref(y|x)) + β · log Z(x)\n\n(Note: computing `Z(x)` directly is intractable—it sums over all possible token sequences `y`!)\n\n**Step 4 — Plug into Bradley–Terry and watch `Z(x)` cancel.** Because both `y_w` and `y_l` share the *same* prompt `x`, the `+ β · log Z(x)` term vanishes identically in the difference `r(x, y_w) − r(x, y_l)`! Parameterizing `π*` by `π_θ` gives the **DPO loss**:\n\nL_DPO(θ; π_ref) = − E_{(x, y_w, y_l) ~ D} [ log σ( β · log(π_θ(y_w|x) / π_ref(y_w|x)) − β · log(π_θ(y_l|x) / π_ref(y_l|x)) ) ]\n\nDefine the **implicit reward** `r̂_θ(x, y) = β · (log π_θ(y|x) − log π_ref(y|x))` and **margin** `Δ = r̂_θ(x, y_w) − r̂_θ(x, y_l)`.\n\n**Inspect the exact gradient.** Since `d/dΔ [−log σ(Δ)] = −σ(−Δ) = −(1 − σ(Δ))`:\n\n∇_θ L_DPO = −β · E [ σ(r̂_θ(x, y_l) − r̂_θ(x, y_w)) · (∇_θ log π_θ(y_w|x) − ∇_θ log π_θ(y_l|x)) ]\n\nRead that gradient like a physicist:\n- `∇ log π_θ(y_w|x)` pushes the winner up; `−∇ log π_θ(y_l|x)` pushes the loser down.\n- The scalar weight `σ(r̂_l − r̂_w) ∈ (0, 1)` is **large when the implicit reward currently gets the pair wrong** (`r̂_l > r̂_w`) and shrinks toward `0` once the pair is already well separated. (Rafailov et al. show that dropping this adaptive weight causes unlikelihood-style degeneracy!)\n- Notice `π_θ` starts at `π_ref`, so at step 0, `r̂_w = r̂_l = 0`, `Δ = 0`, `σ(0) = 0.5`, and `L_DPO = ln(2) ≈ 0.6931`—your first instant sanity check!",
+        "resource_ids": [
+          "R.arxiv.2305.18290",
+          "R.web.docs-jax-dev-en-latest-notebooks-autodiff-cookbook-html"
+        ]
+      },
+      "tutor_context": "Complete 4-step derivation of DPO from KL-regularized reward maximization: Gibbs optimal policy, inversion for r(x,y), Z(x) cancellation in Bradley-Terry, implicit reward, exact gradient with σ(r̂_l − r̂_w) weighting, and step-0 loss ln(2).",
+      "prediction": {
+        "prompt_md": "Before reading the DPO derivation: the KL-regularized optimal policy is π*(y|x) = π_ref(y|x)·exp(r(x,y)/β) / Z(x), where Z(x) = Σ_y π_ref(y|x)·exp(r(x,y)/β) sums over ALL possible sequences y (intractable!). When you invert for r(x, y) and plug it into Bradley–Terry for a pair (y_w, y_l) sharing prompt x, what happens to Z(x)?",
+        "hint_md": "Note that Z(x) depends ONLY on the prompt x, not on the completion y.",
+        "expected_key_idea_md": "Because β·ln Z(x) depends only on x, it acts like a prompt-dependent shift c(x) and cancels identically in r(x, y_w) − r(x, y_l)! That exact cancellation eliminates the intractable partition function, the reward model, and the RL loop in one stroke."
+      },
+      "proposition_ids": [
+        "P-post-dpo-cancels-z"
+      ]
+    },
+    {
+      "segment_id": "L18.S09",
+      "order": 9,
+      "start_min": 44,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: Direct Preference Optimization (DPO) pipeline",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O2"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "post.reward_modeling",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "media_id": "L18.M2",
+        "notes_md": "Study the diagram end-to-end (Direct Preference Optimization (DPO) pipeline), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L18: Direct Preference Optimization (DPO) pipeline."
+    },
+    {
+      "segment_id": "L18.S10",
+      "order": 10,
+      "start_min": 46,
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Paper: equivalence classes of reward functions (DPO, Rafailov et al.)",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O2"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "post.reward_modeling"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§5.1, Lemmas 1–2 & Theorem 1):** two reward functions `r₁` and `r₂` are defined as equivalent if `r₁(x, y) − r₂(x, y) = f(x)` for some function of the prompt alone. Rafailov et al. prove that (1) equivalent rewards induce the *exact same* Bradley–Terry preference distribution and the *exact same* optimal KL-constrained policy `π*`, and (2) every equivalence class contains a unique canonical representative of the form `r(x, y) = β · log(π(y|x) / π_ref(y|x))` (fixing `Z(x) = 1`). Therefore, optimizing directly in policy space loses zero generality over fitting a Bradley–Terry reward model first.\n\n**Hands-on replication prompt (Rafailov et al. §5.1, Lemmas 1–2):** Construct a 4-completion toy prompt with arbitrary shift `f(x) = +17.3`, verify numerically that `r_2(x, y) = r_1(x, y) + f(x)` produces identical Bradley–Terry probabilities `σ(r(x, y_w) − r(x, y_l))` and the exact same Gibbs policy `π*(y|x)` to `1e-7`.",
+        "attribution": "Rafailov, Sharma, Mitchell, Ermon, Manning & Finn, Direct Preference Optimization: Your Language Model is Secretly a Reward Model, arXiv:2305.18290, §5.1. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2305.18290",
+        "section": "§5.1 Your Language Model Is Secretly a Reward Model"
+      },
+      "tutor_context": "Paraphrase of DPO Theorem 1 / Lemma 1 on reward-function equivalence classes under prompt-only shifts f(x).",
+      "proposition_ids": [
+        "P-post-dpo-cancels-z"
+      ]
+    },
+    {
+      "segment_id": "L18.S11",
+      "order": 11,
+      "start_min": 48,
+      "duration_min": 11,
+      "kind": "exercise",
+      "title": "Exercise 2: Gibbs policy identity and DPO gradient verification",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O2"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "exercise_id": "L18.EX2"
+      },
+      "tutor_context": "Core: gibbs_optimal_policy, kl_regularized_objective, recover_reward_up_to_shift, analytic_dpo_grad_weights. Optional: verify_shift_equivalence."
+    },
+    {
+      "segment_id": "L18.S12",
+      "order": 12,
+      "start_min": 59,
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: stand up before wiring the JAX DPO loop",
+      "tier": 5,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. Before you get up, check: at step 0 when `π_θ == π_ref`, what is `L_DPO` for *any* `β > 0`? (Hint: it equals `−log σ(0)`.)"
+      },
+      "tutor_context": "Mid-lecture 3-minute break."
+    },
+    {
+      "segment_id": "L18.S13",
+      "order": 13,
+      "start_min": 62,
+      "duration_min": 6,
+      "kind": "video",
+      "title": "From preference data to checkable rewards",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O3",
+        "L18.O4"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "post.reward_modeling"
+      ],
+      "content": {
+        "media_id": "L18.V3",
+        "start_s": 0,
+        "end_s": 360,
+        "notes_md": "Watch 0:00–6:00 ('Introduction from RLHF to RLVR'). Contrast a preference label with a reward obtained by checking an answer. What failure would a frozen reference policy discourage, and what would it miss?"
+      },
+      "tutor_context": "From preference data to checkable rewards. Contrast a preference label with a reward obtained by checking an answer. What failure would a frozen reference policy discourage, and what would it miss?"
+    },
+    {
+      "segment_id": "L18.S14",
+      "order": 14,
+      "start_min": 68,
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "Implementing DPO in JAX: reference caching, the LoRA trick, and margins",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O3"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "post.sft_lora",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "body_md": "**Naive DPO wastes both memory and compute by running four full forward passes and holding two models.** Because a preference pair `(y_w, y_l)` shares one prompt `x` and `π_ref` never changes, three clean engineering tricks cut the bill dramatically:\n\n1. **Concatenate chosen and rejected along the batch axis:** run *one* batched forward pass of shape `(2B, T)` instead of two `(B, T)` passes to maximize tensor-core/MXU arithmetic intensity.\n2. **Eliminate the second model in memory:**\n   - *Precompute & cache `log π_ref` once:* since DPO is offline, iterate over the dataset once with the frozen SFT checkpoint and store the two scalar floats `(ref_logp_w, ref_logp_l)` per example. Zero reference forward passes during training!\n   - *Or the LoRA reference path:* freeze the SFT checkpoint. If SFT used LoRA, first merge its adapter into the base or leave it frozen and active on **both** paths. Add a new, initially zero-update DPO adapter. With L17’s config-bound wrapper, evaluate `π_ref` via `forward_fn(sft_base, None, ids, alpha=alpha)` and the policy via `forward_fn(sft_base, dpo_adapter, ids, alpha=alpha)`. Only the DPO adapter is toggled; removing an unmerged SFT adapter would recover the wrong reference.\n3. **Mask the prompt, sum over completion tokens:** by the product rule, `log π_θ(y | x) = ∑_{t ∈ y} log π_θ(y_t | x, y_{<t})`. Prompt tokens must be masked out (`mask = 0`) to avoid truncation and rounding errors. With identical causal prefixes, each model’s prompt terms cancel between chosen and rejected sequences. Use the **sum**, not mean, is what the exact DPO derivation requires (averaging over length changes the implicit reward to a length-normalized score, i.e., a different objective).\n\n```python\nimport jax\nimport jax.numpy as jnp\n\ndef sequence_logprobs(logits, ids, completion_mask):\n    \"\"\"Summed completion log-prob [B] and active token count [B].\"\"\"\n    log_p = jax.nn.log_softmax(logits[:, :-1, :].astype(jnp.float32), axis=-1)\n    targets = ids[:, 1:, None]\n    tok_logp = jnp.take_along_axis(log_p, targets, axis=-1).squeeze(-1)\n    mask = completion_mask[:, 1:].astype(jnp.float32)\n    return jnp.sum(tok_logp * mask, axis=-1), jnp.sum(mask, axis=-1)\n\ndef dpo_loss(pol_w, pol_l, ref_w, ref_l, beta=0.1, label_smoothing=0.0):\n    \"\"\"All inputs: [B] summed completion log-probs (ref wrapped in stop_gradient).\"\"\"\n    ref_w = jax.lax.stop_gradient(ref_w)\n    ref_l = jax.lax.stop_gradient(ref_l)\n    r_w = beta * (pol_w - ref_w)\n    r_l = beta * (pol_l - ref_l)\n    logits = r_w - r_l\n    # cDPO label smoothing interpolates smoothly; 0.0 is exact DPO.\n    loss_vec = -(1.0 - label_smoothing) * jax.nn.log_sigmoid(logits) \\\n               - label_smoothing * jax.nn.log_sigmoid(-logits)\n    metrics = {\n        \"loss\": jnp.mean(loss_vec),\n        \"r_chosen\": jnp.mean(r_w),\n        \"r_rejected\": jnp.mean(r_l),\n        \"margin\": jnp.mean(logits),\n        \"reward_acc\": jnp.mean((logits > 0.0).astype(jnp.float32)),\n    }\n    return jnp.mean(loss_vec), metrics\n```\n\n**Log both `r_chosen` and `r_rejected` separately!** A growing `margin = r_chosen − r_rejected` can hide a serious failure mode you are about to diagnose next.",
+        "resource_ids": [
+          "R.arxiv.2305.18290",
+          "R.web.tunix-readthedocs-io"
+        ]
+      },
+      "tutor_context": "Concatenate preferred and rejected sequences. Cache frozen reference log-probabilities or toggle only the DPO adapter, keeping SFT active. Sum masked completion log-probabilities and monitor both implicit rewards."
+    },
+    {
+      "segment_id": "L18.S15",
+      "order": 15,
+      "start_min": 72,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: DPO derivation: how Z(x) cancels into an implicit reward margin",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O3"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "post.sft_lora",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "media_id": "L18.M1",
+        "notes_md": "Watch this narrated animation (46s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L18: DPO derivation: how Z(x) cancels into an implicit reward margin."
+    },
+    {
+      "segment_id": "L18.S16",
+      "order": 16,
+      "start_min": 74,
+      "duration_min": 4,
+      "kind": "quiz",
+      "title": "Check: DPO derivation, KL review, and β sensitivity",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O2",
+        "L18.O3"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L18.Q04",
+          "L18.Q05",
+          "L18.Q06"
+        ]
+      },
+      "tutor_context": "Check partition-function cancellation, KL sign and the two temperature limits."
+    },
+    {
+      "segment_id": "L18.S17",
+      "order": 17,
+      "start_min": 78,
+      "duration_min": 14,
+      "kind": "exercise",
+      "title": "Exercise 3: DPO loss with frozen reference and implicit reward margin",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O3"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "post.sft_lora",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "exercise_id": "L18.EX3"
+      },
+      "tutor_context": "Core: sequence_logprobs, dpo_loss, cache_reference_logprobs, dpo_train_step. Optional: lora_dpo_train_step."
+    },
+    {
+      "segment_id": "L18.S18",
+      "order": 18,
+      "start_min": 92,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "DPO failure modes: likelihood displacement, length bias, and off-policy drift",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O4"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "post.sft_lora"
+      ],
+      "content": {
+        "body_md": "**A rising DPO reward margin does not guarantee a better model.** DPO is notoriously sensitive to three failure modes you must watch on every training curve:\n\n1. **Likelihood displacement (both log-probs fall!).** Because `L_DPO` depends only on the *difference* `r_chosen − r_rejected`, the optimizer can shrink `log π_θ(y_l)` rapidly while `log π_θ(y_w)` **also drops** (just more slowly)—pushing probability mass onto weird, out-of-distribution tokens that appear in neither `y_w` nor `y_l`! This happens especially when `y_w` and `y_l` share a long prefix or differ by a single token (like a math sign error). **Symptom:** `margin` rises while `r_chosen < 0` and held-out exact-match accuracy collapses.\n2. **Length exploitation (verbosity bias).** If `y_w` tends to be longer than `y_l` in the preference dataset, and `log π_θ` sums over tokens, DPO learns to pad outputs with verbose filler.\n3. **Off-policy distribution shift.** If `(y_w, y_l)` were generated by a *different* model (say GPT-4) rather than sampled from `π_ref`, then `π_ref(y_w)` and `π_ref(y_l)` lie in the extreme tail where DPO's implicit reward is unconstrained. As `π_θ` updates, it moves *even further* off-policy, whereas online RL (L19) generates fresh rollouts from the current `π_θ` and grades them.\n\n**DPO vs SFT on the same preference pairs:**\n- SFT on `y_w` alone (`L_SFT`) always lifts `log π_θ(y_w)` and handles out-of-distribution targets cleanly, but ignores `y_l`.\n- DPO uses `y_l` to carve sharp decision boundaries *only* when initialized from an SFT model already covering the `(y_w, y_l)` distribution, trained with a tiny learning rate (`~5e-7` to `5e-6` full; `~5e-6` to `5e-5` LoRA), `β ∈ [0.05, 0.5]`, and ~1 epoch.",
+        "resource_ids": [
+          "R.arxiv.2305.18290",
+          "R.arxiv.2410.08847",
+          "R.yt.zYeIqzULzr0"
+        ]
+      },
+      "tutor_context": "Three core DPO failure modes (likelihood displacement where both r_chosen and r_rejected drop, verbosity/length bias, off-policy shift), plus DPO vs SFT comparison and practical hyperparameters.",
+      "prediction": {
+        "prompt_md": "Before reading: suppose during DPO training (with β = 1) the implicit reward margin β·(ln(π/π_ref)(y_w) − ln(π/π_ref)(y_l)) climbs steadily from 0 to +5, so DPO loss drops near zero—yet when you sample from π, the chosen answers are now *less* likely than before! How is that mathematically possible?",
+        "hint_md": "With β = 1, suppose ln(π/π_ref)(y_w) drops from 0 to −3 while ln(π/π_ref)(y_l) drops from 0 to −8 (in general, margin 5·β).",
+        "expected_key_idea_md": "DPO only rewards widening the *gap* between y_w and y_l, not keeping ln π(y_w) high! Both chosen and rejected probabilities can fall simultaneously (e.g. with β = 1, −3 minus −8 = +5 margin, or 5·β in general)—called *likelihood displacement*—pushing probability mass onto other, sometimes degenerate outputs."
+      },
+      "proposition_ids": [
+        "P-post-dpo-displacement"
+      ]
+    },
+    {
+      "segment_id": "L18.S19",
+      "order": 19,
+      "start_min": 97,
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Paper: SFT warm start and hyperparameter sensitivity (DPO, §4 & §6)",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O4"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "post.sft_lora"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§4 & §6):** Rafailov et al. note that when no ground-truth SFT distribution is available, you must first run SFT on the preferred completions `y_w` to construct `π_ref`, ensuring the preference pairs lie close to `π_ref`'s support before running DPO. On sentiment control and summarization, DPO matched or exceeded PPO's reward-vs-KL Pareto frontier with far less tuning; however, the authors also caution that DPO's out-of-distribution generalization and behavior when `β` is too small remain key caveats—and note in their ablation that removing the `σ(r̂_l − r̂_w)` gradient weight degenerates the model into incoherent outputs.",
+        "attribution": "Rafailov et al., Direct Preference Optimization, arXiv:2305.18290, §4 & §6. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2305.18290",
+        "section": "§4 Direct Preference Optimization & §6 Experiments"
+      },
+      "tutor_context": "Paraphrase of DPO §5-6 on initializing π_ref via SFT on preferred targets, reward-vs-KL frontier vs PPO, and ablating the adaptive gradient weight."
+    },
+    {
+      "segment_id": "L18.S20",
+      "order": 20,
+      "start_min": 99,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 4: DPO vs SFT benchmark and likelihood-displacement audit",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O4"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "post.sft_lora",
+        "tfm.lm_objective"
+      ],
+      "content": {
+        "exercise_id": "L18.EX4"
+      },
+      "tutor_context": "Core: dpo_nll_loss, detect_likelihood_displacement, length_margin_correlation, compare_sft_vs_dpo. Optional: simpo_margin_loss."
+    },
+    {
+      "segment_id": "L18.S21",
+      "order": 21,
+      "start_min": 111,
+      "duration_min": 3,
+      "kind": "reading",
+      "title": "Practical DPO fixes (cDPO, Iterative RPO / NLL mix) and why we still need online RL",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O4"
+      ],
+      "concept_ids": [
+        "post.dpo"
+      ],
+      "content": {
+        "body_md": "**Two one-line fixes cure most offline DPO instability:**\n- **Conservative DPO (cDPO):** set `label_smoothing = ε ∈ [0.05, 0.15]` to reflect noisy human labels (`P(flipped) = ε`). This prevents `Δ → +∞` from driving probabilities to extremes.\n- **DPO + NLL anchor (Iterative RPO, Pang et al., 2024):** add a small weighted SFT term `λ · L_SFT(y_w)` (e.g., `λ = 0.05–0.2`) directly to `L_DPO` so `log π_θ(y_w)` is physically pulled upward against likelihood displacement—standard on math and code preference sets where `y_w` and `y_l` differ by only a few tokens.\n\n**What offline preference learning still cannot do:** on a hard reasoning problem where *none* of the static dataset responses explores the right chain of thought, offline DPO can only reshuffle mass among existing pairs. To *discover* better solutions—and to verify them directly rather than guessing from noisy preferences—we need **on-policy RL** in Lecture 19.",
+        "resource_ids": [
+          "R.web.tunix-readthedocs-io",
+          "R.arxiv.2402.03300"
+        ]
+      },
+      "tutor_context": "Summary of cDPO label smoothing, DPO+NLL (RPO) anchor, and the conceptual boundary between offline DPO and online RL (L19)."
+    },
+    {
+      "segment_id": "L18.S22",
+      "order": 22,
+      "start_min": 114,
+      "duration_min": 4,
+      "kind": "quiz",
+      "title": "Exit check: DPO engineering, displacement, and stretch",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O2",
+        "L18.O3",
+        "L18.O4"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "post.sft_lora",
+        "math.entropy_kl"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L18.Q07",
+          "L18.Q08",
+          "L18.Q09",
+          "L18.Q10"
+        ]
+      },
+      "tutor_context": "Check likelihood displacement, frozen SFT references, pair weights and identical prompt cancellation."
+    },
+    {
+      "segment_id": "L18.S23",
+      "order": 23,
+      "start_min": 118,
+      "duration_min": 2,
+      "kind": "recap",
+      "title": "Recap and the bridge to Lecture 19",
+      "tier": 5,
+      "objective_ids": [
+        "L18.O1",
+        "L18.O2",
+        "L18.O3",
+        "L18.O4"
+      ],
+      "concept_ids": [
+        "post.reward_modeling",
+        "post.dpo"
+      ],
+      "content": {
+        "body_md": "**What you can now derive and ship.**\n\n- Implement the Bradley–Terry reward loss with `jax.nn.log_sigmoid`, knowing its prompt-level shift invariance and why all `C(K, 2)` pairs for one prompt belong in the same batch.\n- Derive DPO from `max E[r] − β · KL(π ‖ π_ref)` via the Gibbs policy, proving `Z(x)` cancels and `∇L_DPO` weights pairs by `σ(r̂_l − r̂_w)`.\n- Run DPO in JAX without duplicating model memory (cached `ref_logp` or LoRA adapter toggling), verify step-0 loss `ln(2)`, and track `r_chosen`, `r_rejected`, and `margin` separately.\n- Catch likelihood displacement, length bias, and off-policy drift—and stabilize with cDPO label smoothing or a small `λ · L_SFT(y_w)` term.\n\n**Before Lecture 19.** Skim DeepSeekMath §4.1 (GRPO) and refresh `math.probability_basics` (expectation and variance).\n\n**Next: Lecture 19** turns the offline objective live: sample fresh completions from `π_θ`, score them with a deterministic verifier, and update `π_θ` via REINFORCE, PPO, and GRPO."
+      },
+      "tutor_context": "Recap of L18 and handoff to L19 (Policy gradients: REINFORCE, PPO, GRPO)."
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L18.M1",
+      "kind": "manim",
+      "title": "DPO derivation: how Z(x) cancels into an implicit reward margin",
+      "file": "lecture_18/l18_dpo_implicit_reward.mp4",
+      "duration_s": 46,
+      "alt": "Narrated Manim animation: DPO derivation: how Z(x) cancels into an implicit reward margin.",
+      "bytes": 1047512,
+      "chapters": [
+        {
+          "t_s": 1,
+          "title": "1. Classic RLHF & Bradley-Terry Preferences"
+        },
+        {
+          "t_s": 14,
+          "title": "2. Closed-Form Gibbs Policy & Z(x) Cancellation"
+        },
+        {
+          "t_s": 32,
+          "title": "3. Implicit Reward Margin & Likelihood Displacement"
+        }
+      ],
+      "transcript_md": "Classic reinforcement learning from human feedback trains a separate Bradley-Terry reward model on chosen-versus-rejected pairs, then runs unstable online policy optimization just to keep a single assistant well aligned. Direct Preference Optimization skips the reward model entirely. Solving the K-L regularized objective yields a closed-form optimal policy. Substituting it into Bradley-Terry makes the intractable partition function Z of x cancel out cleanly. What remains is pure classification on the implicit reward margin: beta times the log-probability gap between chosen and rejected responses relative to a frozen reference. Watch for likelihood displacement during training."
+    },
+    {
+      "media_id": "L18.M2",
+      "kind": "diagram",
+      "title": "Direct Preference Optimization (DPO) pipeline",
+      "file": "lecture_18/l18_dpo_preference_pipeline.png",
+      "alt": "Technical architecture diagram: Direct Preference Optimization (DPO) pipeline.",
+      "bytes": 1016346
+    },
+    {
+      "media_id": "L18.V1",
+      "kind": "youtube",
+      "title": "CMU Advanced NLP Fall 2024 (8): Reinforcement Learning and Human Feedback",
+      "alt": "Graham Neubig (CMU 11-711): learning from human feedback, RLHF, and risk minimization for language models.",
+      "youtube_id": "hCnKbwPntrE",
+      "url": "https://www.youtube.com/watch?v=hCnKbwPntrE",
+      "resource_id": "R.yt.hCnKbwPntrE",
+      "start_s": 0,
+      "end_s": 360,
+      "duration_s": 4500,
+      "speaker": "Graham Neubig",
+      "window_verified": false,
+      "chapters": []
+    },
+    {
+      "media_id": "L18.V2",
+      "kind": "youtube",
+      "title": "CMU Advanced NLP 2024 (12): Reinforcement Learning",
+      "alt": "Graham Neubig (CMU 11-711): delayed rewards, reference constraints, and RL for dialogue and language models.",
+      "youtube_id": "NX0l1M0NWPM",
+      "url": "https://www.youtube.com/watch?v=NX0l1M0NWPM",
+      "resource_id": "R.yt.NX0l1M0NWPM",
+      "start_s": 0,
+      "end_s": 360,
+      "duration_s": 4500,
+      "speaker": "Graham Neubig",
+      "window_verified": false,
+      "chapters": []
+    },
+    {
+      "media_id": "L18.V3",
+      "kind": "youtube",
+      "title": "Experimenting with Reinforcement Learning with Verifiable Rewards (RLVR)",
+      "alt": "Nathan Lambert discusses experiments with reinforcement learning from verifiable rewards.",
+      "youtube_id": "zYeIqzULzr0",
+      "url": "https://www.youtube.com/watch?v=zYeIqzULzr0",
+      "resource_id": "R.yt.zYeIqzULzr0",
+      "start_s": 0,
+      "end_s": 360,
+      "speaker": "Nathan Lambert",
+      "window_verified": true,
+      "chapters": [
+        {
+          "t_s": 0,
+          "title": "Introduction from RLHF to RLVR"
+        },
+        {
+          "t_s": 471,
+          "title": "Recap of post training"
+        },
+        {
+          "t_s": 788,
+          "title": "Reinforcement Learning with Verifiable Rewards Intro"
+        }
+      ]
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.arxiv.2305.18290",
+      "kind": "paper",
+      "title": "Direct Preference Optimization: Your Language Model is Secretly a Reward Model (DPO)",
+      "url": "https://arxiv.org/abs/2305.18290",
+      "verified": true,
+      "authors": "Rafailov et al.",
+      "year": 2023,
+      "note": "Primary paper: Gibbs optimal policy derivation, reward equivalence classes, and DPO experiments.",
+      "snippet_md": "Paraphrase: inverting the KL-constrained optimal policy expresses reward in terms of log(π*/π_ref) plus log Z(x), and plugging into Bradley–Terry cancels Z(x)."
+    },
+    {
+      "resource_id": "R.arxiv.2203.02155",
+      "kind": "paper",
+      "title": "Training language models to follow instructions with human feedback (InstructGPT)",
+      "url": "https://arxiv.org/abs/2203.02155",
+      "verified": true,
+      "authors": "Ouyang et al.",
+      "year": 2022,
+      "note": "§3.5 covers K-completion Bradley–Terry reward modeling and batching pairs by prompt."
+    },
+    {
+      "resource_id": "R.arxiv.2402.03300",
+      "kind": "paper",
+      "title": "DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models (GRPO)",
+      "url": "https://arxiv.org/abs/2402.03300",
+      "verified": true,
+      "authors": "Shao et al.",
+      "year": 2024,
+      "note": "Preview for L19: §4 compares offline preference tuning (DPO/RFT) with online RL (GRPO)."
+    },
+    {
+      "resource_id": "R.yt.hCnKbwPntrE",
+      "kind": "video",
+      "title": "CMU Advanced NLP Fall 2024 (8): Reinforcement Learning and Human Feedback",
+      "url": "https://www.youtube.com/watch?v=hCnKbwPntrE",
+      "verified": true,
+      "authors": "Graham Neubig",
+      "year": 2024,
+      "youtube_id": "hCnKbwPntrE",
+      "approx_minutes": 75
+    },
+    {
+      "resource_id": "R.yt.NX0l1M0NWPM",
+      "kind": "video",
+      "title": "CMU Advanced NLP 2024 (12): Reinforcement Learning",
+      "url": "https://www.youtube.com/watch?v=NX0l1M0NWPM",
+      "verified": true,
+      "authors": "Graham Neubig",
+      "year": 2024,
+      "youtube_id": "NX0l1M0NWPM",
+      "approx_minutes": 75
+    },
+    {
+      "resource_id": "R.yt.zYeIqzULzr0",
+      "kind": "video",
+      "title": "Experimenting with Reinforcement Learning with Verifiable Rewards (RLVR)",
+      "url": "https://www.youtube.com/watch?v=zYeIqzULzr0",
+      "verified": true,
+      "authors": "Nathan Lambert",
+      "youtube_id": "zYeIqzULzr0",
+      "note": "Nathan Lambert discusses experiments with reinforcement learning from verifiable rewards."
+    },
+    {
+      "resource_id": "R.web.tunix-readthedocs-io",
+      "kind": "doc",
+      "title": "Google Tunix JAX Post-Training (Docs)",
+      "url": "https://tunix.readthedocs.io/",
+      "verified": true,
+      "note": "Reference for Tunix's JAX-native DPO trainer."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-101-transformations-html",
+      "kind": "doc",
+      "title": "JAX Transformations (vmap & grad)",
+      "url": "https://docs.jax.dev/en/latest/101/transformations.html",
+      "verified": true,
+      "note": "Reference for grad, value_and_grad, and vmap."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-notebooks-autodiff-cookbook-html",
+      "kind": "doc",
+      "title": "JAX Autodiff Cookbook (grad / jvp / vjp / jacfwd / jacrev)",
+      "url": "https://docs.jax.dev/en/latest/notebooks/autodiff_cookbook.html",
+      "verified": true,
+      "note": "Reference for stop_gradient and checking analytic gradients."
+    },
+    {
+      "resource_id": "R.yt.GlYgs6v2YfU",
+      "kind": "video",
+      "title": "Cross-entropy: Compression ratios as loss functions | Compression is Intelligence, part 2",
+      "url": "https://www.youtube.com/watch?v=GlYgs6v2YfU",
+      "verified": true,
+      "authors": "Grant Sanderson",
+      "youtube_id": "GlYgs6v2YfU",
+      "approx_minutes": 25,
+      "note": "Optional bridge: cross-entropy and KL divergence intuition."
+    },
+    {
+      "resource_id": "R.yt.3inJ9dMeqCM",
+      "kind": "video",
+      "title": "Lecture 4 - Reinforcement Learning - Basics | Reasoning LLMs from Scratch",
+      "url": "https://www.youtube.com/watch?v=3inJ9dMeqCM",
+      "verified": true,
+      "year": 2025,
+      "youtube_id": "3inJ9dMeqCM",
+      "note": "Optional prep for L19: policies, rewards, and RL basics."
+    },
+    {
+      "resource_id": "R.web.cs336-playlist",
+      "kind": "doc",
+      "title": "Stanford CS336 Spring 2025 Official YouTube Playlist (Stanford Online)",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_",
+      "verified": true,
+      "note": "Optional companion: the official Stanford CS336 lecture series."
+    },
+    {
+      "resource_id": "R.arxiv.2410.08847",
+      "kind": "paper",
+      "title": "Unintentional Unalignment: Likelihood Displacement in Direct Preference Optimization",
+      "url": "https://arxiv.org/abs/2410.08847",
+      "verified": true,
+      "authors": "Razin et al.",
+      "year": 2024,
+      "note": "§§2.2–4 document and theoretically characterize likelihood displacement in DPO (both chosen and rejected log-probabilities dropping)."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L18.EX1",
+      "title": "Bradley–Terry reward head and pairwise ranking loss",
+      "objective_ids": [
+        "L18.O1"
+      ],
+      "concept_ids": [
+        "post.reward_modeling",
+        "math.mle"
+      ],
+      "est_min": 12,
+      "homework_min": 10,
+      "difficulty": "warm-up",
+      "test_class": "RewardModelTest",
+      "functions": [
+        "gather_last_valid_hidden",
+        "reward_head_forward",
+        "bradley_terry_loss",
+        "listwise_k_ranking_loss"
+      ],
+      "stretch_functions": [
+        "calibrate_rewards"
+      ],
+      "brief_md": "**In class (12 min):** implement `bradley_terry_loss` on a tiny example. **Homework (10 min suggested):** continue the remaining core functions and self-checks in your own workspace. Budget extra time for integration; the final ‘After class’ task is optional.\n\nImplement `nanolm/post/reward_model.py` using numerically stable pairwise MLE.\n\n- `gather_last_valid_hidden(hidden, attention_mask)`: `hidden` is `[B, T, D]`, `attention_mask` is `[B, T]` (`1` on valid tokens, `0` on right-padding). Return `[B, D]` selecting the last `1` in each row without Python loops.\n- `reward_head_forward(hidden, attention_mask, w_r, b_r)`: project the gathered `[B, D]` vector to `[B]` scalar rewards.\n- `bradley_terry_loss(r_chosen, r_rejected, margin=0.0, l2_reg=0.0)`: compute `−mean(log_sigmoid(r_chosen − r_rejected − margin)) + l2_reg · mean((r_chosen + r_rejected)²)` and return `(loss, metrics)` containing `accuracy`, `margin_mean`, and `reward_mean`.\n- `listwise_k_ranking_loss(rewards, ranks)`: `rewards` is `[B, K]` and `ranks` is `[B, K]` (smaller integer = better; ties ignored). Average `−log_sigmoid(r_i − r_j)` over all strictly ordered pairs `(i, j)` with `ranks[:, i] < ranks[:, j]`.\n- After class: `calibrate_rewards(rewards)` normalizing scores to zero mean and unit std on a held-out calibration prompt set.",
+      "hints_md": "- For right-padded masks, `last_idx = jnp.maximum(jnp.sum(attention_mask, axis=-1).astype(jnp.int32) - 1, 0)` and gather with `hidden[jnp.arange(B), last_idx]`.\n- Test `bradley_terry_loss` at extreme inputs (`r_chosen = −100, r_rejected = 100`) to confirm `log_sigmoid` stays finite.\n- Verify shift invariance: adding a random vector `c` of shape `[B]` to both `r_chosen` and `r_rejected` (with `l2_reg=0`) must leave `loss` unchanged.",
+      "done_when_md": "`RewardModelTest` passes against your code (`LAB_STARTER=1`): Tied scores give ln(2) before and after adding 50. The K=2 ranking loss matches the pairwise loss and a margin of −1000 yields a finite value near 1000.",
+      "starter_file": "labs/lecture_18/exercises.py",
+      "test_file": "labs/lecture_18/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::RewardModelTest",
+      "test_command_cwd": "labs/lecture_18",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/post/reward_model.py",
+      "suggested_test_class": "RewardModelTest"
+    },
+    {
+      "exercise_id": "L18.EX2",
+      "title": "Gibbs policy identity and DPO gradient verification",
+      "objective_ids": [
+        "L18.O2"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "math.entropy_kl"
+      ],
+      "est_min": 11,
+      "homework_min": 10,
+      "difficulty": "core",
+      "test_class": "DpoMathTest",
+      "functions": [
+        "gibbs_optimal_policy",
+        "kl_regularized_objective",
+        "recover_reward_up_to_shift",
+        "analytic_dpo_grad_weights"
+      ],
+      "stretch_functions": [
+        "verify_shift_equivalence"
+      ],
+      "brief_md": "**In class (11 min):** implement `gibbs_optimal_policy` on a tiny example. **Homework (10 min suggested):** continue the remaining core functions and self-checks in your own workspace. Budget extra time for integration; the final ‘After class’ task is optional.\n\nVerify the 4-line DPO derivation numerically on a small discrete completion set `|Y| = 8` where `Z(x)` can be summed exactly.\n\n- `gibbs_optimal_policy(ref_probs, rewards, beta)`: return `(pi_star, log_z)` computed stably via `log_softmax(log(ref_probs) + rewards / beta)` and `logsumexp`.\n- `kl_regularized_objective(pi, ref_probs, rewards, beta)`: return `∑ pi · rewards − beta · KL(pi ‖ ref_probs)` and confirm `pi_star` beats every random perturbation of `pi_star`.\n- `recover_reward_up_to_shift(pi_star, ref_probs, beta)`: return `beta · (log pi_star − log ref_probs)` and check that its difference from `rewards` equals a constant `−beta · log_z` across all `y`.\n- `analytic_dpo_grad_weights(r_w, r_l, beta)`: return `(dL_dpol_w, dL_dpol_l)` analytically (`−beta · σ(r_l − r_w)` and `+beta · σ(r_l − r_w)`) and match `jax.grad` of the DPO loss to `1e-6`.\n- After class: `verify_shift_equivalence` checking that shifting `rewards` by any scalar `c` leaves `pi_star` and all Bradley–Terry pairwise probabilities unchanged.",
+      "hints_md": "- Compute `KL(pi ‖ ref)` as `∑ pi · (log(pi) − log(ref))`, clipping `pi` to avoid `0 · (−inf)`.\n- Remember `jax.grad` of a *mean* over `B` pairs divides the per-example gradient by `B`.",
+      "done_when_md": "`DpoMathTest` passes against your code (`LAB_STARTER=1`): For uniform reference, rewards `[0, ln(3)]` and β=1, recover `[0.25, 0.75]`. Check the recovered reward differs only by a constant and analytic gradients agree with autodiff within `1e-6`.",
+      "starter_file": "labs/lecture_18/exercises.py",
+      "test_file": "labs/lecture_18/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::DpoMathTest",
+      "test_command_cwd": "labs/lecture_18",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/post/dpo.py",
+      "suggested_test_class": "DpoMathTest"
+    },
+    {
+      "exercise_id": "L18.EX3",
+      "title": "DPO loss with frozen reference and implicit reward margin",
+      "objective_ids": [
+        "L18.O3"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "post.sft_lora",
+        "math.entropy_kl"
+      ],
+      "est_min": 14,
+      "homework_min": 20,
+      "difficulty": "core",
+      "test_class": "DpoLossTest",
+      "functions": [
+        "sequence_logprobs",
+        "dpo_loss",
+        "cache_reference_logprobs",
+        "dpo_train_step"
+      ],
+      "stretch_functions": [
+        "lora_dpo_train_step"
+      ],
+      "brief_md": "**In class (14 min):** implement `dpo_loss` on a tiny example. **Homework (20 min suggested):** continue the remaining core functions and self-checks in your own workspace. Budget extra time for integration; the final ‘After class’ task is optional.\n\nBuild the core of `nanolm/post/dpo.py` with masked completion log-probs, frozen reference handling, and batched `(2B, T)` forward passes.\n\n- Build each pair with `encode_chat_turns` and the matching `format_generation_prompt` prefix. Zero the mask through that prefix, including any earlier assistant turns; score just the final completion and its stop token. Bind `cfg` in the L17 forward wrapper.\n- `sequence_logprobs(logits, ids, completion_mask)`: return `(sum_logp, token_counts)` of shape `[B]`, summing log-probabilities in fp32 *only* on shifted completion tokens (`completion_mask[:, 1:] == 1`).\n- `dpo_loss(pol_w, pol_l, ref_w, ref_l, beta=0.1, label_smoothing=0.0)`: apply `jax.lax.stop_gradient` to `ref_w, ref_l`, compute exact/cDPO loss with `log_sigmoid`, and return `(loss, metrics)` (`r_chosen`, `r_rejected`, `margin`, `reward_acc`).\n- `cache_reference_logprobs(ref_params, forward_fn, chosen_ids, chosen_mask, rejected_ids, rejected_mask)`: concatenate along batch axis `(2B, T)`, run one jitted pass, split back into `(ref_w, ref_l)`.\n- `dpo_train_step(params, opt_state, batch, forward_fn, tx, beta=0.1, label_smoothing=0.0)`: consume cached `ref_w, ref_l` (or compute from frozen `ref_params`), run one `(2B, T)` policy forward pass, and return `(new_params, new_opt_state, metrics)`.\n- After class: `lora_dpo_train_step` toggling a fresh DPO adapter vs `None` on a frozen SFT checkpoint. Keep SFT merged or active in both paths and verify identical initial logits.",
+      "hints_md": "- At step 0 (`params == ref_params`, `label_smoothing == 0`), `loss` must equal `jnp.log(2.0)` to within `1e-5` and `margin == 0.0`.\n- Confirm `jax.grad` with respect to `ref_w` is identically zero because of `stop_gradient`.\n- Pad `chosen` and `rejected` to the same `T` before `jnp.concatenate([chosen, rejected], axis=0)`.",
+      "done_when_md": "`DpoLossTest` passes against your code (`LAB_STARTER=1`): Matched policy and reference give loss ln(2) within `1e-5`, zero margin and zero reference gradient. Changing logits for masked prompt targets leaves the completion score unchanged.",
+      "starter_file": "labs/lecture_18/exercises.py",
+      "test_file": "labs/lecture_18/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::DpoLossTest",
+      "test_command_cwd": "labs/lecture_18",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/post/dpo.py",
+      "suggested_test_class": "DpoLossTest"
+    },
+    {
+      "exercise_id": "L18.EX4",
+      "title": "DPO vs SFT benchmark and likelihood-displacement audit",
+      "objective_ids": [
+        "L18.O4"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "post.sft_lora",
+        "tfm.lm_objective"
+      ],
+      "est_min": 12,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "DpoAuditTest",
+      "functions": [
+        "dpo_nll_loss",
+        "detect_likelihood_displacement",
+        "length_margin_correlation",
+        "compare_sft_vs_dpo"
+      ],
+      "stretch_functions": [
+        "simpo_margin_loss"
+      ],
+      "brief_md": "**In class (12 min):** implement `detect_likelihood_displacement` on a tiny example. **Homework (15 min suggested):** continue the remaining core functions and self-checks in your own workspace. Budget extra time for integration; the final ‘After class’ task is optional.\n\nCompare SFT, DPO, and DPO+NLL on the same preference pairs and build automated checks for DPO's classic failure modes.\n\n- `dpo_nll_loss(pol_w, pol_l, ref_w, ref_l, count_w, beta=0.1, nll_weight=0.1)`: combine `dpo_loss` with `nll_weight · mean(−pol_w / max(count_w, 1))` (token-mean NLL on chosen completions, RPO-style) and verify it reduces to `dpo_loss` when `nll_weight=0`.\n- `detect_likelihood_displacement(history)`: given a list of step metric dicts (`margin`, `r_chosen`, `r_rejected`), return a dict flagging `displaced=True` when the final `margin > first_margin` while `final r_chosen < 0` and `final r_chosen < first r_chosen`, plus `chosen_drop`.\n- `length_margin_correlation(margins, len_chosen, len_rejected)`: compute Pearson correlation between implicit margin `r_w − r_l` and `len_chosen − len_rejected` (return `0.0` if either has zero std).\n- `compare_sft_vs_dpo(sft_metrics, dpo_metrics)`: return a structured summary dict comparing `reward_acc`, `mean_margin`, `chosen_nll`, and `delta_reward_acc`.\n- After class: `simpo_margin_loss` (length-normalized reference-free margin `−log_sigmoid((β / |y_w|)·pol_w − (β / |y_l|)·pol_l − γ)`).",
+      "hints_md": "- Use `jnp.corrcoef` (or explicit covariance / `(std_x * std_y)`) with a zero-variance guard.\n- For `dpo_nll_loss`, normalize the NLL term by `count_w` so its magnitude does not drown out DPO on long completions.",
+      "done_when_md": "`DpoAuditTest` passes against your code (`LAB_STARTER=1`): Changing chosen/rejected rewards from `(0, 0)` to `(−4, −7)` flags displacement despite a +3 margin. Check zero NLL weight recovers DPO and compare matched pairwise metrics, not generation win rates.",
+      "starter_file": "labs/lecture_18/exercises.py",
+      "test_file": "labs/lecture_18/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::DpoAuditTest",
+      "test_command_cwd": "labs/lecture_18",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/post/dpo.py",
+      "suggested_test_class": "DpoAuditTest"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L18.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L18.S06",
+      "objective_ids": [
+        "L18.O1"
+      ],
+      "concept_ids": [
+        "post.reward_modeling"
+      ],
+      "prompt": "You replace a reward model `r(x, y)` with `r'(x, y) = r(x, y) + 50` (for all prompts) or `r(x, y) + f(x)` (any function of the prompt alone). What happens to the Bradley–Terry loss?",
+      "choices": [
+        "It rises by the added offset.",
+        "It falls as the offset grows.",
+        "It is unchanged by either shift.",
+        "It depends on the offset sign."
+      ],
+      "answer_index": 2,
+      "explanation": "Both `y_w` and `y_l` share prompt `x`, so `f(x)` cancels in `r'(x, y_w) − r'(x, y_l) = r(x, y_w) − r(x, y_l)`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L18.Q02",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L18.S06",
+      "objective_ids": [
+        "L18.O1"
+      ],
+      "concept_ids": [
+        "post.reward_modeling"
+      ],
+      "prompt": "In InstructGPT, when labelers rank `K = 5` completions for one prompt (10 pairs), why are all 10 pairs evaluated inside a single batch item rather than shuffled across separate minibatches?",
+      "choices": [
+        "To make all ten pairwise comparisons statistically independent.",
+        "To reuse five scores and limit repeated exposure across steps.",
+        "To compute only the top-ranked score and infer the other four.",
+        "To replace pairwise loss with a single five-class cross-entropy."
+      ],
+      "answer_index": 1,
+      "explanation": "Grouping all `C(K, 2)` pairs for one prompt prevents rapid intra-epoch overfitting on repeated completions and cuts forward passes from 20 down to 5.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L18.Q03",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L18.S06",
+      "objective_ids": [
+        "L18.O1"
+      ],
+      "concept_ids": [
+        "math.mle"
+      ],
+      "prompt": "If a reward model assigns `r(x, y_w) = 2.0` and `r(x, y_l) = 2.0` (a tie), what is the predicted Bradley–Terry probability `σ(r_w − r_l)` and the negative log-likelihood loss `−ln σ(r_w − r_l)`?",
+      "choices": [
+        "Probability `0.5`, loss `0.693`",
+        "Probability `0.5`, loss `0.000`",
+        "Probability `1.0`, loss `0.000`",
+        "Probability `0.0`, loss `+∞`"
+      ],
+      "answer_index": 0,
+      "explanation": "`σ(0) = 1 / (1 + e⁰) = 0.5`, and `−ln(0.5) = ln(2) ≈ 0.693` nats—maximum uncertainty on a binary pair.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L18.Q01"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.mle"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.mle",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L18.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L18.S16",
+      "objective_ids": [
+        "L18.O2"
+      ],
+      "concept_ids": [
+        "post.dpo"
+      ],
+      "prompt": "Why does the intractable partition function `Z(x) = ∑_y π_ref(y|x) · exp(r(x, y) / β)` disappear in DPO?",
+      "choices": [
+        "The algorithm approximates it with paired Monte Carlo draws.",
+        "Batch softmax normalizes the prompt partition function to 1.",
+        "The derivation neglects it when the KL coefficient is small.",
+        "The shared prompt term cancels in the reward difference."
+      ],
+      "answer_index": 3,
+      "explanation": "It is an *exact* cancellation: `r(x, y) = β·log(π*/π_ref) + β·log Z(x)`, and `β·log Z(x)` is identical for `y_w` and `y_l` on the same prompt.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L18.Q05",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L18.S16",
+      "objective_ids": [
+        "L18.O2"
+      ],
+      "concept_ids": [
+        "math.entropy_kl"
+      ],
+      "prompt": "In `max_π E_{y ~ π}[r(x, y)] − β · KL(π ‖ π_ref)`, what happens to the penalty term `−β · KL(π ‖ π_ref)` as `π` moves farther away from `π_ref`?",
+      "choices": [
+        "It stays zero because the reference is frozen.",
+        "It turns positive as the policy becomes sharper.",
+        "It becomes more negative as divergence increases.",
+        "It shrinks in magnitude as the distributions diverge."
+      ],
+      "answer_index": 2,
+      "explanation": "`KL(π ‖ π_ref) ≥ 0` and equals `0` only when `π = π_ref`, so subtracting `β · KL` penalizes deviating from the reference policy.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L18.Q04"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.entropy_kl"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.entropy_kl",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L18.Q06",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L18.S16",
+      "objective_ids": [
+        "L18.O2",
+        "L18.O3"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "math.entropy_kl"
+      ],
+      "prompt": "For `π*(y|x) ∝ π_ref(y|x) · exp(r(x, y) / β)` with a unique best supported answer, where does `π*` concentrate as `β → ∞` and `β → 0⁺`, respectively?",
+      "choices": [
+        "Reference policy; best supported answer.",
+        "Best supported answer; reference policy.",
+        "Uniform distribution; best supported answer.",
+        "Reference policy; uniform distribution."
+      ],
+      "answer_index": 0,
+      "explanation": "Large `β` penalizes any KL shift so `exp(r/β) → 1` and `π* → π_ref`; tiny `β` lets `r/β` dominate and concentrates mass on the highest-reward completion.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L18.Q04"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L18.Q07",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L18.S22",
+      "objective_ids": [
+        "L18.O4"
+      ],
+      "concept_ids": [
+        "post.dpo"
+      ],
+      "prompt": "During a DPO run, `margin = r_chosen − r_rejected` climbs from `0.0` to `+3.0`, `reward_acc` hits `95%`, yet `r_chosen` falls from `0.0` to `−4.0` and `r_rejected` falls to `−7.0`. What is happening?",
+      "choices": [
+        "Better calibration: a negative chosen reward means higher likelihood.",
+        "Reward saturation: both answers become more likely than before.",
+        "Policy stagnation: the chosen likelihood has not moved from SFT.",
+        "Likelihood displacement: both fall, but the rejected one falls more."
+      ],
+      "answer_index": 3,
+      "explanation": "`r_chosen = β·log(π_θ(y_w)/π_ref(y_w)) < 0` means the model is making even the *preferred* answers less likely, just slower than the rejected ones.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L18.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L18.S22",
+      "objective_ids": [
+        "L18.O3"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "post.sft_lora"
+      ],
+      "prompt": "When running offline DPO with LoRA initialized on top of a frozen SFT base model, how can you avoid storing a second full copy of the base weights for `π_ref`?",
+      "choices": [
+        "Set β to zero and rely on the cached preference labels.",
+        "Cache reference scores or disable just the DPO adapter.",
+        "Stop gradients on current policy logits at every update.",
+        "Cache only rejected logits and reuse current chosen scores."
+      ],
+      "answer_index": 1,
+      "explanation": "Cache both reference scores once or keep SFT merged or frozen and active. Turning off only the new DPO adapter recovers that fixed reference.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L18.Q09",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L18.S22",
+      "objective_ids": [
+        "L18.O3",
+        "L18.O4"
+      ],
+      "concept_ids": [
+        "post.dpo"
+      ],
+      "prompt": "In the DPO gradient `−β · σ(r̂_l − r̂_w) · (∇log π_θ(y_w) − ∇log π_θ(y_l))`, which preference pair receives the *largest* gradient weight?",
+      "choices": [
+        "`r̂_w = +10`, `r̂_l = −10`",
+        "`r̂_w = 0`, `r̂_l = 0`",
+        "`r̂_w = −5`, `r̂_l = +5`",
+        "All get equal weight regardless of margin."
+      ],
+      "answer_index": 2,
+      "explanation": "When `r̂_l − r̂_w = +10`, `σ(+10) ≈ 0.99995`, focusing updates on misranked pairs; well-separated pairs get `σ(−20) ≈ 0`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L18.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L18.S22",
+      "objective_ids": [
+        "L18.O3",
+        "L18.O4"
+      ],
+      "concept_ids": [
+        "post.dpo",
+        "math.entropy_kl"
+      ],
+      "prompt": "With causal attention and an identical, un-truncated, right-padded prompt `x` shared by `y_w` and `y_l`, you forget to mask out the prompt tokens in `sequence_logprobs`. What happens mathematically to the DPO loss?",
+      "choices": [
+        "Prompt gradients double because both completions include the prompt.",
+        "Each model’s prompt terms cancel in its chosen–rejected difference.",
+        "Only the reference terms cancel because its parameters are frozen.",
+        "Prompt terms cancel only when the completions have identical length."
+      ],
+      "answer_index": 1,
+      "explanation": "With causal attention and identical un-truncated prompt `x`, `log π_θ(x)` cancels algebraically in `pol_w − pol_l` (and in `ref`), though masking avoids extra bf16 noise and truncation bugs.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L18.Q07"
+          },
+          {
+            "type": "correct",
+            "quiz_id": "L18.Q09"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for L18, computed with course.json gap_policy at the mastery prior (0.3). The sidecar recomputes every number dynamically.",
+    "contrasts": [
+      {
+        "segment_id": "L18.S03",
+        "question": "What is maximum likelihood estimation?",
+        "primary_concept_id": "math.mle",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 1,
+        "contrast_delta": 4,
+        "relation": "reviewed",
+        "gap_score": 2.8,
+        "severity": "severe",
+        "response": "Severe: bridge MLE immediately with the Bradley–Terry pairwise coin-flip analogy (`p = σ(r_w − r_l)`), probe prerequisites (`math.entropy_kl`, `math.probability_basics`), and keep the derivation grounded."
+      },
+      {
+        "segment_id": "L18.S08",
+        "question": "What is KL divergence?",
+        "primary_concept_id": "math.entropy_kl",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 1,
+        "contrast_delta": 4,
+        "relation": "reviewed",
+        "gap_score": 2.8,
+        "severity": "severe",
+        "response": "Severe: bridge `KL(p ‖ q) = ∑ p · log(p / q) ≥ 0` before Step 2 of the DPO derivation, insert a bridge card and two checks, and schedule a gate/warm-up before L19 (which also assumes it)."
+      },
+      {
+        "segment_id": "L18.S13",
+        "question": "Why does teacher forcing compute cross-entropy loss per token?",
+        "primary_concept_id": "tfm.lm_objective",
+        "probe": "conceptual",
+        "t_lec": 5,
+        "t_q": 3,
+        "contrast_delta": 2,
+        "relation": "assumed",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate: connect autoregressive factorization `log π(y|x) = ∑ log π(y_t | x, y_{<t})` to `sequence_logprobs`; insert a brief bridge card and two checks."
+      },
+      {
+        "segment_id": "L18.S16",
+        "question": "What is supervised fine-tuning?",
+        "primary_concept_id": "post.sft_lora",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 5,
+        "contrast_delta": 0,
+        "relation": "assumed",
+        "gap_score": 0.35,
+        "severity": "minor",
+        "response": "Minor (same-tier prerequisite from L17, depth 0.5): give a concise reminder of masked cross-entropy on demonstrations and drop one quick pop question."
+      },
+      {
+        "segment_id": "L18.S08",
+        "question": "Why does the partition function cancel in direct preference optimization?",
+        "primary_concept_id": "post.dpo",
+        "probe": "conceptual",
+        "t_lec": 5,
+        "t_q": 5,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: walk through Step 4 (`r(x, y_w) − r(x, y_l)`) pointing out that `Z(x)` depends only on `x`; record engagement, inject nothing."
+      },
+      {
+        "segment_id": "L18.S19",
+        "question": "How does GRPO compare with DPO?",
+        "primary_concept_id": "post.grpo_rlvr",
+        "probe": "conceptual",
+        "t_lec": 5,
+        "t_q": 5,
+        "contrast_delta": 0,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: explain that GRPO is on-policy (samples fresh groups of `G` completions and grades them with a verifier instead of static offline pairs); add a stretch card pointing to L19."
+      }
+    ]
+  },
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 49,
+    "manim": 2,
+    "paper": 6,
+    "quiz": 12,
+    "reading": 26,
+    "recap": 2,
+    "video": 18
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  }
+}

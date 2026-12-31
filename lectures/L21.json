@@ -1,0 +1,1417 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L21",
+  "number": 21,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P6",
+  "title": "High-throughput inference I: KV cache, paged memory, continuous batching and partitioning",
+  "short_title": "Inference I: KV cache, paging & batching",
+  "subtitle": "From static-shape JAX KV caches to PagedAttention, chunked prefill and Pope et al. serving layouts",
+  "expected_tier": 5,
+  "duration_min": 120,
+  "summary": "Serve the model: cache keys and values, understand why prefill is compute-bound and decode is memory-bound, manage cache memory in pages, batch continuously, and choose a partitioning layout.",
+  "builds_on": {
+    "lecture_ids": [
+      "L20",
+      "L09",
+      "L14"
+    ],
+    "math": "The L01 decode example (intensity ≈ 1 FLOP/byte) and L09 roofline generalise to batch B: linear-layer intensity grows with B up to B_crit, while decode-attention intensity stays fixed at n_q ÷ n_kv until the KV cache dominates memory traffic.",
+    "mental_model": "Inference is the forward pass plus state: the KV cache is a pure, static-shape pytree you allocate, page and shard across chips just like the weights in L14.",
+    "codebase": "Use a tiny L07 v2 model, or load compatible post-trained weights if available. Add a static KV cache, a block allocator and scheduler, and a partitioning cost model in `nanolm/serve/`. Compare against an uncached forward pass with the same parameters."
+  },
+  "feeds_into": {
+    "lecture_id": "L22",
+    "handoff_md": "L22 reuses this static KV cache for speculative decoding. It quantizes weight matrices, models KV and weight traffic, and extends the latency and cost analysis to joint configurations."
+  },
+  "lab": {
+    "title": "labs/lecture_21 (nanolm/serve/)",
+    "deliverable": "The four core test classes (`KvCacheTest`, `PagedAttentionTest`, `ContinuousBatcherTest`, `PartitioningTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`KvCacheStretchTest`, `PagedAttentionStretchTest`, `ContinuousBatcherStretchTest`, `PartitioningStretchTest`) verify after-class functions.",
+    "starter_status": "bundled_runnable"
+  },
+  "objectives": [
+    {
+      "objective_id": "L21.O1",
+      "bloom": "apply",
+      "text": "Implement a KV cache and compute its size from layers, heads, dimensions, context and batch.",
+      "concept_ids": [
+        "inf.kv_cache",
+        "tfm.self_attention",
+        "tfm.swiglu_gqa"
+      ]
+    },
+    {
+      "objective_id": "L21.O2",
+      "bloom": "analyze",
+      "text": "Place prefill and decode on the roofline and explain the latency/throughput trade as batch grows.",
+      "concept_ids": [
+        "inf.kv_cache",
+        "sys.roofline_model"
+      ]
+    },
+    {
+      "objective_id": "L21.O3",
+      "bloom": "apply",
+      "text": "Implement a paged KV block table and a continuous-batching scheduler.",
+      "concept_ids": [
+        "inf.paged_attention_batching",
+        "inf.kv_cache"
+      ]
+    },
+    {
+      "objective_id": "L21.O4",
+      "bloom": "evaluate",
+      "text": "Compare inference partitioning layouts in the style of Pope et al. for latency and cost.",
+      "concept_ids": [
+        "inf.partitioning_pope",
+        "dist.tensor_parallel"
+      ]
+    }
+  ],
+  "teaches": [
+    "inf.kv_cache",
+    "inf.paged_attention_batching",
+    "inf.partitioning_pope"
+  ],
+  "previews": [],
+  "reviews": [
+    "sys.roofline_model",
+    "tfm.self_attention"
+  ],
+  "assumes": [
+    "tfm.self_attention",
+    "sys.roofline_model",
+    "dist.tensor_parallel",
+    "tfm.swiglu_gqa",
+    "sys.mixed_precision",
+    "jax.pytrees",
+    "train.flop_memory_arithmetic",
+    "dist.sharding_collectives",
+    "jax.tracing_jit"
+  ],
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 49,
+    "manim": 2,
+    "paper": 8,
+    "quiz": 11,
+    "reading": 27,
+    "recap": 3,
+    "video": 15
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "duration_min": 3,
+      "kind": "reading",
+      "title": "Orientation: four serving bottlenecks, four pieces of code",
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**Welcome to Phase 6.** Training builds the weights; serving determines whether anyone can afford to run them. Start with a tiny `nanolm` model; no post-training run is required. In class, work through one test case per exercise. Finish the implementations and measurements in your own workspace after class.\n\n1. *Why do we cache keys and values, and how big is the cache?* (KV cache as a static-shape JAX pytree)\n2. *Why are prefill and decode opposite regimes on the same silicon?* (roofline arithmetic, TTFT vs ITL, critical batch size)\n3. *How do we pack variable-length requests without wasting 60% of HBM?* (PagedAttention block tables and continuous batching)\n4. *How do we split a serving model across chips?* (Pope et al. partitioning layouts and collective costs)\n\n**Plan.** A · KV cache and the inference roofline (0:00–0:31) → B · PagedAttention and virtual KV blocks (0:31–0:59) → break → C · Continuous batching, chunked prefill and disaggregation (1:02–1:26) → D · Multi-chip inference partitioning (1:26–1:57) → recap.\n\n**Invariant for the whole lecture.** Every optimization in Blocks A–C is mathematically exact (up to floating-point rounding): cached, paged, continuously batched logits must match the uncached L07 v2 forward pass with identical weights, positions and masks."
+      },
+      "tutor_context": "Orientation: compare cached and uncached logits on the same L07 v2 model, then reason about paging, scheduling and partitioning.",
+      "segment_id": "L21.S01",
+      "order": 1,
+      "start_min": 0,
+      "tier": 5
+    },
+    {
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Revisit: serving economics at batch one",
+      "objective_ids": [
+        "L21.O2",
+        "L21.O4"
+      ],
+      "concept_ids": [
+        "inf.kv_cache",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "media_id": "L21.V1",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Revisit 0:00–5:00 ('How batch size affects token cost and speed', last seen in L09; L13 jumped to 47:02). This time consider one user streaming tokens: if compute doubled while HBM bandwidth stayed fixed, which parts of a request would get faster?"
+      },
+      "tutor_context": "Revisit: serving economics at batch one. Revisit the interview from L13. This time consider one user streaming tokens: if compute doubled but HBM bandwidth stayed fixed, which parts of a request would get faster?",
+      "segment_id": "L21.S02",
+      "order": 2,
+      "start_min": 3,
+      "tier": 5
+    },
+    {
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "The KV cache as a pure, static-shape JAX pytree",
+      "objective_ids": [
+        "L21.O1"
+      ],
+      "concept_ids": [
+        "inf.kv_cache",
+        "tfm.self_attention",
+        "tfm.swiglu_gqa",
+        "jax.pytrees"
+      ],
+      "content": {
+        "body_md": "**A KV cache trades memory capacity for quadratic recomputation.** In causal self-attention, earlier keys `K₁..t−1` and values `V₁..t−1` never depend on token `t`. Without a cache, generating `T` tokens runs projections over `1 + 2 + … + T = O(T²)` positions; caching `K` and `V` turns each new step into an `O(1)` projection plus an `O(t)` attention read.\n\n**Exact byte formula.** For `L` layers, batch size `B`, sequence length `T`, `n_kv` key/value heads of width `d_h`, and `b` bytes per scalar (`b = 2` for bf16, `b = 1` for fp8/int8):\n\n`kv_bytes = 2 · L · B · T · n_kv · d_h · b`\n\nThe leading factor of `2` stores both `K` and `V`. Plug in a Llama 3-70B-class GQA config (`L = 80`, `n_q = 64`, `n_kv = 8`, `d_h = 128`, `b = 2`):\n\n- **Per token (all layers):** `2 · 80 · 8 · 128 · 2 = 327,680` bytes (320 KiB/token). With full MHA (`n_kv = 64`), that would be `2,621,440` bytes (2.5 MiB/token) — 8× larger.\n- **At `B = 32`, `S = 8,192`:** `32 · 8,192 · 320 KiB = 80 GiB` (≈ 85.9 GB) globally, versus 140 GB of bf16 weights. With both split evenly over two chips and no replication, that is ≈ 42.95 GB of KV and 70 GB of weights per chip. Their sum exceeds 80 GB even before activations.\n\n**Why static shapes matter in JAX.** Concatenating `jnp.concatenate([k_cache, k_new], axis=2)` changes the tensor shape between separate calls to a jitted decode step, specializing the program to each new input shape. Inside `lax.scan`, changing a carry shape is an error instead. Instead, pre-allocate a fixed `max_len` pytree, track an integer write cursor `pos`, write in place functionally via `jax.lax.dynamic_update_slice`, and mask out slots `index ≥ pos + len_new`:\n\n```python\nfrom typing import NamedTuple\nimport jax, jax.numpy as jnp\n\nclass KVCache(NamedTuple):\n    k: jax.Array    # [L, B, max_len, n_kv, d_h]\n    v: jax.Array    # [L, B, max_len, n_kv, d_h]\n    pos: jax.Array  # scalar int32 write cursor\n\ndef update_layer(k_buf, v_buf, k_new, v_new, pos):\n    # k_new, v_new: [B, step_len, n_kv, d_h] (step_len=1 in decode)\n    k_buf = jax.lax.dynamic_update_slice(k_buf, k_new, (0, pos, 0, 0))\n    v_buf = jax.lax.dynamic_update_slice(v_buf, v_new, (0, pos, 0, 0))\n    return k_buf, v_buf\n\ndef causal_decode_mask(max_len: int, pos: jax.Array) -> jax.Array:\n    # True where key slot is valid (0..pos inclusive) during single-token decode.\n    return jnp.arange(max_len) <= pos\n```\n\nRotate queries and `k_new` at absolute positions `pos + jnp.arange(step_len)` before the write. Store `v_new` **without** RoPE. Each query row `i` can read slots through `pos + i`, including itself. Check capacity before the call: `dynamic_update_slice` can clamp an out-of-range start rather than reporting overflow.",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-transformers",
+          "R.web.jax-ml-github-io-scaling-book-inference"
+        ]
+      },
+      "tutor_context": "Reading deriving kv_bytes = 2·L·B·T·n_kv·d_h·b with a Llama 3-70B example (320 KiB/token), plus static-shape JAX KVCache using lax.dynamic_update_slice and RoPE-before-cache.",
+      "segment_id": "L21.S03",
+      "order": 3,
+      "start_min": 8,
+      "tier": 5
+    },
+    {
+      "segment_id": "L21.S04",
+      "order": 4,
+      "start_min": 12,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: Prefill, decode & PagedAttention KV cache",
+      "tier": 5,
+      "objective_ids": [
+        "L21.O1"
+      ],
+      "concept_ids": [
+        "inf.kv_cache",
+        "tfm.self_attention",
+        "tfm.swiglu_gqa",
+        "jax.pytrees"
+      ],
+      "content": {
+        "media_id": "L21.M2",
+        "notes_md": "Study the diagram end-to-end (Prefill, decode & PagedAttention KV cache), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L21: Prefill, decode & PagedAttention KV cache."
+    },
+    {
+      "duration_min": 4,
+      "kind": "reading",
+      "title": "Prefill versus decode on the roofline: TTFT, ITL and critical batch size",
+      "objective_ids": [
+        "L21.O2"
+      ],
+      "concept_ids": [
+        "inf.kv_cache",
+        "sys.roofline_model",
+        "train.flop_memory_arithmetic"
+      ],
+      "content": {
+        "body_md": "**Every request lives through two sharply different phases.** **Prefill** processes all `S_p` prompt tokens in parallel and determines **TTFT** (time to first token). **Decode** emits one token per sequence per step and determines **ITL** (inter-token latency, or TPOT, time per output token).\n\n**Two latency bounds per decode step.** Let `P` be non-embedding parameters (bf16, `b = 2` bytes), `M_kv = 2 · L · S · n_kv · d_h · b` be KV-cache bytes *per sequence* at context length `S`, `C_peak` be peak FLOP/s, and `BW` be HBM bandwidth (so ridge point `R = C_peak ÷ BW`):\n\n- **Compute time:** `T_math ≈ (2 · P · B + 4 · L · B · T · n_q · d_h) ÷ C_peak`\n- **Memory time:** `T_hbm ≈ (2 · P + B · M_kv) ÷ BW`\n- **Step latency (roofline lower bound):** `T_step ≈ max(T_math, T_hbm)`\n\n**Critical batch size `B_crit`.** Ignore the KV term for a moment (short context). For every bf16 linear layer, FLOPs = `2 · P · B` and weight bytes read = `2 · P`, so arithmetic intensity is simply `I_linear = B` FLOPs/byte! Linear layers switch from memory-bound to compute-bound at:\n\n`B_crit = R = C_peak ÷ BW`  (≈ 295 on H100 SXM, ≈ 166 on TPU v5p in bf16)\n\nBelow `B_crit`, doubling `B` roughly doubles **throughput** (`B ÷ T_step`) while barely increasing **ITL**, because you were already streaming all `2 · P` weight bytes. Above `B_crit`, ITL grows linearly with `B` while throughput flattens — the classic latency/throughput knee.\n\n**Why decode attention stays memory-bound at ANY batch size.** Inside attention, every sequence reads its *own* KV cache (no cross-batch weight reuse!). For `g = n_q ÷ n_kv` query heads sharing one KV head in bf16:\n\n`I_attn = (4 · B · T · n_q · d_h) ÷ (4 · B · T · n_kv · d_h) = n_q ÷ n_kv = g`\n\nFor MHA (`g = 1`), decode attention is stuck at 1 FLOP/byte even at `B = 1024`. For GQA with `g = 8`, it reaches 8 FLOPs/byte — still 20–37× below the ridge point! That single ratio is why MQA/GQA (and MLA in Lecture 23) dominate long-context serving.",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-inference",
+          "R.web.jax-ml-github-io-scaling-book-roofline"
+        ]
+      },
+      "tutor_context": "Prefill vs decode roofline: T_math vs T_hbm, B_crit = ridge point in bf16, and decode attention intensity I_attn = n_q / n_kv independent of batch size.",
+      "segment_id": "L21.S05",
+      "order": 5,
+      "start_min": 14,
+      "tier": 5,
+      "prediction": {
+        "prompt_md": "Before reading: serving a 70B bf16 model (140 GB weights) on hardware with 3.35 TB/s HBM bandwidth at batch size B = 1, roughly what is the physical minimum time per generated output token (ITL) in milliseconds—even ignoring KV cache and attention?",
+        "hint_md": "Every single decode token must stream all 140 GB of weights from HBM once. Compute 140 GB ÷ 3,350 GB/s.",
+        "expected_key_idea_md": "At least 140 / 3,350 ≈ 41.8 ms/token (~24 tok/s ceiling at B = 1), regardless of how many TFLOP/s the chip has! Decode at B = 1 is strictly HBM-bandwidth-bound (whereas prefill of a 4,000-token prompt amortizes that same 140 GB read across 4,000 tokens and is compute-bound)."
+      },
+      "proposition_ids": [
+        "P-inf-decode-bw-bound"
+      ]
+    },
+    {
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 1: static-shape KV cache and inference roofline",
+      "objective_ids": [
+        "L21.O1",
+        "L21.O2"
+      ],
+      "concept_ids": [
+        "inf.kv_cache",
+        "sys.roofline_model",
+        "jax.pytrees"
+      ],
+      "content": {
+        "exercise_id": "L21.EX1"
+      },
+      "tutor_context": "Check the byte formula and trace a one-token write through two layers. Required: init_kv_cache, update_kv_cache, cached_forward_step, kv_cache_bytes, decode_step_roofline. Optional: prefill_then_decode_trace_count.",
+      "segment_id": "L21.S06",
+      "order": 6,
+      "start_min": 18,
+      "tier": 5
+    },
+    {
+      "duration_min": 5,
+      "kind": "video",
+      "title": "vLLM: batching requests with different lifetimes",
+      "objective_ids": [
+        "L21.O3"
+      ],
+      "concept_ids": [
+        "inf.paged_attention_batching",
+        "inf.kv_cache"
+      ],
+      "content": {
+        "media_id": "L21.V2",
+        "start_s": 0,
+        "end_s": 300,
+        "notes_md": "Use the vLLM example to sketch a batch of two requests that finish at different times. What should the scheduler do with the first request’s KV storage when it finishes?"
+      },
+      "tutor_context": "vLLM: batching requests with different lifetimes. Use the vLLM example to sketch a batch of two requests that finish at different times. What should the scheduler do with the first request’s KV storage when it finishes?",
+      "segment_id": "L21.S07",
+      "order": 7,
+      "start_min": 31,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: PagedAttention and vLLM (Kwon et al.)",
+      "objective_ids": [
+        "L21.O3"
+      ],
+      "concept_ids": [
+        "inf.paged_attention_batching"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§2–§4):** existing serving systems pre-allocate a contiguous KV-cache tensor sized to each request's maximum possible sequence length, because output length is unknown ahead of time. That causes three kinds of waste: reserved slots not yet written, internal fragmentation from over-estimating max length, and external fragmentation between variable-sized contiguous allocations — leaving only roughly 20–38% of KV memory holding actual tokens. Inspired by operating-system virtual memory, PagedAttention splits each sequence's KV cache into fixed-size blocks (e.g., 16 tokens) stored non-contiguously in a shared physical pool and indexed through a per-sequence block table.\n\n**Why it matters here:** near-zero waste (only part of the final block per sequence is unused) unlocks larger effective batch sizes, and reference-counted physical blocks enable copy-on-write sharing for shared system prompts, parallel sampling, and beam search.\n\n**Hands-on replication prompt (Kwon et al. Fig. 2 & §4):** Simulate 128 requests with output lengths drawn uniformly from `[50, 2048]` under `max_len = 4096` vs PagedAttention `block_size = 16`, and reproduce the memory utilization jump (contiguous waste >60% vs paged internal waste strictly `< 1` block per sequence).",
+        "attribution": "Kwon, Li, Zhuang, Sheng, Zheng, Yu, Gonzalez, Zhang & Stoica, Efficient Memory Management for Large Language Model Serving with PagedAttention, arXiv:2309.06180, §2–§4. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2309.06180",
+        "section": "§2 Background, §3 Memory Challenges in LLM Serving & §4 Method"
+      },
+      "tutor_context": "Paraphrased summary of Kwon et al. (vLLM / PagedAttention): three types of KV fragmentation, OS-style block tables, and copy-on-write sharing.",
+      "segment_id": "L21.S08",
+      "order": 8,
+      "start_min": 36,
+      "tier": 5,
+      "prediction": {
+        "prompt_md": "Before reading vLLM: suppose a server pre-allocates contiguous KV buffers for max sequence length 8,192 for every incoming request, while the average request finishes at length 600. Roughly what percentage of KV-cache memory sits wasted, and how does PagedAttention fix it?",
+        "hint_md": "Compare allocated (8,192) vs actually used (600), and recall how OS virtual memory maps non-contiguous pages.",
+        "expected_key_idea_md": "Over 90% of reserved KV memory is wasted! PagedAttention breaks the KV cache into small fixed-size physical blocks (e.g. 16 tokens) allocated lazily on demand via a logical-to-physical block table—eliminating external fragmentation, bounding internal waste strictly below 1 block per request (measured at <4% on vLLM’s empirical serving workloads), and enabling copy-on-write prefix sharing."
+      },
+      "proposition_ids": [
+        "P-inf-paged-attention"
+      ]
+    },
+    {
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Virtual KV memory: block tables, fragmentation and copy-on-write",
+      "objective_ids": [
+        "L21.O3"
+      ],
+      "concept_ids": [
+        "inf.paged_attention_batching",
+        "inf.kv_cache"
+      ],
+      "content": {
+        "body_md": "**Block tables decouple logical token order from physical HBM layout.** Choose a fixed block (page) size `B_p` (typically 16 or 32 tokens) and allocate one flat pool `k_pool, v_pool` of shape `[num_blocks, B_p, n_kv, d_h]` per layer (sized to fill all HBM left after weights and activations).\n\n**Mapping a token slot.** Logical token `t` of sequence `s` lives at:\n\n- Logical block index: `lb = t // B_p`\n- Intra-block offset: `off = t % B_p`\n- Physical block id: `pb = block_tables[s, lb]`\n- Expected internal fragmentation: `(B_p − 1) ÷ 2` unused slots per sequence (only the tail block!). With `B_p = 16` and mean length `S = 512`, waste is `7.5 ÷ 512 ≈ 1.5%`, and **external fragmentation is zero** because every physical block has identical size.\n\n**Copy-on-write (CoW) for shared prefixes and `best-of-N` sampling.** Each physical block carries an integer `ref_count`. Forking a request (or matching a cached system-prompt prefix hash) simply copies block ids into the child's table and increments `ref_count` — zero bytes copied. When a sequence writes to a slot inside a block with `ref_count > 1`, the allocator grabs a fresh block, copies the existing tokens into it, decrements the old `ref_count`, and updates the child's table entry.\n\n**JAX gather prototype (single layer, one query per sequence):**\n\n```python\ndef gather_paged_kv(pool, block_table, seq_len):\n    # pool: [num_blocks, B_p, n_kv, d_h], block_table: [max_blocks]\n    # Returns [max_blocks * B_p, n_kv, d_h] plus boolean valid mask.\n    gathered = pool[block_table]                      # [max_blocks, B_p, n_kv, d_h]\n    flat = gathered.reshape((-1,) + pool.shape[2:])\n    valid = jnp.arange(flat.shape[0]) < seq_len\n    return flat, valid\n```\n\nIn production, a fused Pallas (TPU/GPU) or CUDA paged-attention kernel reads `pool[pb]` directly inside the tiled online-softmax loop (Lecture 10–11) so the gathered copy is never materialized in HBM. Also note the block-size trade-off: too small (`B_p = 1`) causes poor HBM coalescing and huge block tables; too large (`B_p = 256`) increases tail-block waste and slows CoW copies.",
+        "resource_ids": [
+          "R.arxiv.2309.06180",
+          "R.web.jax-ml-github-io-scaling-book-inference"
+        ]
+      },
+      "tutor_context": "PagedAttention mechanics: logical-to-physical addressing, fragmentation math (B_p - 1)/2, CoW refcounting, JAX gather prototype vs fused Pallas kernel.",
+      "segment_id": "L21.S09",
+      "order": 9,
+      "start_min": 39,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: KV cache bytes, roofline and paging",
+      "objective_ids": [
+        "L21.O1",
+        "L21.O2",
+        "L21.O3"
+      ],
+      "concept_ids": [
+        "inf.kv_cache",
+        "sys.roofline_model",
+        "inf.paged_attention_batching"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L21.Q01",
+          "L21.Q02",
+          "L21.Q03"
+        ]
+      },
+      "tutor_context": "Per-chip KV capacity, GQA decode intensity and a remedial roofline calculation.",
+      "segment_id": "L21.S10",
+      "order": 10,
+      "start_min": 44,
+      "tier": 5
+    },
+    {
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 2: paged KV block allocator and paged attention",
+      "objective_ids": [
+        "L21.O3"
+      ],
+      "concept_ids": [
+        "inf.paged_attention_batching",
+        "inf.kv_cache"
+      ],
+      "content": {
+        "exercise_id": "L21.EX2"
+      },
+      "tutor_context": "Trace a 20-token fork with 16-token blocks and one child append. Required: BlockAllocator, append_slot, fork_sequence_cow, paged_attention_step, internal_fragmentation_ratio. Optional: prefix_hash_reuse.",
+      "segment_id": "L21.S11",
+      "order": 11,
+      "start_min": 47,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: stand up, then check one assumption",
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. Before stepping back in, ask yourself: why does increasing batch size from 1 to 128 speed up FFN layers by ~128× in throughput while barely changing decode-attention arithmetic intensity?"
+      },
+      "tutor_context": "Mid-lecture break after KV cache and PagedAttention.",
+      "segment_id": "L21.S12",
+      "order": 12,
+      "start_min": 59,
+      "tier": 5
+    },
+    {
+      "duration_min": 5,
+      "kind": "video",
+      "title": "How to reduce LLM latency: prefill, decode and disaggregation",
+      "objective_ids": [
+        "L21.O3",
+        "L21.O2"
+      ],
+      "concept_ids": [
+        "inf.paged_attention_batching",
+        "inf.kv_cache"
+      ],
+      "content": {
+        "media_id": "L21.V3",
+        "start_s": 240,
+        "end_s": 540,
+        "notes_md": "Watch 4:00–9:00 ('Prefill' at 4:00, 'Decode' at 5:34, and the start of 'Measuring prefill and decode' at 7:12). Separate time to first token from time between tokens, and predict what happens to each when a long prompt arrives during a batch of short decodes."
+      },
+      "tutor_context": "Opening of Hamel Husain latency session covering prefill/decode separation and disaggregated serving.",
+      "segment_id": "L21.S13",
+      "order": 13,
+      "start_min": 62,
+      "tier": 5
+    },
+    {
+      "duration_min": 6,
+      "kind": "reading",
+      "title": "Continuous batching, chunked prefill and prefill/decode disaggregation",
+      "objective_ids": [
+        "L21.O3",
+        "L21.O2"
+      ],
+      "concept_ids": [
+        "inf.paged_attention_batching",
+        "inf.kv_cache",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "body_md": "**Static batching strands chips on the longest output in the batch.** If a batch of 8 requests finishes in lengths `[12, 19, 25, 31, 44, 60, 88, 512]`, static batching holds all 7 finished slots idle for 424+ steps (and delays newly arrived requests until step 512). With **continuous (iteration-level) batching**, the scheduler runs at *every single decode step*: finished sequences immediately release their physical KV blocks, and waiting requests slot straight in.\n\n**The prefill–decode interference problem.** Suppose 64 sequences are decoding (1 token each, 64 tokens total) and one new request arrives with a 4,096-token prompt:\n\n- **Prefill-prioritizing:** runs the 4,096-token prefill right away. All 64 active users suffer a massive ITL spike (head-of-line blocking) while waiting for the prefill to finish.\n- **Decode-prioritizing:** waits until active decodes drain. New requests suffer terrible TTFT.\n- **Chunked prefill (piggybacking):** slice the 4,096-token prompt into fixed chunks (e.g., 512 tokens) and enforce a **token budget** per iteration (say 576 total tokens = 64 decode tokens + 512 prefill tokens). Both workloads share one weight read. But the H100 bf16 linear-layer roofline leaves room for only `B_crit − 64 ≈ 295 − 64 = 231` prefill tokens before compute takes over. At 576 tokens the modeled step takes `576/295 ≈ 1.95×` as long as decode alone. That is roughly twice the ITL, still far less disruptive than processing all 4,096 tokens at once. Real attention and scheduling costs can further reduce this budget.\n\n**Prefill/decode disaggregation.** When prompts are huge (e.g., 32k–128k tokens), even chunked prefill couples two workloads that want different parallelism: prefill wants low latency and high compute utilization (small TP, small batch), while decode wants huge aggregate HBM bandwidth and capacity (larger TP or DP-with-large-batch). Disaggregated serving dedicates separate **prefill replicas** and **decode replicas**, transferring each request's newly built KV cache over high-speed ICI/InfiniBand when prefill completes. Check the transfer cost: transferring 320 KiB/token × 8,192 tokens = 2.5 GiB (2.68 GB) over a 400 Gb/s link (50 GB/s) takes at least `2.68 ÷ 50 ≈ 0.054 s` (≈ 54 ms). Include protocol overhead and contention when deciding if separate replicas help.\n\n**Preemption under memory pressure.** Because paged blocks are allocated lazily one page at a time, all active requests can grow simultaneously and exhaust the pool. The scheduler must either **recompute** (evict the victim's blocks and re-prefill it later when space returns) or **swap** (copy its KV blocks to host CPU DRAM over PCIe). Compare `recompute_time` vs `swap_time = kv_bytes ÷ pcie_bw` to pick the cheaper policy for each model and context length.\n\n**2027 Research-Engineer Callout — Serving Goodput Under Joint TTFT/TPOT SLOs:** Peak aggregate tokens/sec is a vanity metric if p99 latency blows past your product SLA. Production serving teams optimize **SLO goodput**: the maximum request rate (or tokens/sec per chip) where *both* p95/p99 TTFT and p95/p99 ITL/TPOT stay under target SLOs (e.g. `TTFT ≤ 500 ms` and `ITL ≤ 30 ms`). Prefill/decode disaggregation—routing long prompts to compute-tuned prefill pools and streaming KV blocks to decode pools—protects decode SLO goodput from bursty long-context prefills.",
+        "resource_ids": [
+          "R.web.jax-ml-github-io-scaling-book-applied-inference",
+          "R.web.oreilly-com-library-view-ai-engineering-9781098166298"
+        ]
+      },
+      "tutor_context": "Continuous batching, prefill-decode interference, chunked prefill token budget, disaggregated serving KV transfer cost, and preemption (recompute vs swap).",
+      "segment_id": "L21.S14",
+      "order": 14,
+      "start_min": 67,
+      "tier": 5,
+      "proposition_ids": [
+        "P-inf-continuous-batching"
+      ]
+    },
+    {
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 3: iteration-level continuous-batching scheduler",
+      "objective_ids": [
+        "L21.O3"
+      ],
+      "concept_ids": [
+        "inf.paged_attention_batching"
+      ],
+      "content": {
+        "exercise_id": "L21.EX3"
+      },
+      "tutor_context": "Schedule one iteration with two decodes and a partially filled prompt. Required: RequestState, ContinuousBatcher, schedule_step, simulate_workload. Optional: compare_swap_vs_recompute.",
+      "segment_id": "L21.S15",
+      "order": 15,
+      "start_min": 73,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: Efficiently Scaling Transformer Inference (Pope et al.)",
+      "objective_ids": [
+        "L21.O4"
+      ],
+      "concept_ids": [
+        "inf.partitioning_pope"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§2–§4):** serving a 540B-parameter Transformer within tight human-facing latency budgets (e.g., 10–30 ms/token) cannot rely on training's 1D data/tensor layouts alone. The paper develops a unified analytical latency-and-MFU model across four families of weight and activation sharding — 1D and 2D, weight-gathered versus weight-stationary — accounting for HBM bandwidth, inter-chip interconnect (ICI) bandwidth, and collective hop latency. At low batch size, **2D weight-stationary** partitioning minimizes total latency because every chip keeps its weight shard resident and communicates only tiny activation slices along two mesh axes. Combined with multiquery attention (to shrink the KV cache) and careful int8/bf16 sizing, the authors trace a Pareto frontier of MFU (cost efficiency) versus per-token latency across TPU v4 slices.\n\n**Why it matters here:** there is no single 'best' sharding — the winner is determined by where your target `(batch, seq_len, latency_SLO)` sits relative to HBM bandwidth, ICI bandwidth, and KV-cache capacity.",
+        "attribution": "Pope, Douglas, Chowdhery, Devlin, Bradbury, Levskaya, Heek, Xiao, Agrawal & Dean, Efficiently Scaling Transformer Inference, arXiv:2211.05102, §2–§4. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2211.05102",
+        "section": "§2 Inference Cost Tradeoffs, §3 Partitioning for inference efficiency & §4 Case Study for PaLM Models"
+      },
+      "tutor_context": "Paraphrased summary of Pope et al. (2022): 1D/2D weight-stationary vs weight-gathered inference partitioning, latency vs MFU Pareto frontier.",
+      "segment_id": "L21.S16",
+      "order": 16,
+      "start_min": 86,
+      "tier": 5,
+      "prediction": {
+        "prompt_md": "Before reading Pope et al.: if you move a batch-1 70B decode job from 1 hypothetical chip (3 TB/s HBM) to 8 chips (8 × 3 = 24 TB/s aggregate HBM) using 8-way tensor parallelism, roughly what happens to decode latency—and why does it eventually stop speeding up as you scale to 128 chips?",
+        "hint_md": "Compare shrinking per-chip weight-read time (∝ 1/N) against AllReduce latency and bandwidth overhead across N chips.",
+        "expected_key_idea_md": "Latency drops sharply (~up to 8× minus collective overhead) because each chip only reads 1/8 of the weights in parallel. Beyond a point (e.g. 32–128 chips), per-chip weight slices get tiny, so fixed-latency AllReduce hops (2 per layer) and interconnect bandwidth dominate instead of HBM reads—causing diminishing or negative returns."
+      },
+      "proposition_ids": [
+        "P-inf-pope-partitioning"
+      ]
+    },
+    {
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Choosing an inference partitioning layout in JAX",
+      "objective_ids": [
+        "L21.O4"
+      ],
+      "concept_ids": [
+        "inf.partitioning_pope",
+        "dist.tensor_parallel",
+        "dist.sharding_collectives"
+      ],
+      "content": {
+        "body_md": "**Multi-chip inference adds a third roofline wall: interconnect communication `T_comms`.** Recall from Lecture 14 that Megatron-style **1D weight-stationary tensor parallelism** shards `W_in` column-wise (`[D, F/X]`) and `W_out` row-wise (`[F/X, D]`) over `X` chips, requiring **one AllReduce of `[B, D]`** after attention and **one AllReduce of `[B, D]`** after the MLP (2 AllReduces per layer).\n\n**Comparing the four Pope et al. layouts over `N = X · Y` chips (decode, single token/seq):**\n\n- **1D weight-stationary (`X` = TP):** weights stay put (`2·P/X` bytes/chip). Ring AllReduce of `[B, D]` transfers `2 · (X − 1)/X · B · D · b` bytes (bidirectional), twice per layer. Latency drops almost linearly with `X` until `T_comms` (bandwidth + per-hop latency) overtakes `T_hbm = 2·P / (X · BW_hbm)`. **Best for:** small-to-medium `X` and low-latency decode.\n- **2D weight-stationary (`X × Y` mesh):** weights are sharded across *both* axes (`[D/X, F/Y]`), while activations are replicated/sharded along only one axis (`[B, D/X]` or `[B, F/Y]`). Per-chip communication scales with `1/Y` or `1/X` instead of keeping full `D` traffic on one axis, plus latency hops shrink from `O(X·Y)` to `O(X + Y)` on a 2D torus. **Best for:** ultra-low-latency serving of huge models across 64+ chips.\n- **1D/2D weight-gathered (FSDP-style):** like training ZeRO-3, weights are AllGathered on the fly (`2·P · (N−1)/N` bytes/chip), while activations stay batch-sharded (`[B/N, D]`). Terrible at small batch (ICI is slower than HBM), competitive only at *very large* batch sizes when AllGathering weights overlaps with massive compute or when pure **data parallelism** (replica-per-TP-group) cannot fit the KV cache.\n- **Pipeline parallelism (PP):** splits layers across `Z` stages, sending only one `[B, D]` micro-batch activation between stages — negligible ICI bandwidth, so it can even cross slower scale-out links — at the cost of no single-request latency reduction (and a small pipeline bubble if micro-batches are uneven).\n\n**The GQA KV-cache replication trap.** Shard `K` and `V` along `n_kv` across the TP axis `X`. If Llama 3-70B has `n_kv = 8` and you run `X = 8`, each chip holds 1 KV head and 8 query heads — zero duplication! If you push `X = 16`, there are only 8 KV heads, so with whole-head local attention and no cross-chip KV exchange **every KV head must be duplicated across 2 chips**, doubling total KV HBM usage and eliminating KV-bandwidth scaling beyond `X = 8`. (For `X > n_kv`, switch the extra chips to **data-parallel batching** `(DP=2, TP=8)` or **context-parallel KV sharding** for ultra-long prompts.)\n\n**Expressing 1D TP + DP serving in JAX `NamedSharding`:**\n\n```python\nfrom jax.sharding import NamedSharding, PartitionSpec as P\n\ndef serving_shardings(dp: int, tp: int, n_kv: int):\n    if min(dp, tp, n_kv) < 1 or n_kv % tp != 0:\n        raise ValueError('Whole KV heads must divide evenly over TP')\n    shape = (dp, tp)\n    mesh = jax.make_mesh(shape, ('dp', 'tp'),\n                         axis_types=(jax.sharding.AxisType.Auto,) * len(shape))\n    kv = NamedSharding(mesh, P(None, 'dp', None, 'tp', None))\n    return mesh, {\n        'w_in': NamedSharding(mesh, P(None, 'tp')),   # one layer [D, F]\n        'w_out': NamedSharding(mesh, P('tp', None)),  # one layer [F, D]\n        'kv_cache': KVCache(kv, kv, NamedSharding(mesh, P())),\n        'x': NamedSharding(mesh, P('dp', None)),      # [B, D]\n    }\n```\n\nThis no-replication example uses the `KVCache` structure above. Shard K and V as `[L, B, T, Hkv, d]` and replicate the scalar cursor. Require `Hkv % tp == 0`, a batch divisible by `dp`, and feature and query-head counts divisible by `tp`. Request Auto explicitly: `jax.make_mesh` defaults to Explicit in JAX 0.9+. Inspect compiled HLO for inserted gathers and reductions; check overlap in a trace.\n\nAlways include per-hop collective latency `α_hop` when sweeping `X` at `B = 1`! At `B = 1, D = 8192, b = 2`, a single `[1, 8192]` activation is only 16 KiB — so small that link *latency* (a few microseconds per hop), not link *bandwidth*, dictates the AllReduce floor.",
+        "resource_ids": [
+          "R.arxiv.2211.05102",
+          "R.web.jax-ml-github-io-scaling-book-applied-inference",
+          "R.web.docs-jax-dev-en-latest-sharding-html"
+        ]
+      },
+      "tutor_context": "Pope et al. partitioning layouts (1D/2D weight-stationary, weight-gathered, PP), GQA KV-cache replication when TP > n_kv, per-hop latency floor at B=1, and JAX NamedSharding.",
+      "segment_id": "L21.S17",
+      "order": 17,
+      "start_min": 89,
+      "tier": 5
+    },
+    {
+      "segment_id": "L21.S18",
+      "order": 18,
+      "start_min": 94,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: Prefill vs decode on the roofline and PagedAttention KV blocks",
+      "tier": 5,
+      "objective_ids": [
+        "L21.O4"
+      ],
+      "concept_ids": [
+        "inf.partitioning_pope",
+        "dist.tensor_parallel",
+        "dist.sharding_collectives"
+      ],
+      "content": {
+        "media_id": "L21.M1",
+        "notes_md": "Watch this narrated animation (50s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L21: Prefill vs decode on the roofline and PagedAttention KV blocks."
+    },
+    {
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check: batching, preemption and partitioning",
+      "objective_ids": [
+        "L21.O3",
+        "L21.O4"
+      ],
+      "concept_ids": [
+        "inf.paged_attention_batching",
+        "inf.partitioning_pope",
+        "tfm.self_attention"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L21.Q04",
+          "L21.Q05",
+          "L21.Q06"
+        ]
+      },
+      "tutor_context": "Second check-in: chunked prefill intuition, GQA KV replication when TP > n_kv, plus remedial self-attention KV independence question if needed.",
+      "segment_id": "L21.S19",
+      "order": 19,
+      "start_min": 96,
+      "tier": 5
+    },
+    {
+      "duration_min": 11,
+      "kind": "exercise",
+      "title": "Exercise 4: inference partitioning and Pareto latency/cost analyzer",
+      "objective_ids": [
+        "L21.O4",
+        "L21.O2"
+      ],
+      "concept_ids": [
+        "inf.partitioning_pope",
+        "dist.tensor_parallel",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "exercise_id": "L21.EX4"
+      },
+      "tutor_context": "Calculate one ring latency and check one layout against chip capacity. Required: allreduce_time_s, layout_1d_ws_decode, layout_2d_ws_decode, pareto_frontier. Optional: recommend_dp_tp_grid.",
+      "segment_id": "L21.S20",
+      "order": 20,
+      "start_min": 99,
+      "tier": 5
+    },
+    {
+      "duration_min": 2,
+      "kind": "paper",
+      "title": "Paper: Grouped-Query Attention for fast decoding (Ainslie et al.)",
+      "objective_ids": [
+        "L21.O1",
+        "L21.O2"
+      ],
+      "concept_ids": [
+        "tfm.swiglu_gqa",
+        "inf.kv_cache"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§2–§3):** multi-head attention (MHA) offers strong quality but saturates memory bandwidth during incremental decoding because every query head maintains its own KV cache. Multi-query attention (MQA) shares one KV head across all queries, slashing KV traffic by `n_q×` at the cost of slight quality degradation and occasional training instability. Grouped-query attention (GQA-`G`) shares one KV head across each of `G` query-head groups, achieving quality close to MHA while matching MQA-like decoding speed — and existing MHA checkpoints can be uptrained into GQA by mean-pooling KV projection heads over a small fraction of original pretraining compute.\n\n**Why it matters here:** choosing `G = n_kv` directly sets your decode-attention arithmetic intensity (`n_q ÷ G`), your per-token KV bytes, and the maximum non-replicating TP degree.",
+        "attribution": "Ainslie, Lee-Thorp, de Jong, Zemlyanskiy, Lebrón & Sanghai, GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints, arXiv:2305.13245, §2–§3. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2305.13245",
+        "section": "§2 Method & §3 Experiments"
+      },
+      "tutor_context": "Paraphrased GQA paper tying G = n_kv back to KV-cache bandwidth, attention intensity, and TP sharding.",
+      "segment_id": "L21.S21",
+      "order": 21,
+      "start_min": 110,
+      "tier": 5
+    },
+    {
+      "duration_min": 5,
+      "kind": "quiz",
+      "title": "Exit check: end-to-end serving arithmetic",
+      "objective_ids": [
+        "L21.O1",
+        "L21.O2",
+        "L21.O3",
+        "L21.O4"
+      ],
+      "concept_ids": [
+        "inf.kv_cache",
+        "inf.paged_attention_batching",
+        "inf.partitioning_pope"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L21.Q07",
+          "L21.Q08",
+          "L21.Q09",
+          "L21.Q10"
+        ]
+      },
+      "tutor_context": "Check copy-on-write at a fork and fixed-shape `lax.dynamic_update_slice` across jitted calls. Stretch: capacity-limited batch size and 1D versus 2D partitioning.",
+      "segment_id": "L21.S22",
+      "order": 22,
+      "start_min": 112,
+      "tier": 5
+    },
+    {
+      "duration_min": 3,
+      "kind": "recap",
+      "title": "Recap and the bridge to Lecture 22",
+      "objective_ids": [
+        "L21.O1",
+        "L21.O2",
+        "L21.O3",
+        "L21.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**What you can now do.**\n\n- Size any model's KV cache from `2 · L · B · T · n_kv · d_h · b` and implement a static-shape JAX cache with `lax.dynamic_update_slice` (rotating K but not V).\n- Predict TTFT, ITL, throughput, and critical batch size `B_crit = C_peak ÷ BW` from the roofline, and explain why decode attention stays bounded at `n_q ÷ n_kv` FLOPs/byte.\n- Reduce KV fragmentation with PagedAttention block tables and copy-on-write, and limit idle slots with iteration-level continuous batching and chunked prefill.\n- Compare 1D/2D weight-stationary, weight-gathered, and pipeline/data-parallel serving layouts on the latency-versus-cost Pareto frontier, avoiding KV replication when `TP > n_kv`.\n\n**Before Lecture 22.** Read *All About Transformer Inference* and skim *Serving LLaMA 3-70B on TPUs* in the JAX Scaling Book.\n\n**Next: Lecture 22** attacks the single-request decode bottleneck you just proved exists when `B < B_crit`: **speculative decoding** uses that idle compute headroom to verify `γ` draft tokens per target weight read without altering the output distribution, and **quantization** shrinks the bytes per weight and KV entry directly."
+      },
+      "tutor_context": "Recap of L21 objectives and handoff to L22 (speculative decoding and quantization).",
+      "segment_id": "L21.S23",
+      "order": 23,
+      "start_min": 117,
+      "tier": 5
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L21.M1",
+      "kind": "manim",
+      "title": "Prefill vs decode on the roofline and PagedAttention KV blocks",
+      "file": "lecture_21/l21_prefill_decode_roofline.mp4",
+      "duration_s": 50,
+      "alt": "Narrated Manim animation: Prefill vs decode on the roofline and PagedAttention KV blocks.",
+      "bytes": 1027790,
+      "chapters": [
+        {
+          "t_s": 1,
+          "title": "1. Compute-Bound Prefill GEMM (TTFT)"
+        },
+        {
+          "t_s": 16,
+          "title": "2. Memory-Bound Decode GEMV (ITL) & Critical Batch"
+        },
+        {
+          "t_s": 33,
+          "title": "3. PagedAttention Non-Contiguous KV Blocks"
+        }
+      ],
+      "transcript_md": "Serving a language model has two completely different phases on the hardware roofline. Prefill processes all prompt tokens together in dense matrix multiplications, saturating tensor cores cleanly to set time-to-first-token latency. Autoregressive decode generates just one token per sequence at a time. At batch size one, every step streams all model weights from H-B-M for tiny arithmetic intensity, starving compute and pinning inter-token latency. Growing the batch climbs the memory-bandwidth slope toward the critical batch size near the ridge point. PagedAttention eliminates K-V cache fragmentation using non-contiguous blocks, letting continuous batching pack far more active requests onto every chip."
+    },
+    {
+      "media_id": "L21.M2",
+      "kind": "diagram",
+      "title": "Prefill, decode & PagedAttention KV cache",
+      "file": "lecture_21/l21_prefill_decode_paged_kv.png",
+      "alt": "Technical architecture diagram: Prefill, decode & PagedAttention KV cache.",
+      "bytes": 1047593
+    },
+    {
+      "media_id": "L21.V1",
+      "kind": "youtube",
+      "title": "How GPT, Claude, and Gemini are actually trained and served – Reiner Pope",
+      "youtube_id": "xmkSf5IS-zw",
+      "url": "https://www.youtube.com/watch?v=xmkSf5IS-zw",
+      "resource_id": "R.yt.xmkSf5IS-zw",
+      "start_s": 0,
+      "end_s": 300,
+      "window_verified": true,
+      "chapters": [
+        {
+          "t_s": 0,
+          "title": "How batch size affects token cost and speed"
+        },
+        {
+          "t_s": 5572,
+          "title": "Deducing long context memory costs from API pricing"
+        }
+      ],
+      "speaker": "Reiner Pope (with Dwarkesh Patel)",
+      "alt": "Reiner Pope discussing rooflines, KV-cache memory arithmetic, prefill vs decode, and interconnects for serving frontier LLMs."
+    },
+    {
+      "media_id": "L21.V2",
+      "kind": "youtube",
+      "title": "Lecture 22: Hacker's Guide to Speculative Decoding in VLLM",
+      "youtube_id": "9wNAgpX6z_4",
+      "url": "https://www.youtube.com/watch?v=9wNAgpX6z_4",
+      "resource_id": "R.yt.9wNAgpX6z_4",
+      "start_s": 0,
+      "end_s": 300,
+      "window_verified": false,
+      "chapters": [],
+      "speaker": "Cade Daniel (GPU MODE)",
+      "alt": "A vLLM contributor explains the interaction of continuous batching and speculative decoding."
+    },
+    {
+      "media_id": "L21.V3",
+      "kind": "youtube",
+      "title": "How to Reduce LLM Latency",
+      "youtube_id": "CKamabikBNs",
+      "url": "https://www.youtube.com/watch?v=CKamabikBNs",
+      "resource_id": "R.yt.CKamabikBNs",
+      "start_s": 240,
+      "end_s": 540,
+      "window_verified": true,
+      "chapters": [
+        {
+          "t_s": 240,
+          "title": "Prefill: reading your prompt all at once"
+        },
+        {
+          "t_s": 334,
+          "title": "Decode: writing one token at a time"
+        },
+        {
+          "t_s": 432,
+          "title": "Measuring prefill and decode in a notebook"
+        }
+      ],
+      "speaker": "Hamel Husain & guest",
+      "alt": "Session on reducing LLM serving latency via prefill/decode separation and disaggregated serving."
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-inference",
+      "kind": "book",
+      "title": "All About Transformer Inference",
+      "url": "https://jax-ml.github.io/scaling-book/inference/",
+      "verified": true,
+      "note": "Primary reading: roofline equations for prefill and decode, KV-cache bytes, and serving bottlenecks."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-applied-inference",
+      "kind": "book",
+      "title": "Serving LLaMA 3-70B on TPUs",
+      "url": "https://jax-ml.github.io/scaling-book/applied-inference/",
+      "verified": true,
+      "note": "Worked multi-chip serving case study with real latency, throughput, and GQA KV-sharding numbers."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-roofline",
+      "kind": "book",
+      "title": "Intro to Rooflines (All About Rooflines)",
+      "url": "https://jax-ml.github.io/scaling-book/roofline/",
+      "verified": true,
+      "note": "Reference for ridge points and arithmetic intensity."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-transformers",
+      "kind": "book",
+      "title": "Transformers (How to Scale Your Model)",
+      "url": "https://jax-ml.github.io/scaling-book/transformers/",
+      "verified": true,
+      "note": "Exact parameter, FLOP, and KV-cache formulas for decoder-only Transformers."
+    },
+    {
+      "resource_id": "R.arxiv.2211.05102",
+      "kind": "paper",
+      "title": "Efficiently Scaling Transformer Inference",
+      "url": "https://arxiv.org/abs/2211.05102",
+      "verified": true,
+      "authors": "Pope et al.",
+      "year": 2022,
+      "note": "1D/2D weight-stationary vs weight-gathered partitioning and latency-vs-MFU Pareto analysis."
+    },
+    {
+      "resource_id": "R.arxiv.2309.06180",
+      "kind": "paper",
+      "title": "Efficient Memory Management for Large Language Model Serving with PagedAttention (vLLM)",
+      "url": "https://arxiv.org/abs/2309.06180",
+      "verified": true,
+      "authors": "Kwon et al.",
+      "year": 2023,
+      "note": "Block-table virtual KV memory, fragmentation analysis, and copy-on-write sharing."
+    },
+    {
+      "resource_id": "R.arxiv.2305.13245",
+      "kind": "paper",
+      "title": "GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints",
+      "url": "https://arxiv.org/abs/2305.13245",
+      "verified": true,
+      "authors": "Ainslie et al.",
+      "year": 2023,
+      "note": "Grouped-query attention for reducing KV-cache size and raising decode attention intensity."
+    },
+    {
+      "resource_id": "R.arxiv.1911.02150",
+      "kind": "paper",
+      "title": "Fast Transformer Decoding: One Write-Head is All You Need (MQA)",
+      "url": "https://arxiv.org/abs/1911.02150",
+      "verified": true,
+      "authors": "Noam Shazeer",
+      "year": 2019,
+      "note": "Optional: the original single-KV-head proposal motivating GQA."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-sharding-html",
+      "kind": "doc",
+      "title": "JAX Distributed Arrays & Automatic Sharding",
+      "url": "https://docs.jax.dev/en/latest/sharding.html",
+      "verified": true,
+      "note": "NamedSharding and PartitionSpec reference for EX4."
+    },
+    {
+      "resource_id": "R.web.oreilly-com-library-view-ai-engineering-9781098166298",
+      "kind": "book",
+      "title": "AI Engineering: Building Applications with Foundation Models",
+      "url": "https://www.oreilly.com/library/view/ai-engineering/9781098166298/",
+      "verified": true,
+      "authors": "Chip Huyen",
+      "note": "Ch 9: Inference Optimization (TTFT, TPOT, batching, and serving trade-offs)."
+    },
+    {
+      "resource_id": "R.yt.xmkSf5IS-zw",
+      "kind": "video",
+      "title": "How GPT, Claude, and Gemini are actually trained and served – Reiner Pope",
+      "url": "https://www.youtube.com/watch?v=xmkSf5IS-zw",
+      "verified": true,
+      "authors": "Reiner Pope (with Dwarkesh Patel)",
+      "year": 2026,
+      "youtube_id": "xmkSf5IS-zw"
+    },
+    {
+      "resource_id": "R.yt.9wNAgpX6z_4",
+      "kind": "video",
+      "title": "Lecture 22: Hacker's Guide to Speculative Decoding in VLLM",
+      "url": "https://www.youtube.com/watch?v=9wNAgpX6z_4",
+      "verified": true,
+      "authors": "Cade Daniel (GPU MODE)",
+      "youtube_id": "9wNAgpX6z_4",
+      "note": "A vLLM contributor explains the interaction of continuous batching and speculative decoding."
+    },
+    {
+      "resource_id": "R.yt.CKamabikBNs",
+      "kind": "video",
+      "title": "How to Reduce LLM Latency",
+      "url": "https://www.youtube.com/watch?v=CKamabikBNs",
+      "verified": true,
+      "authors": "Hamel Husain & guest",
+      "year": 2026,
+      "youtube_id": "CKamabikBNs"
+    },
+    {
+      "resource_id": "R.yt.Mn_9W1nCFLo",
+      "kind": "video",
+      "title": "LLaMA explained: KV-Cache, Rotary Positional Embedding, RMS Norm, Grouped Query Attention, SwiGLU",
+      "url": "https://www.youtube.com/watch?v=Mn_9W1nCFLo",
+      "verified": true,
+      "authors": "Umar Jamil",
+      "year": 2023,
+      "youtube_id": "Mn_9W1nCFLo",
+      "note": "Optional walkthrough of KV caching with GQA and RoPE."
+    },
+    {
+      "resource_id": "R.web.cs336-playlist",
+      "kind": "doc",
+      "title": "Stanford CS336 Spring 2025 Official YouTube Playlist (Stanford Online)",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_",
+      "verified": true,
+      "note": "Optional companion: the official Stanford CS336 lecture series."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L21.EX1",
+      "title": "Static-shape KV cache and inference roofline",
+      "objective_ids": [
+        "L21.O1",
+        "L21.O2"
+      ],
+      "concept_ids": [
+        "inf.kv_cache",
+        "sys.roofline_model",
+        "jax.pytrees"
+      ],
+      "est_min": 13,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "KvCacheTest",
+      "functions": [
+        "init_kv_cache",
+        "update_kv_cache",
+        "cached_forward_step",
+        "kv_cache_bytes",
+        "decode_step_roofline"
+      ],
+      "stretch_functions": [
+        "prefill_then_decode_trace_count"
+      ],
+      "brief_md": "**In class (13 min):** Start with `kv_cache_bytes` and `update_kv_cache`. Check the byte formula and trace a one-token write through two layers.\n\n**Homework (budget 15 min):** Implement the full cached step and roofline calculator. This is a first pass; allow additional time for testing and integration. Stretch work is optional.\n\nAdd a pure, static-shape KV cache to `nanolm` and verify both numerical exactness and roofline scaling.\n\n- `init_kv_cache(cfg, batch_size, max_len, dtype=jnp.bfloat16)`: return a `KVCache(k, v, pos)` NamedTuple with `k, v` shaped `[L, B, max_len, n_kv, d_h]` and scalar int32 `pos = 0`.\n- `update_kv_cache(cache, layer_idx, k_new, v_new)`: write `k_new` (already RoPE-rotated) and `v_new` (never rotated) into one layer at `cache.pos` with `jax.lax.dynamic_update_slice`. Return the updated cache without advancing the shared cursor.\n- `cached_forward_step(params, token_ids, cache, cfg)`: support both multi-token prefill (`step_len = S_p`) and single-token decode (`step_len = 1`) with row `i` attending to keys `0..pos+i`. Return `(logits, cache_out)` with the cursor advanced by `step_len` once after all layers. Must match the uncached L07 forward logits to `1e-4` in float32.\n- `kv_cache_bytes(batch_size, seq_len, n_layers, n_kv_heads, head_dim, bytes_per_elem=2)`: reuse the exact integer count from L07.EX4.\n- `decode_step_roofline(n_params, n_layers, n_q, n_kv, d_head, batch, seq_len, peak_flops, hbm_bw, bytes_per_elem=2)`: return `(t_math_s, t_hbm_s, itl_s, tok_per_s, b_crit)`.",
+      "hints_md": "- Apply RoPE using `positions = cache.pos + jnp.arange(step_len)` *before* inserting `k_new`.\n- For GQA, repeat or reshape `K` and `V` along the head axis (`g = n_q // n_kv`) inside attention, never inside the stored cache.\n- Sanity check: for Llama 3-70B (`L=80, n_kv=8, d_h=128, b=2, B=1, S=1`), `kv_cache_bytes` = 327,680 bytes.",
+      "done_when_md": "`KvCacheTest` passes against your code (`LAB_STARTER=1`): Verify `kv_cache_bytes(1, 1, 80, 8, 128) == 327680`. With a float32 cache, compare prefill and 32 single-token steps against uncached logits to `1e-4`; confirm that the cursor advances once per token and the buffer shape never changes.",
+      "starter_file": "labs/lecture_21/exercises.py",
+      "test_file": "labs/lecture_21/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::KvCacheTest",
+      "test_command_cwd": "labs/lecture_21",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "KvCacheTest",
+      "target_module": "nanolm/serve/kv_cache.py"
+    },
+    {
+      "exercise_id": "L21.EX2",
+      "title": "Paged KV block table and copy-on-write attention",
+      "objective_ids": [
+        "L21.O3"
+      ],
+      "concept_ids": [
+        "inf.paged_attention_batching",
+        "inf.kv_cache"
+      ],
+      "est_min": 12,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "PagedAttentionTest",
+      "functions": [
+        "BlockAllocator",
+        "append_slot",
+        "fork_sequence_cow",
+        "paged_attention_step",
+        "internal_fragmentation_ratio"
+      ],
+      "stretch_functions": [
+        "prefix_hash_reuse"
+      ],
+      "brief_md": "**In class (12 min):** Start with `fork_sequence_cow` and `append_slot`. Trace a 20-token fork with 16-token blocks and one child append.\n\n**Homework (budget 15 min):** Complete the allocator and compare paged attention with dense attention. This is a first pass; allow additional time for testing and integration. Stretch work is optional.\n\nImplement virtual KV memory and verify paged attention matches contiguous cached attention.\n\n- `BlockAllocator(num_blocks, block_size)`: maintain a free stack, `ref_counts`, and per-sequence block tables.\n- `append_slot(seq_id)`: return `(phys_block, offset, copy_src_block)` for the next token. Allocate a fresh block when crossing a `block_size` boundary; if writing into a shared block (`ref_count > 1`), trigger copy-on-write and return `copy_src_block` so the pool can duplicate it.\n- `fork_sequence_cow(src_seq_id, dst_seq_id)`: share all physical block ids of `src_seq_id` and increment their `ref_counts`.\n- `paged_attention_step(q, k_pool, v_pool, block_table, seq_len)`: gather the sequence's active blocks, mask `idx >= seq_len`, and compute scaled dot-product attention.\n- `internal_fragmentation_ratio(seq_lens, block_size)`: return unused slots in allocated blocks divided by total allocated slots.",
+      "hints_md": "- Logical block `lb = seq_len // block_size`, offset `off = seq_len % block_size`.\n- On `free(seq_id)`, decrement `ref_count` for each block and push back to the free list *only* when it hits 0.\n- For `paged_attention_step`, `k_pool[block_table]` has static shape `[max_blocks, block_size, n_kv, d_h]` for clean `@jax.jit` compilation.",
+      "done_when_md": "`PagedAttentionTest` passes against your code (`LAB_STARTER=1`): On that fork, the first block stays shared and the child alone gets a new tail block. Verify the parent is unchanged, paged and contiguous float32 attention agree to `1e-5`, and freeing both sequences returns every block.",
+      "starter_file": "labs/lecture_21/exercises.py",
+      "test_file": "labs/lecture_21/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::PagedAttentionTest",
+      "test_command_cwd": "labs/lecture_21",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "PagedAttentionTest",
+      "target_module": "nanolm/serve/kv_cache.py"
+    },
+    {
+      "exercise_id": "L21.EX3",
+      "title": "Iteration-level continuous-batching scheduler",
+      "objective_ids": [
+        "L21.O3"
+      ],
+      "concept_ids": [
+        "inf.paged_attention_batching"
+      ],
+      "est_min": 13,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "ContinuousBatcherTest",
+      "functions": [
+        "RequestState",
+        "ContinuousBatcher",
+        "schedule_step",
+        "simulate_workload"
+      ],
+      "stretch_functions": [
+        "compare_swap_vs_recompute"
+      ],
+      "brief_md": "**In class (13 min):** Start with `schedule_step`. Schedule one iteration with two decodes and a partially filled prompt.\n\n**Homework (budget 15 min):** Run the scheduler on the same trace under both policies. This is a first pass; allow additional time for testing and integration. Stretch work is optional.\n\nBuild a discrete-time serving scheduler that combines continuous batching with chunked prefill and compare it against static batching.\n\n- `RequestState(req_id, arrival_step, prompt_len, output_len, prefilled=0, decoded=0)`.\n- `ContinuousBatcher(allocator, token_budget, max_batch)`: each `schedule_step(waiting, running)` returns `(scheduled_items, preempted_ids)` where every active decode consumes 1 token of `token_budget`, and leftover budget admits or advances prompt chunks.\n- If a running request needs a new KV block and `allocator.num_free == 0`, preempt the most recently admitted running request (LIFO), free its blocks, reset its `prefilled = 0` (recompute policy, keeping `decoded` tokens merged into its prompt to re-prefill), and push it back to the front of `waiting`.\n- `simulate_workload(requests, mode, ...)`: return mean TTFT, mean ITL, p99 ITL, and total output tokens per step for `mode` in `('static', 'continuous')`.",
+      "hints_md": "- Always reclaim finished sequences' blocks at the start of `schedule_step` before checking `num_free`.\n- Guard against starvation: never preempt a request if it is the *only* running request (unless the pool cannot fit even one sequence, in which case raise `ValueError`).\n- Test with heavy-tailed output lengths (e.g., 16 to 256 tokens) to see continuous batching's throughput jump.",
+      "done_when_md": "`ContinuousBatcherTest` passes against your code (`LAB_STARTER=1`): At budget 6, two active decodes leave at most four prompt tokens. Force preemption, verify no output is counted twice, and check that all blocks are free on completion. Report throughput and p99 ITL in steps for both policies.",
+      "starter_file": "labs/lecture_21/exercises.py",
+      "test_file": "labs/lecture_21/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::ContinuousBatcherTest",
+      "test_command_cwd": "labs/lecture_21",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "ContinuousBatcherTest",
+      "target_module": "nanolm/serve/batcher.py"
+    },
+    {
+      "exercise_id": "L21.EX4",
+      "title": "Inference partitioning and Pareto latency/cost analyzer",
+      "objective_ids": [
+        "L21.O4",
+        "L21.O2"
+      ],
+      "concept_ids": [
+        "inf.partitioning_pope",
+        "dist.tensor_parallel",
+        "sys.roofline_model"
+      ],
+      "est_min": 11,
+      "homework_min": 15,
+      "difficulty": "core",
+      "test_class": "PartitioningTest",
+      "functions": [
+        "allreduce_time_s",
+        "layout_1d_ws_decode",
+        "layout_2d_ws_decode",
+        "pareto_frontier"
+      ],
+      "stretch_functions": [
+        "recommend_dp_tp_grid"
+      ],
+      "brief_md": "**In class (11 min):** Start with `allreduce_time_s`. Calculate one ring latency and check one layout against chip capacity.\n\n**Homework (budget 15 min):** Sweep layouts and extract the non-dominated points. This is a first pass; allow additional time for testing and integration. `PartitioningTest` is part of the core test suite; only `recommend_dp_tp_grid` (`PartitioningStretchTest`) is optional stretch.\n\nImplement Pope et al.'s analytical decode cost model and extract the Pareto frontier of latency versus cost (chip-seconds per output token).\n\n- `allreduce_time_s(num_bytes, n_chips, ici_bw, hop_latency_s)`: bidirectional ring cost `2 · (n_chips − 1) / n_chips · (num_bytes / ici_bw) + 2 · (n_chips − 1) · hop_latency_s` (0 when `n_chips == 1`).\n- `layout_1d_ws_decode(model, hw, tp, dp, batch, seq_len)`: account for weight sharding `P / tp`, KV sharding along `n_kv` with replication factor `max(1, tp // n_kv)` (assuming power-of-2 divisibility), per-chip HBM capacity check, and `2 · L` AllReduces per step. Return `None` if OOM.\n- `layout_2d_ws_decode(model, hw, x, y, dp, batch, seq_len)`: weights split across `x · y`, activation AllGather/ReduceScatter along `x` (on `D`) and `y` (on `F`) with hop counts `x` and `y`.\n- `pareto_frontier(points)`: given `(itl_s, chip_sec_per_tok, config)`, return the non-dominated subset sorted by ascending `itl_s`.",
+      "hints_md": "- Cost efficiency `chip_sec_per_tok = (n_total_chips · itl_s) ÷ batch` (higher throughput per chip means lower cost).\n- Check HBM fit on each chip: `weights_per_chip + kv_per_chip <= hw.hbm_bytes`.\n- A point `a` dominates `b` iff `a.itl <= b.itl` and `a.cost <= b.cost` with at least one strict inequality.",
+      "done_when_md": "`PartitioningTest` passes against your code (`LAB_STARTER=1`): Check zero communication at TP=1, twice the aggregate KV bytes at TP=16 versus TP=8 for eight KV heads under whole-head replication, and rejection of an over-capacity layout. Confirm no retained point is dominated.",
+      "starter_file": "labs/lecture_21/exercises.py",
+      "test_file": "labs/lecture_21/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::PartitioningTest",
+      "test_command_cwd": "labs/lecture_21",
+      "starter_status": "bundled_runnable",
+      "suggested_test_class": "PartitioningTest",
+      "target_module": "nanolm/serve/partitioning.py"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L21.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L21.S10",
+      "objective_ids": [
+        "L21.O1"
+      ],
+      "concept_ids": [
+        "inf.kv_cache"
+      ],
+      "prompt": "A 32-layer GQA model stores eight KV heads of width 128 in bf16. With TP=4 and no replication, how many KV bytes per token does each chip store across all layers?",
+      "choices": [
+        "16 KiB per chip",
+        "32 KiB per chip",
+        "64 KiB per chip",
+        "128 KiB per chip"
+      ],
+      "answer_index": 1,
+      "explanation": "Each chip stores 8 ÷ 4 = 2 KV heads. Two arrays × 32 layers × 2 heads × 128 scalars × 2 bytes = 32,768 bytes, or 32 KiB.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L21.Q02",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L21.S10",
+      "objective_ids": [
+        "L21.O2"
+      ],
+      "concept_ids": [
+        "inf.kv_cache",
+        "sys.roofline_model",
+        "tfm.swiglu_gqa"
+      ],
+      "prompt": "During bf16 decode, a model uses GQA with n_q = 32 and n_kv = 4. Roughly what is the arithmetic intensity of attention (excluding QKV/O projections) as batch size B increases from 1 to 256?",
+      "choices": [
+        "It rises linearly from 1 to 256 FLOPs/byte",
+        "It stays near 1 FLOP/byte",
+        "It stays near 8 FLOPs/byte",
+        "It rises from 8 to 2,048 FLOPs/byte"
+      ],
+      "answer_index": 2,
+      "explanation": "Each sequence reads its own KV cache with zero cross-batch reuse, so B cancels: I_attn = n_q ÷ n_kv = 32 ÷ 4 = 8 FLOPs/byte.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L21.Q03",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L21.S10",
+      "objective_ids": [
+        "L21.O2"
+      ],
+      "concept_ids": [
+        "sys.roofline_model"
+      ],
+      "prompt": "An accelerator delivers 400 TFLOP/s peak bf16 compute and 2 TB/s HBM bandwidth. What is its ridge point, and is a 50-FLOP/byte kernel compute- or memory-bound?",
+      "choices": [
+        "200 FLOPs/byte; memory-bound",
+        "200 FLOPs/byte; compute-bound",
+        "800 FLOPs/byte; memory-bound",
+        "50 FLOPs/byte; exactly at the ridge"
+      ],
+      "answer_index": 0,
+      "explanation": "Ridge point = 400 ÷ 2 = 200 FLOPs/byte. Since 50 < 200, the kernel is memory-bandwidth-bound at 50 × 2 = 100 TFLOP/s.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L21.Q02"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "sys.roofline_model"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "sys.roofline_model",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L21.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L21.S19",
+      "objective_ids": [
+        "L21.O3"
+      ],
+      "concept_ids": [
+        "inf.paged_attention_batching"
+      ],
+      "prompt": "On an H100 with bf16 ridge 295 FLOPs/byte, how does adding a 512-token prefill chunk to 64 decodes affect ideal linear-layer time relative to decode alone? Ignore KV traffic.",
+      "choices": [
+        "About 1.95×: 576 tokens exceed the ridge",
+        "About 1×: all tokens reuse a single weight read",
+        "About 9×: time scales with the total token count",
+        "About 0.5×: prefill hides the decode arithmetic"
+      ],
+      "answer_index": 0,
+      "explanation": "The 64 decodes already pay for the weight read, leaving headroom for about 231 more tokens. The 576-token step is compute-bound: 576 ÷ 295 ≈ 1.95, roughly doubling modeled ITL.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L21.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L21.S19",
+      "objective_ids": [
+        "L21.O4"
+      ],
+      "concept_ids": [
+        "inf.partitioning_pope",
+        "dist.tensor_parallel"
+      ],
+      "prompt": "A model with n_kv = 8 KV heads is served using 1D tensor parallelism with TP = 16 (local whole KV heads, no cross-chip KV exchange). What happens to its KV cache across the 16 chips?",
+      "choices": [
+        "Each chip stores half of one KV head with zero duplication",
+        "Two chips store each KV head, doubling aggregate KV memory",
+        "The KV cache shrinks by 16× in total HBM across the slice",
+        "All 16 chips replicate the full FFN weights instead"
+      ],
+      "answer_index": 1,
+      "explanation": "Because TP = 16 > n_kv = 8, each KV head is shared by two chips, storing 2× as many total KV bytes across the slice.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L21.Q06",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L21.S19",
+      "objective_ids": [
+        "L21.O1"
+      ],
+      "concept_ids": [
+        "tfm.self_attention"
+      ],
+      "prompt": "Why does caching K and V from steps 0..t−1 remain exact when token t arrives in a causal decoder-only Transformer?",
+      "choices": [
+        "Because earlier keys are normalized to unit length",
+        "Causality hides token t from earlier positions",
+        "Because softmax ignores all tokens except token t−1",
+        "Because keys and values are identical across all layers"
+      ],
+      "answer_index": 1,
+      "explanation": "Under causal masking, hidden states at positions < t depend only on tokens ≤ that position, so their projected K and V never change.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L21.Q01"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "tfm.self_attention"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "tfm.self_attention",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L21.Q07",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L21.S22",
+      "objective_ids": [
+        "L21.O3"
+      ],
+      "concept_ids": [
+        "inf.paged_attention_batching"
+      ],
+      "prompt": "Under PagedAttention with block size B_p = 16, a sequence of length 20 is forked for parallel sampling, and the child appends token 21 (offset 4 of its second block). What happens?",
+      "choices": [
+        "Both blocks are immediately copied for the child",
+        "The child overwrites the parent's second block in place",
+        "Block 0 stays shared; the child copies block 1",
+        "The parent must be evicted and recomputed"
+      ],
+      "answer_index": 2,
+      "explanation": "Copy-on-write duplicates only the shared block being mutated (block 1); the untouched prefix block 0 remains shared with ref_count = 2.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L21.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L21.S22",
+      "objective_ids": [
+        "L21.O1"
+      ],
+      "concept_ids": [
+        "inf.kv_cache",
+        "jax.tracing_jit"
+      ],
+      "prompt": "A Python loop calls a jitted decode step separately for each token. Why prefer `lax.dynamic_update_slice` into a fixed cache over growing it with `jnp.concatenate`?",
+      "choices": [
+        "Concatenation forces a cast from bf16 to float32",
+        "Indexed writes rotate older keys into the new frame",
+        "Concatenation disables the compiled causal mask",
+        "Growing the cache shape forces new JIT specializations"
+      ],
+      "answer_index": 3,
+      "explanation": "JIT specializes to input shapes. Growing the cache triggers new compilations across calls. Inside a single `lax.scan`, changing the carry shape would instead be invalid.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L21.Q09",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L21.S22",
+      "objective_ids": [
+        "L21.O1",
+        "L21.O2"
+      ],
+      "concept_ids": [
+        "inf.kv_cache",
+        "sys.roofline_model"
+      ],
+      "prompt": "You have 40 GiB left for KV cache after loading weights, and KV cost is 256 KiB per token. Every request has length S = 8,192 (so 2 GiB/request). Ignoring activations, what is the maximum concurrent batch size?",
+      "choices": [
+        "8 requests",
+        "16 requests",
+        "40 requests",
+        "20 requests"
+      ],
+      "answer_index": 3,
+      "explanation": "8,192 × 256 KiB = 2,097,152 KiB = 2 GiB per request; 40 GiB ÷ 2 GiB = 20 concurrent requests before exhausting HBM.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L21.Q01"
+          },
+          {
+            "type": "correct",
+            "quiz_id": "L21.Q02"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L21.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L21.S22",
+      "objective_ids": [
+        "L21.O4"
+      ],
+      "concept_ids": [
+        "inf.partitioning_pope",
+        "dist.sharding_collectives"
+      ],
+      "prompt": "A 500B model decodes at B = 1 on 64 chips. In the ring latency model, why might an 8×8 weight-stationary layout beat one 64-chip ring?",
+      "choices": [
+        "The smaller rings remove all inter-chip reductions",
+        "Each chip keeps a complete copy of the layer weights",
+        "Size-8 collectives communicate 1/X or 1/Y activation shards",
+        "Both axes gather full activations over a 64-chip ring"
+      ],
+      "answer_index": 2,
+      "explanation": "Per-axis collectives span eight chips and communicate activation slices scaling as 1/X or 1/Y. Ring hops scale with X + Y rather than X·Y. The actual win depends on topology and message sizes.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L21.Q05"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for L21, computed with course.json gap_policy at the mastery prior (0.3). The sidecar recomputes every number.",
+    "contrasts": [
+      {
+        "segment_id": "L21.S04",
+        "question": "What is the roofline?",
+        "primary_concept_id": "sys.roofline_model",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 4,
+        "contrast_delta": 1,
+        "relation": "reviewed",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate gap (reviewed T4 concept at T5): give the one-line min(peak, I × BW) refresher on screen, inject a bridge card and two check questions, and schedule a warm-up in L22."
+      },
+      {
+        "segment_id": "L21.S03",
+        "question": "What is grouped-query attention?",
+        "primary_concept_id": "tfm.swiglu_gqa",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 3,
+        "contrast_delta": 2,
+        "relation": "assumed",
+        "gap_score": 1.4,
+        "severity": "severe",
+        "response": "Severe gap (assumed T3 concept at T5): inject a bridge explaining shared KV heads (n_kv < n_q) with the 320 KiB vs 2.5 MiB example, and walk prerequisites if self-attention mastery is below 0.6."
+      },
+      {
+        "segment_id": "L21.S08",
+        "question": "Why does PagedAttention remove external fragmentation?",
+        "primary_concept_id": "inf.paged_attention_batching",
+        "probe": "conceptual",
+        "t_lec": 5,
+        "t_q": 5,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: explain that every physical block is the same fixed size B_p, so any free slot can serve any sequence; inject nothing."
+      },
+      {
+        "segment_id": "L21.S16",
+        "question": "What is tensor parallelism?",
+        "primary_concept_id": "dist.tensor_parallel",
+        "probe": "definitional",
+        "t_lec": 5,
+        "t_q": 4,
+        "contrast_delta": 1,
+        "relation": "assumed",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate gap (assumed T4 concept): briefly review column-parallel W_in + row-parallel W_out + AllReduce, then inject a bridge card linking back to L14."
+      },
+      {
+        "segment_id": "L21.S04",
+        "question": "How does speculative decoding use idle compute below the ridge point?",
+        "primary_concept_id": "inf.speculative_decoding",
+        "probe": "conceptual",
+        "t_lec": 5,
+        "t_q": 5,
+        "contrast_delta": 0,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch (taught in L22): preview that verifying γ draft tokens shares one target weight read while keeping the exact distribution, add a stretch card pointing to L22."
+      }
+    ]
+  }
+}

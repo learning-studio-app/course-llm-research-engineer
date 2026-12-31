@@ -1,0 +1,1366 @@
+{
+  "schema_version": 1,
+  "course_id": "llm-research-engineer-2027-jax",
+  "lecture_id": "L12",
+  "number": 12,
+  "version": "1.0.0",
+  "status": "full",
+  "phase_id": "P3",
+  "title": "Memory engineering: activation checkpointing and mixed precision",
+  "short_title": "Activation checkpointing & mixed precision",
+  "subtitle": "Trading compute for memory with jax.checkpoint policies, bf16 compute over fp32 state, FP8 preview, and gradient accumulation",
+  "expected_tier": 4,
+  "duration_min": 120,
+  "summary": "Trade compute for memory with rematerialization, and precision for speed with bf16 compute over fp32 state; quantify both against the L01 memory model.",
+  "builds_on": {
+    "lecture_ids": [
+      "L11",
+      "L04",
+      "L01"
+    ],
+    "math": "Reverse mode's stored activations (L01, measured in L04) are the exact quantity traded away by `jax.checkpoint`; IEEE floating-point exponent/mantissa spacing (tier 1) explains every mixed-precision guard, and L09's roofline sets the compute cost of remat and small microbatches.",
+    "mental_model": "Memory, time, and precision are fungible budgets with exact exchange rates: full remat trades +33% FLOPs for an order-of-magnitude activation cut; bf16 doubles throughput and halves activation bytes while fp32 master state protects tiny Adam updates.",
+    "codebase": "`nanolm/train.py` v2: per-layer and selective `jax.checkpoint` inside `lax.scan`, bf16 compute over fp32 master state, fp32 reduction guards, and microbatch gradient accumulation; validates L01.EX1's 16 bytes/param model on a real compiled step."
+  },
+  "feeds_into": {
+    "lecture_id": "L13",
+    "handoff_md": "Once remat, mixed precision, and gradient accumulation have squeezed activations to fit, static model state (`16·N` bytes—112 GB for a 7B model!) is the last wall you cannot shrink on one chip. L13 crosses into Phase 4 (`nanolm/dist/mesh.py`), running the body of your L12 `mixed_precision_train_step` unchanged over sharded meshes (only the state packing and the shardings are new) and splitting that `16·N` across devices with FSDP / ZeRO."
+  },
+  "lab": {
+    "title": "labs/lecture_12 (nanolm/train.py v2)",
+    "deliverable": "The four core test classes (`RematPolicyTest`, `GradAccumTest`, `MixedPrecisionTest`, `Fp8BlockScaleTest`) pass against your `exercises.py` with `LAB_STARTER=1`. Stretch classes (`RematPolicyStretchTest`, `Fp8BlockScaleStretchTest`) verify after-class functions.",
+    "starter_status": "bundled_runnable"
+  },
+  "objectives": [
+    {
+      "objective_id": "L12.O1",
+      "bloom": "apply",
+      "text": "Apply `jax.checkpoint` (`jax.remat`) inside `jax.lax.scan` and predict the exact activation-memory and FLOP/time change.",
+      "concept_ids": [
+        "sys.activation_checkpointing",
+        "jax.control_flow",
+        "autodiff.vjp_reverse_mode"
+      ]
+    },
+    {
+      "objective_id": "L12.O2",
+      "bloom": "evaluate",
+      "text": "Choose a checkpointing policy (full, selective `dots_with_no_batch_dims_saveable`, named, or nested) and microbatch gradient-accumulation factor for a memory budget, verifying peak memory with `memory_analysis()`.",
+      "concept_ids": [
+        "sys.activation_checkpointing",
+        "train.flop_memory_arithmetic",
+        "sys.roofline_model"
+      ]
+    },
+    {
+      "objective_id": "L12.O3",
+      "bloom": "apply",
+      "text": "Train with bf16 activations and gradients while keeping fp32 master weights, fp32 optimizer moments, and fp32 accumulations/reductions.",
+      "concept_ids": [
+        "sys.mixed_precision",
+        "train.adamw",
+        "train.flop_memory_arithmetic"
+      ]
+    },
+    {
+      "objective_id": "L12.O4",
+      "bloom": "analyze",
+      "text": "Explain from exponent/mantissa bit layouts when low precision breaks (bf16 vanishing updates, fp16 underflow/overflow, FP8 outlier scaling and low-bit accumulation) and how to guard each case.",
+      "concept_ids": [
+        "sys.mixed_precision",
+        "math.floating_point"
+      ]
+    }
+  ],
+  "teaches": [
+    "sys.activation_checkpointing",
+    "sys.mixed_precision"
+  ],
+  "previews": [],
+  "reviews": [
+    "math.floating_point",
+    "train.flop_memory_arithmetic"
+  ],
+  "assumes": [
+    "autodiff.vjp_reverse_mode",
+    "train.flop_memory_arithmetic",
+    "jax.control_flow",
+    "train.adamw",
+    "math.floating_point",
+    "sys.roofline_model",
+    "tfm.backprop_by_hand"
+  ],
+  "time_budget_min": {
+    "break": 3,
+    "diagram": 2,
+    "exercise": 50,
+    "manim": 2,
+    "paper": 6,
+    "quiz": 9,
+    "reading": 31,
+    "recap": 3,
+    "video": 14
+  },
+  "quiz_bands": {
+    "baseline": 6,
+    "remedial": 2,
+    "stretch": 2
+  },
+  "segments": [
+    {
+      "segment_id": "L12.S01",
+      "order": 1,
+      "start_min": 0,
+      "duration_min": 2,
+      "kind": "reading",
+      "title": "Orientation: moving between memory, time, and precision budgets",
+      "tier": 4,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**The final piece of Phase 3.** In Lectures 10 and 11 we eliminated the `O(T²)` attention matrix with FlashAttention and Pallas. Yet try training even a 1B–7B model at batch size 8 and sequence length 4,096 and you will still hit **OOM (Out of Memory)**—from the *linear* activations saved across 32 layers and from naive fp32 storage.\n\n**Three single-chip memory levers (with exact exchange rates):**\n1. **Activation checkpointing (`jax.checkpoint`):** discard forward intermediates and recompute them on demand during backward. Trades **+10% to +33% FLOPs** for **3×–15×** less activation memory.\n2. **Gradient accumulation:** run `K` microbatches of size `B_micro` and average their gradients in fp32. Cuts activation memory by **`K×`** at zero extra FLOPs (watch the L09 critical batch size!).\n3. **Mixed precision (bf16 + fp32 state, and FP8 at the frontier):** halves activation bytes and doubles Tensor Core / MXU throughput while keeping fp32 master weights, moments, and sensitive reductions.\n\n**Plan.** A · Activation memory & `jax.checkpoint` policies (0:00–0:40) → B · Gradient accumulation & memory planning (0:40–0:57) → break → C · Floating-point anatomy & safe bf16 training (1:00–1:36) → D · FP8 preview & end-to-end Pareto lab (1:36–1:57) → recap."
+      },
+      "tutor_context": "Orientation to L12 covering activation checkpointing, gradient accumulation, and mixed precision as the three single-chip memory levers."
+    },
+    {
+      "segment_id": "L12.S02",
+      "order": 2,
+      "start_min": 2,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Ultra-Scale Playbook: memory anatomy & activation recomputation",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O1",
+        "L12.O2"
+      ],
+      "concept_ids": [
+        "sys.activation_checkpointing",
+        "train.flop_memory_arithmetic"
+      ],
+      "content": {
+        "media_id": "L12.V1",
+        "start_s": 870,
+        "end_s": 1170,
+        "notes_md": "Watch 14:30–19:30 ('Transformer memory'; 'Activation Recalc' starts at 50:00). Track how peak memory climbs layer by layer through the forward pass and how activations dwarf weights once `B·T` gets large."
+      },
+      "tutor_context": "Opening of a walkthrough of Ultra-Scale Playbook Part 1, used as orientation for the memory sawtooth and activation recomputation."
+    },
+    {
+      "segment_id": "L12.S03",
+      "order": 3,
+      "start_min": 7,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Where the activation gigabytes go (even after FlashAttention)",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O1",
+        "L12.O2"
+      ],
+      "concept_ids": [
+        "sys.activation_checkpointing",
+        "train.flop_memory_arithmetic"
+      ],
+      "content": {
+        "body_md": "**Two pools of training memory.**\n`M_total = M_static + M_act + M_overhead`.\nFrom Lecture 1, `M_static = 16·N` bytes for standard mixed-precision AdamW (`2` bf16 weights + `2` bf16 grads + `4` fp32 master weights + `4` Adam `m` + `4` Adam `v`; the S15 JAX step keeps fp32 grads plus a live bf16 weight copy, peaking near `18·N`). That number is **independent of batch size `B` and sequence length `T`**.\n\n**Now count `M_act` (even *with* FlashAttention!).** Every layer still has to remember inputs to its linear projections (`QKV`, `O_proj`, `gate/up`, `down`), its two RMSNorms, and its SwiGLU nonlinearity so backward can compute `dW = Xᵀ · dY`. For a standard Transformer block with bf16 activations (`2` bytes/elem), the standard rule of thumb (from the Ultra-Scale Playbook / Korthikanti et al.) is:\n\n- **Without FlashAttention:** `M_layer ≈ B · T · d · (34 + 5 · n_heads · T ÷ d)` bytes (for `d_ff = 4·d`, with minor variation for SwiGLU `d_ff ≈ 8/3·d`).\n- **With FlashAttention:** the `5 · n_heads · B · T²` attention-score term vanishes (replaced by `4 · n_heads · B · T` bytes for fp32 log-sum-exp!), leaving:\n\n`M_layer_flash ≈ 34 · B · T · d` bytes (roughly 17 bf16 tensors of size `B · T · d` per layer).\n\n*(Plus the final output logits `[B, T, V]` during cross-entropy loss—often in fp32! For `B = 8, T = 4096, V = 128,256`, just the logits tensor is `8 · 4096 · 128,256 · 4 ≈ 16.8 GB`! Chunked/fused cross-entropy avoids materializing all of it at once.)*\n\n**Plug in a 7B model** (`n_layers = 32, d = 4096, n_heads = 32`) at `B = 8, T = 4096` (32,768 tokens/step):\n\n| Component | Formula | Bytes (7B, `B=8, T=4096`) |\n|---|---|---|\n| Static model state (`16·N`) | `16 · 7e9` | **112.0 GB** |\n| Attention `S, P` *without* Flash | `32 · 5 · 32 · 8 · 4096²` | **687.2 GB** (eliminated by L10!) |\n| Linear/norm activations (no remat) | `32 · 34 · 8 · 4096 · 4096` | **146.0 GB** (136 GiB) |\n| Full per-layer remat inputs only | `32 · 2 · 8 · 4096 · 4096` | **8.6 GB** (8 GiB) |\n| + 1 active layer recomputed | `34 · 8 · 4096 · 4096` | **4.6 GB** |\n| **Total activations (full remat)** | `8.6 + 4.6` | **13.2 GB** (**11× smaller!**) |\n\nLook at the bottom line: activations dropped from **833 GB** (eager) → **146 GB** (FlashAttention) → **13.2 GB** (FlashAttention + full per-layer remat)—a **63× reduction** before touching a second chip!",
+        "resource_ids": [
+          "R.web.huggingface-co-spaces-nanotron-ultrascale-playbook",
+          "R.arxiv.1910.02054"
+        ]
+      },
+      "tutor_context": "Quantifies per-layer activation memory with and without FlashAttention vs full per-layer remat on a 7B model (833 GB -> 146 GB -> 13.2 GB), plus notes the giant fp32 logits tensor."
+    },
+    {
+      "segment_id": "L12.S04",
+      "order": 4,
+      "start_min": 12,
+      "duration_min": 2,
+      "kind": "diagram",
+      "title": "Diagram: Precision formats: FP32, BF16, and FP8",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O1",
+        "L12.O2"
+      ],
+      "concept_ids": [
+        "sys.activation_checkpointing",
+        "train.flop_memory_arithmetic"
+      ],
+      "content": {
+        "media_id": "L12.M2",
+        "notes_md": "Study the diagram end-to-end (Precision formats: FP32, BF16, and FP8), click to enlarge, and trace each tensor shape or dataflow edge before starting the next exercise."
+      },
+      "tutor_context": "Architecture diagram for L12: Precision formats: FP32, BF16, and FP8."
+    },
+    {
+      "segment_id": "L12.S05",
+      "order": 5,
+      "start_min": 14,
+      "duration_min": 7,
+      "kind": "reading",
+      "title": "jax.checkpoint (remat) in practice: full, nested & selective policies",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O1",
+        "L12.O2"
+      ],
+      "concept_ids": [
+        "sys.activation_checkpointing",
+        "jax.control_flow",
+        "autodiff.vjp_reverse_mode"
+      ],
+      "content": {
+        "body_md": "**How `jax.checkpoint` works.** (`jax.remat` is an exact alias for `jax.checkpoint`.) Wrapping a pure function `f` in `jax.checkpoint(f)` tells JAX's reverse-mode autodiff: *during the forward pass, keep only the **inputs** to `f` and throw away every intermediate inside `f`. When the backward pass reaches `f`, re-run `f` forward to recreate its intermediates, run its VJP immediately, and discard them again.*\n\n**The #1 JAX `remat` + `lax.scan` bug (order matters!).**\n```python\nimport jax\nfrom jax.ad_checkpoint import checkpoint_name\n\n# CORRECT: checkpoint EACH layer inside scan -> saves n_layers boundaries + 1 active layer!\ndef forward_remat_ok(x, stacked_params):\n  body = jax.checkpoint(layer_fn)  # policy=nothing_saveable by default\n  x_out, _ = jax.lax.scan(body, x, stacked_params)\n  return x_out\n\n# WRONG: wrapping OUTSIDE scan -> saves only x_0, then re-runs ALL 32 layers at once\n# and materializes ALL 32 layers' intermediates simultaneously during backward!\ndef forward_remat_wrong(x, stacked_params):\n  return jax.checkpoint(lambda h: jax.lax.scan(layer_fn, h, stacked_params)[0])(x)\n```\n\n**Selective checkpointing (beating the +33% full-remat tax!).** Not all intermediates are equal. An elementwise RMSNorm or attention softmax is **memory-bound and tiny in FLOPs** (cheap to recompute, huge in bytes!), whereas a SwiGLU projection matmul `X @ W_up` is **compute-bound and huge in FLOPs** (expensive to recompute!). `jax.checkpoint_policies` lets you save only what is expensive:\n\n```python\n# 1. Built-in selective policy (used in MaxText / production JAX!): save projection\n#    dots (which have no batch dims in dot_general), recompute batched attention\n#    dots and elementwise ops (norms, softmax, silu, casts).\nselective_body = jax.checkpoint(\n    layer_fn,\n    policy=jax.checkpoint_policies.dots_with_no_batch_dims_saveable,\n)\n\n# 2. Named policy: tag specific tensors inside layer_fn with checkpoint_name()\n#    so you have surgical control (here saving the attention output and MLP input,\n#    recomputing inner attention, MLP projections, and norms):\ndef tagged_layer(x, p):  # p: one layer's slice of params[\"blocks\"] (L07 v2 keys)\n  h = rms_norm(x, p[\"norm1_g\"])\n  # attention_sublayer: your QKV projections -> flash_attention -> wo\n  attn_out = checkpoint_name(attention_sublayer(h, p), \"context\")\n  x = x + attn_out\n  mlp_in = checkpoint_name(rms_norm(x, p[\"norm2_g\"]), \"mlp_in\")\n  return x + swiglu_mlp(mlp_in, p[\"w_gate\"], p[\"w_up\"], p[\"w_down\"]), None\n\nnamed_body = jax.checkpoint(\n    tagged_layer,\n    policy=jax.checkpoint_policies.save_only_these_names(\"context\", \"mlp_in\"),\n)\n```\n\n**Compare the four checkpointing regimes** (for `L` layers):\n\n| Regime | Saved activation memory | Extra FLOPs | Total training FLOPs |\n|---|---|---|---|\n| None (`everything_saveable`) | `O(L)` full | `0%` | `6·N·D` |\n| Selective (`dots_with_no_batch_dims_saveable`) | `~30%–50%` of full (often saves ~70% with Flash) | `~5%–15%` | `~6.3–6.9·N·D` |\n| Full per-layer (`nothing_saveable`) | `L` single inputs + `1` full layer | `+33.3%` | `8·N·D` |\n| Block-only `√L` (save 1 input per `√L`-layer block; hold `√L` layers live in bwd) | `O(√L)` | `~+33%` (1 extra fwd/layer) | `~8·N·D` |\n| Recursive nested `√L` scan (checkpoint outer *and* inner scan, as in `nested_sqrt_scan`) | `O(√L)` | `~+67%` (each layer fwd runs 3×) | `~10·N·D` |\n\n*(Fun fact: XLA also supports `jax.checkpoint_policies.offload_dot_with_no_batch_dims(\"device\", \"pinned_host\")` to spill big projection outputs over PCIe to host RAM asynchronously instead of recomputing them!)*",
+        "resource_ids": [
+          "R.web.docs-jax-dev-en-latest-201-control-flow-html",
+          "R.web.docs-jax-dev-en-latest-notebooks-autodiff-cookbook-html",
+          "R.web.jax-ml-github-io-scaling-book-jax-stuff"
+        ]
+      },
+      "tutor_context": "Explains jax.checkpoint mechanics, scan-wrapping order bug, selective policies (dots_with_no_batch_dims_saveable, save_only_these_names + checkpoint_name), and the 4-regime trade-off table.",
+      "prediction": {
+        "prompt_md": "Before reading: suppose you have an L = 64 layer Transformer and can afford to save activations for only a subset of ops inside each layer. Between saving (a) the output of a huge MLP matmul and (b) the output of a pointwise Swish/GELU or dropout, which should *selective* remat recompute and which should it save?",
+        "hint_md": "Rank ops by ratio of memory saved per extra FLOP spent recomputing (bytes / FLOPs = 1 / arithmetic intensity).",
+        "expected_key_idea_md": "Save the high-FLOP, low-bytes-per-FLOP matmul outputs (expensive to recompute!) and recompute the low-FLOP, memory-heavy ops (attention softmax/dropout, pointwise activations, norms). Selective remat captures most of full remat's memory savings for far less than the +33% FLOP penalty."
+      },
+      "proposition_ids": [
+        "P-sys-remat-tradeoff"
+      ]
+    },
+    {
+      "segment_id": "L12.S06",
+      "order": 6,
+      "start_min": 21,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check 1: Activation checkpointing & 16·N state",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O1",
+        "L12.O2"
+      ],
+      "concept_ids": [
+        "sys.activation_checkpointing",
+        "train.flop_memory_arithmetic"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L12.Q01",
+          "L12.Q02",
+          "L12.Q03"
+        ]
+      },
+      "tutor_context": "Checks scan+checkpoint nesting order, +33% FLOP tax of full remat, and remedial breakdown of the 12*N fp32 model-state bytes."
+    },
+    {
+      "segment_id": "L12.S07",
+      "order": 7,
+      "start_min": 24,
+      "duration_min": 13,
+      "kind": "exercise",
+      "title": "Exercise 1: Remat policies inside lax.scan & memory_analysis() audit",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O1",
+        "L12.O2"
+      ],
+      "concept_ids": [
+        "sys.activation_checkpointing",
+        "jax.control_flow"
+      ],
+      "content": {
+        "exercise_id": "L12.EX1"
+      },
+      "tutor_context": "Coding get_remat_policy, run_scanned_stack and measure_grad_temp_bytes: identical gradients across the none, full, dots and named policies, compared through the compiled memory analysis; nested_sqrt_scan is the after-class stretch."
+    },
+    {
+      "segment_id": "L12.S08",
+      "order": 8,
+      "start_min": 37,
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: ZeRO §3.1 — separating model state from residual state",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O2",
+        "L12.O3"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic",
+        "sys.mixed_precision"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§3.1–§3.2):** Rajbhandari et al. split training memory into two halves: **model states** (`16·Ψ` bytes for mixed-precision Adam—weights, gradients, fp32 master copy, and two fp32 moments) and **residual states** (activations, temporary buffers, and unusable fragmentation). Activation checkpointing shrinks residual state cleanly, often to ~√ or ~1/10 of its original size, without touching the `16·Ψ` model-state floor. Once `16·Ψ` itself exceeds a single accelerator's HBM, you must shard model states across devices (ZeRO / FSDP).\n\n**Note on `nanolm`:** In our single-chip `train.py` v2, this lecture minimizes both *residual states* (remat + microbatching) and *dtype size* (bf16). Lecture 13 immediately takes over to shard the remaining `16·Ψ` floor.",
+        "attribution": "Rajbhandari, Rasley, Ruwase & He, ZeRO: Memory Optimizations Toward Training Trillion Parameter Models, arXiv:1910.02054, §3.1–§3.2. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.1910.02054",
+        "section": "§3.1 Model States: Optimizer States, Gradients and Parameters & §3.2 Residual Memory Consumption"
+      },
+      "tutor_context": "Revisits ZeRO §3.1-3.2 distinguishing model state (16*N) from residual state (activations/temp buffers) and bridging to L13."
+    },
+    {
+      "segment_id": "L12.S09",
+      "order": 9,
+      "start_min": 40,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Gradient accumulation: decoupling effective batch size from peak memory",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O2"
+      ],
+      "concept_ids": [
+        "sys.activation_checkpointing",
+        "jax.control_flow",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "body_md": "**Same optimization step, `K×` smaller activations.** Scaling laws (L08) often demand a global batch size of 0.5M–4M tokens per optimizer update, far larger than fits in one device's activation budget. Split the batch `[K, B_micro, T]` into `K` microbatches, compute `loss, grad` for each microbatch, **accumulate gradients in `float32`** with `jax.lax.scan`, and divide by `K` (for mean-reduced loss!) before calling AdamW once:\n\n```python\ndef accumulate_grads(loss_fn, params, microbatches):\n  # microbatches: pytree with leading axis K (num_microbatches)\n  k = jax.tree_util.tree_leaves(microbatches)[0].shape[0]\n  init_grads = jax.tree_util.tree_map(lambda p: jnp.zeros_like(p, dtype=jnp.float32), params)\n\n  def micro_step(carry, mb):\n    loss_sum, grad_sum = carry\n    loss, grads = jax.value_and_grad(loss_fn)(params, mb)\n    grad_sum = jax.tree_util.tree_map(\n        lambda g_acc, g: g_acc + g.astype(jnp.float32), grad_sum, grads\n    )\n    return (loss_sum + loss.astype(jnp.float32), grad_sum), None\n\n  (loss_sum, grad_sum), _ = jax.lax.scan(micro_step, (jnp.float32(0.0), init_grads), microbatches)\n  mean_grads = jax.tree_util.tree_map(lambda g: g / k, grad_sum)\n  return loss_sum / k, mean_grads\n```\n\n**Three subtleties to remember.**\n1. **Why accumulate inside `lax.scan` (not a Python loop)?** XLA compiles one microbatch body and reuses its activation buffer across all `K` iterations—so peak activation memory scales with `B_micro`, *not* `K · B_micro`, and compile time stays `O(1)`! (Optax also offers `optax.MultiSteps` for the same pattern.)\n2. **Watch the L09 critical batch size!** If you shrink `B_micro · T` below `M* ≈ 295` tokens (H100) or `166` tokens (TPU v5p), every microbatch re-reads the entire `2·N` weights from HBM while memory-bound! In LLM training, `T` alone is usually 2,048–8,192, so even `B_micro = 1` stays well above `M*`.\n3. **Accumulate in `float32`, not `bfloat16`!** Adding 32 small bf16 gradients into a running bf16 buffer drops the later microbatches to rounding noise—especially in layers with high gradient variance. *(Note: the fp32 accumulator costs `4·N` bytes instead of `2·N` for bf16 grads, i.e. `+2·N` bytes over the textbook `16·N`—tiny compared to the `K×` activation savings!)*",
+        "resource_ids": [
+          "R.web.optax-readthedocs-io",
+          "R.web.huggingface-co-spaces-nanotron-ultrascale-playbook"
+        ]
+      },
+      "tutor_context": "Shows exact fp32 gradient accumulation inside jax.lax.scan, explains compile-time and activation savings, critical batch size floor, and why accumulation must be in fp32."
+    },
+    {
+      "segment_id": "L12.S10",
+      "order": 10,
+      "start_min": 45,
+      "duration_min": 12,
+      "kind": "exercise",
+      "title": "Exercise 2: Microbatch gradient accumulation & memory planner",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O2"
+      ],
+      "concept_ids": [
+        "sys.activation_checkpointing",
+        "train.flop_memory_arithmetic",
+        "sys.roofline_model"
+      ],
+      "content": {
+        "exercise_id": "L12.EX2"
+      },
+      "tutor_context": "Coding accumulate_grads (matching full-batch value_and_grad), estimate_activation_bytes and plan_microbatch_config."
+    },
+    {
+      "segment_id": "L12.S11",
+      "order": 11,
+      "start_min": 57,
+      "duration_min": 3,
+      "kind": "break",
+      "title": "Break: stretch, then drop the mantissa bits",
+      "tier": 4,
+      "objective_ids": [],
+      "concept_ids": [],
+      "content": {
+        "body_md": "Three minutes away from the screen. In the second hour we drop from 32 bits to 16 (and peek at 8)—ask yourself: in floating point, what is the trade-off between **exponent bits** and **mantissa bits**?"
+      },
+      "tutor_context": "Mid-lecture 3-minute break."
+    },
+    {
+      "segment_id": "L12.S12",
+      "order": 12,
+      "start_min": 60,
+      "duration_min": 5,
+      "kind": "video",
+      "title": "Mixed-precision training explained (a PyTorch walkthrough)",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O3",
+        "L12.O4"
+      ],
+      "concept_ids": [
+        "sys.mixed_precision",
+        "math.floating_point"
+      ],
+      "content": {
+        "media_id": "L12.V2",
+        "start_s": 841,
+        "end_s": 1141,
+        "notes_md": "Watch 14:01–19:01 ('Mixed Precision Training From Scratch'; 'Loss Scaling' follows at 25:10). Carry one question into the next reading: which tensors can safely drop to 16 bits, and which must stay in fp32?"
+      },
+      "tutor_context": "ExplainingAI's mixed-precision training walkthrough (PyTorch), used as orientation before the bit-layout reading; the learner should be asking which tensors can drop to 16 bits."
+    },
+    {
+      "segment_id": "L12.S13",
+      "order": 13,
+      "start_min": 65,
+      "duration_min": 5,
+      "kind": "reading",
+      "title": "Floating-point anatomy: fp32 vs fp16 vs bf16 vs fp8",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O4"
+      ],
+      "concept_ids": [
+        "sys.mixed_precision",
+        "math.floating_point"
+      ],
+      "content": {
+        "body_md": "**Bits decide range versus spacing.** An IEEE-style normal floating-point number represents:\n\n`x = (−1)^sign · 2^(exponent − bias) · (1 + mantissa ÷ 2^M)`.\n\n- **Exponent bits `E`** control **dynamic range** (the largest and smallest representable magnitudes—overflow and underflow).\n- **Mantissa bits `M`** control **relative precision** (spacing between neighboring numbers, `ε = 2^−M` at `1.0`).\n\n| Format | Total bits | Sign / Exp / Mant | Max finite | Min positive normal | Machine ε (`2^−M`) | Typical role |\n|---|---|---|---|---|---|---|\n| `float32` | 32 | 1 / 8 / 23 | `3.40 × 10³⁸` | `1.18 × 10⁻³⁸` | `1.19 × 10⁻⁷` | Master weights, moments, reductions |\n| `float16` | 16 | 1 / 5 / 10 | `65,504` | `6.10 × 10⁻⁵` | `9.77 × 10⁻⁴` | Legacy 16-bit (usually wants loss scaling) |\n| `bfloat16` | 16 | 1 / 8 / 7 | `3.39 × 10³⁸` | `1.18 × 10⁻³⁸` | `7.81 × 10⁻³` | Default 2027 compute & activations |\n| `float8_e4m3fn` | 8 | 1 / 4 / 3 | `448` | `1.56 × 10⁻²` | `0.125` | FP8 forward weights & activations |\n| `float8_e5m2` | 8 | 1 / 5 / 2 | `57,344` | `6.10 × 10⁻⁵` | `0.25` | FP8 backward gradients |\n\n**Two famous failure modes—explained directly by the table.**\n\n1. **Why `fp16` usually needs loss scaling.** With only 5 exponent bits, `fp16` tops out at `65,504`, and its smallest *normal* number is `2⁻¹⁴ ≈ 6.1 × 10⁻⁵`. Below that it does not jump straight to zero: values become **subnormal**, sitting on a fixed grid of spacing `2⁻²⁴ ≈ 6.0 × 10⁻⁸`, so every halving of magnitude costs one bit of precision. A gradient of `10⁻⁴` is still normal (stored as `1.00017 × 10⁻⁴`); `10⁻⁶` is subnormal but survives with about four significant bits (stored as `1.01328 × 10⁻⁶`, a 1.3% error); only magnitudes at or below `2⁻²⁵ ≈ 3.0 × 10⁻⁸` round to exactly `0`. Two things make this worse in practice. Products shrink fast: `(10⁻⁴)² = 10⁻⁸` already rounds to `0`. And some hardware paths run in flush-to-zero mode, which treats every subnormal as `0`. *Loss scaling* multiplies the loss by a big power of 2 (say `S = 2¹⁶`) before backprop—shifting gradients up into `fp16`'s normal range—then divides by `S` in `fp32` before the optimizer step (halving `S` whenever `inf`/`NaN` appears). **`bfloat16` keeps `fp32`'s full 8-bit exponent, so its range never calls for loss scaling.**\n\n2. **Why `bfloat16` weights freeze without `fp32` master weights (swamping).** With only 7 mantissa bits, the gap between `1.0` and the next `bf16` number is **`2⁻⁷ = 1/128 ≈ 0.0078125`**. Any update smaller than half-ULP (`0.00390625`) rounds straight back to `1.0`! Since AdamW updates are roughly `lr ≈ 10⁻⁴`–`3×10⁻⁴`, training *pure* `bf16` weights silently stalls:\n\n```python\nimport jax.numpy as jnp\n\nw = jnp.bfloat16(1.0)\nprint(float(w + jnp.bfloat16(1e-4)))   # 1.0  (update completely vanished!)\nprint(float(w + jnp.bfloat16(3e-3)))   # 1.0  (still below half-ULP 0.00390625!)\nprint(float(w + jnp.bfloat16(4e-3)))   # 1.0078125 (finally moves one ULP!)\n```\n\nKeeping **fp32 master weights** (plus fp32 AdamW `m, v`) lets those tiny `10⁻⁴` nudges accumulate faithfully across ~40 steps until the weight legitimately crosses the next `bf16` grid point!",
+        "resource_ids": [
+          "R.yt.hHpC9Sywh4U",
+          "R.web.cs336-playlist"
+        ]
+      },
+      "tutor_context": "Exact bit-layout table for fp32/fp16/bf16/fp8_e4m3fn/fp8_e5m2. fp16: smallest normal 2^-14, subnormals down to 2^-24 with shrinking precision, exact zero at or below 2^-25, plus flush-to-zero hardware, hence loss scaling. bf16: update swamping (1.0 + 1e-4 == 1.0) from half-ULP = 2^-8.",
+      "prediction": {
+        "prompt_md": "Before reading: why does fp16 training require dynamic loss scaling (multiplying the loss by e.g. 2¹⁶ before backward and unscaling before the optimizer step), whereas bf16 training almost never needs loss scaling?",
+        "hint_md": "Compare the exponent bit widths: fp32 has 8, bf16 has 8, and fp16 has only 5.",
+        "expected_key_idea_md": "fp16's 5-bit exponent bottoms out at ~6×10⁻⁵ (subnormals ~6×10⁻⁸), so small gradients underflow to exact zero unless scaled up into fp16's representable range. bf16 shares fp32's 8-bit exponent (~10⁻³⁸ minimum), so gradients almost never underflow and loss scaling is unnecessary."
+      },
+      "proposition_ids": [
+        "P-math-bf16-precision",
+        "P-sys-mixed-precision-fp8"
+      ]
+    },
+    {
+      "segment_id": "L12.S14",
+      "order": 14,
+      "start_min": 70,
+      "duration_min": 2,
+      "kind": "manim",
+      "title": "Animation: Mixed precision bit layouts and block-wise FP8 scaling",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O4"
+      ],
+      "concept_ids": [
+        "sys.mixed_precision",
+        "math.floating_point"
+      ],
+      "content": {
+        "media_id": "L12.M1",
+        "notes_md": "Watch this narrated animation (43s), then replay the key equation step and verify you can predict the intermediate shapes or complexity bound."
+      },
+      "tutor_context": "Narrated Manim animation for L12: Mixed precision bit layouts and block-wise FP8 scaling."
+    },
+    {
+      "segment_id": "L12.S15",
+      "order": 15,
+      "start_min": 72,
+      "duration_min": 7,
+      "kind": "reading",
+      "title": "Safe mixed precision in JAX: where fp32 is non-negotiable",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O3",
+        "L12.O4"
+      ],
+      "concept_ids": [
+        "sys.mixed_precision",
+        "train.adamw"
+      ],
+      "content": {
+        "body_md": "**The standard 2027 mixed-precision recipe (MaxText / Levanter / Flax NNX).** Split every layer into two explicit dtypes: **`param_dtype = jnp.float32`** (storage/optimizer) and **`compute_dtype = jnp.bfloat16`** (matmuls & activations).\n\n| Operation / tensor | Recommended dtype | Why |\n|---|---|---|\n| Master weights, AdamW `m` & `v` | `float32` | Prevents `bf16` update swamping and biased `v` variance decay |\n| Forward matmul inputs `X, W` | `bfloat16` | 2× Tensor Core / MXU throughput; 2× less activation HBM |\n| Matmul accumulation (`dot_general`) | `float32` (`preferred_element_type`) | Hardware accumulates in fp32 anyway; avoids long-sum cancellation |\n| RMSNorm / LayerNorm mean-square & `rsqrt` | `float32` | Summing `d = 4096` squares in bf16 introduces severe drift |\n| RoPE `cos` / `sin` angles (`pos · θ_i`) | `float32` | At `pos = 32,768`, bf16 rounds adjacent token angles together! |\n| Attention softmax & `lse` | `float32` | Keeps exponentials and online-softmax rescaling accurate |\n| Cross-entropy loss & final logits reduction | `float32` | Summing `exp` over `V = 128k` vocab in bf16 breaks calibration |\n| Gradient accumulation & reduction | `float32` (or fp32 all-reduce) | Prevents late microbatches from vanishing into the running sum |\n\n**Putting it in `nanolm/train.py` v2 (a step factory plus `jax.tree_util.tree_map`):**\n\n```python\nimport jax\nimport jax.numpy as jnp\nimport optax\n\ndef cast_tree(tree, dtype):\n  return jax.tree_util.tree_map(\n      lambda x: x.astype(dtype) if jnp.issubdtype(x.dtype, jnp.floating) else x,\n      tree,\n  )\n\ndef make_mixed_precision_step(forward_fn, optimizer, cfg):\n  \"\"\"Closes over the Python objects; only pytrees of arrays cross the jit boundary.\"\"\"\n\n  @jax.jit\n  def mixed_precision_train_step(master_params, opt_state, batch):\n    def loss_fn(p_f32):\n      # Cast weights to bf16 INSIDE loss_fn, so the gradient that comes back has\n      # the dtype of p_f32 (fp32). Under FSDP in L13 only the bf16 copy is all-gathered.\n      p_bf16 = cast_tree(p_f32, jnp.bfloat16)\n      logits = forward_fn(p_bf16, batch[\"ids\"], cfg)           # [B, T, V], bf16\n      return safe_cross_entropy_f32(logits, batch[\"targets\"])  # upcasts before log_softmax\n\n    loss, grads_f32 = jax.value_and_grad(loss_fn)(master_params)\n    updates, new_opt_state = optimizer.update(grads_f32, opt_state, master_params)\n    new_master_params = optax.apply_updates(master_params, updates)\n    return new_master_params, new_opt_state, loss\n\n  return mixed_precision_train_step\n\n# forward is nanolm's forward(params, ids, cfg); batch is {\"ids\": ..., \"targets\": ...}.\n# step = make_mixed_precision_step(forward, optax.adamw(3e-4), cfg)\n# master_params, opt_state, loss = step(master_params, opt_state, batch)\n```\n\n**Why a factory?** `optimizer` is an `optax.GradientTransformation`—a pair of Python functions—and `cfg` is a frozen dataclass. Neither is an array, so handing them to a `jax.jit`-ed function as arguments raises a `TypeError`. Closing over them keeps the jitted signature to three pytrees of arrays, `(master_params, opt_state, batch)`, and that three-argument step is what L13 shards.\n\n**Memory note.** This step holds fp32 gradients (`4·N`) and a transient bf16 weight copy (`2·N`) next to the fp32 master weights and two moments (`12·N`), so its peak static state is about `18·N`, slightly above the textbook `16·N`.\n\n**Watch the sneaky cast gotcha in `safe_cross_entropy_f32`:** always upcast `logits.astype(jnp.float32)` *before* `log_softmax` (not after!). And inside `forward`, pass `preferred_element_type=jnp.float32` to `jnp.dot` / `jnp.einsum` for the final accumulator when you need fp32 downstream, or cast back to `jnp.bfloat16` after accumulation so the saved activation stays 2 bytes.\n\n**Bonus: stochastic rounding.** When training with ultra-low precision (e.g. bf16 weights *without* fp32 master copy in some 2025/2026 TPU recipes), rounding `x` *up* with probability `(x − x_low) ÷ (x_high − x_low)` makes the expected rounding error **zero**—so small updates accumulate statistically over many steps instead of vanishing! (You will implement a 4-line stochastic-rounding helper in Exercise 3.)",
+        "resource_ids": [
+          "R.web.flax-readthedocs-io-en-latest-nnx-index-html",
+          "R.web.optax-readthedocs-io",
+          "R.web.huggingface-co-spaces-nanotron-ultrascale-playbook"
+        ]
+      },
+      "tutor_context": "Complete dtype table for safe bf16 training (master weights, RMSNorm, RoPE, softmax, cross-entropy, grad accum in fp32); the make_mixed_precision_step factory, which closes over forward_fn, optimizer and cfg and returns the jitted three-argument mixed_precision_train_step; the 18·N peak-state note; and stochastic rounding."
+    },
+    {
+      "segment_id": "L12.S16",
+      "order": 16,
+      "start_min": 79,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Check 2: bf16 rounding, fp16 loss scaling & bit layouts",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O3",
+        "L12.O4"
+      ],
+      "concept_ids": [
+        "sys.mixed_precision",
+        "math.floating_point"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L12.Q04",
+          "L12.Q05",
+          "L12.Q06"
+        ]
+      },
+      "tutor_context": "Checks bf16 swamping at 1.0 + 1e-3, why fp16 often needs loss scaling while bf16 does not, and remedial fp32 vs bf16 exponent/mantissa bit counts."
+    },
+    {
+      "segment_id": "L12.S17",
+      "order": 17,
+      "start_min": 82,
+      "duration_min": 14,
+      "kind": "exercise",
+      "title": "Exercise 3: Mixed-precision train_step, bf16 swamping & guards",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O3",
+        "L12.O4"
+      ],
+      "concept_ids": [
+        "sys.mixed_precision",
+        "train.adamw",
+        "math.floating_point"
+      ],
+      "content": {
+        "exercise_id": "L12.EX3"
+      },
+      "tutor_context": "Coding bf16_min_nonzero_step, safe_rmsnorm_f32, safe_cross_entropy_f32, the make_mixed_precision_step factory and stochastic_round_bf16."
+    },
+    {
+      "segment_id": "L12.S18",
+      "order": 18,
+      "start_min": 96,
+      "duration_min": 3,
+      "kind": "paper",
+      "title": "Paper: DeepSeek-V3's fine-grained FP8 training recipe",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O4"
+      ],
+      "concept_ids": [
+        "sys.mixed_precision",
+        "math.floating_point"
+      ],
+      "content": {
+        "excerpt_md": "**In our words (§3.3):** Standard per-tensor FP8 scaling is fragile on frontier LLMs because one scale factor must cover the whole tensor, so a single extreme activation outlier stretches it for everything else. (Our arithmetic: E4M3 is floating point, so a `100×` outlier does no harm; the damage starts when the outlier is roughly `10⁴`–`10⁵` times larger than typical entries, at which point ordinary values lose their mantissa bits and then round to zero.) DeepSeek-V3 (671B MoE, trained on 14.8T tokens in FP8) solves this with four clean rules: (1) **fine-grained scaling**—`1 × 128` tile-wise scales for activations and `128 × 128` block-wise scales for weights, using `E4M3` uniformly for all three GEMMs (forward, activation grad, weight grad); (2) **online scaling** (computing each tile's exact `max(|x|)` immediately instead of delayed history buffers); (3) **high-precision accumulation promotion**—because Hopper's FP8 WGMMA Tensor Core accumulator retains only ~14 bits of mantissa precision, they copy partial sums to CUDA cores and accumulate in true `fp32` every `N_c = 128` inner-dimension elements (4 WGMMA intervals), avoiding up to ~2% max relative GEMM accumulation error at large `K` (e.g., `K = 4096`); combined with fine-grained scaling, end-to-end FP8 training keeps relative loss error versus BF16 below 0.25%; and (4) **selective high precision**—keeping embeddings, output head, MoE gating, normalization, and attention in bf16/fp32, plus fp32 master weights.\n\n**Why it matters:** Every trick in DeepSeek-V3's FP8 recipe is a direct extension of the exact rounding and range rules you just learned in S12–S13 (and we revisit FP8/INT4 *inference* quantization in Lecture 22).",
+        "attribution": "DeepSeek-AI, DeepSeek-V3 Technical Report, arXiv:2412.19437, §3.3. Paraphrased, not quoted.",
+        "resource_id": "R.arxiv.2412.19437",
+        "section": "§3.3 FP8 Training"
+      },
+      "tutor_context": "Paraphrased DeepSeek-V3 §3.3 FP8 recipe: 1x128/128x128 scaling, E4M3 throughout, fp32 promotion every 128 elements to beat Hopper's ~14-bit WGMMA accumulator, and high-precision sensitive ops; plus our own note that per-tensor scaling only breaks for outliers about 1e4 to 1e5 times larger than typical entries.",
+      "prediction": {
+        "prompt_md": "Before reading DeepSeek-V3 §3.3: if a single activation tensor has one outlier entry of magnitude 5×10⁴ while typical entries are around 0.5 (a 10⁵× ratio), what goes wrong with a *single* per-tensor FP8 E4M3 scale factor—and how does tile-wise (1×128) scaling fix it?",
+        "hint_md": "FP8 E4M3 has max normal 448 and smallest positive normal 2⁻⁶ = 0.015625 (smallest subnormal 2⁻⁹ ≈ 0.00195). Scale 5×10⁴ down to 448 and see where 0.5 lands.",
+        "expected_key_idea_md": "With one per-tensor scale, 0.5 maps to 0.5 × (448 / 50,000) ≈ 0.00448, which is below E4M3’s smallest normal (2⁻⁶ = 0.015625) and lands in the subnormal range—losing mantissa bits to coarse rounding (mantissa loss begins around ratio 2.9×10⁴, and values flush to zero around 4.6×10⁵, i.e. below ½·2⁻⁹). Scaling independently per 1×128 activation tile isolates the outlier to its own 128-element group, keeping all other tiles in full-precision normal E4M3."
+      },
+      "proposition_ids": [
+        "P-sys-mixed-precision-fp8"
+      ]
+    },
+    {
+      "segment_id": "L12.S19",
+      "order": 19,
+      "start_min": 99,
+      "duration_min": 4,
+      "kind": "video",
+      "title": "Putting BF16, FlashAttention & grad accumulation together (GPT-2)",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O2",
+        "L12.O3"
+      ],
+      "concept_ids": [
+        "sys.mixed_precision",
+        "sys.activation_checkpointing"
+      ],
+      "content": {
+        "media_id": "L12.V3",
+        "start_s": 6495,
+        "end_s": 6735,
+        "notes_md": "Watch 1:48:15–1:52:15 ('Float16, gradient scalers, bfloat16'; FlashAttention follows at 2:06:54 and gradient accumulation at 2:46:52). Before pressing play, predict which Phase 3 optimization gives the largest tokens/s jump, then compare with Karpathy's timing."
+      },
+      "tutor_context": "Karpathy's GPT-2 reproduction re-opened as retrieval practice: the learner predicts which Phase 3 optimization matters most, then checks against the video after class."
+    },
+    {
+      "segment_id": "L12.S20",
+      "order": 20,
+      "start_min": 103,
+      "duration_min": 11,
+      "kind": "exercise",
+      "title": "Exercise 4: Block-wise FP8 scaling & end-to-end Pareto audit",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O2",
+        "L12.O4"
+      ],
+      "concept_ids": [
+        "sys.mixed_precision",
+        "sys.activation_checkpointing"
+      ],
+      "content": {
+        "exercise_id": "L12.EX4"
+      },
+      "tutor_context": "Coding quantize_fp8_e4m3_blocks, dequantize_fp8_e4m3_blocks and compare_fp8_scaling_error, then measuring per-tensor vs block-wise error on the blocks without the outlier; memory_time_pareto_report is the after-class stretch."
+    },
+    {
+      "segment_id": "L12.S21",
+      "order": 21,
+      "start_min": 114,
+      "duration_min": 3,
+      "kind": "quiz",
+      "title": "Exit check: selective remat, grad accum & stretch",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O2",
+        "L12.O4"
+      ],
+      "concept_ids": [
+        "sys.activation_checkpointing",
+        "sys.mixed_precision"
+      ],
+      "content": {
+        "quiz_ids": [
+          "L12.Q07",
+          "L12.Q08",
+          "L12.Q09",
+          "L12.Q10"
+        ]
+      },
+      "tutor_context": "Exit check: selective checkpoint policy, gradient accumulation memory effect, stretch on DeepSeek-V3 FP8 fp32 promotion, and stretch on 8 GiB full-remat input storage."
+    },
+    {
+      "segment_id": "L12.S22",
+      "order": 22,
+      "start_min": 117,
+      "duration_min": 3,
+      "kind": "recap",
+      "title": "Recap and the bridge to Lecture 13 (Phase 4)",
+      "tier": 4,
+      "objective_ids": [
+        "L12.O1",
+        "L12.O2",
+        "L12.O3",
+        "L12.O4"
+      ],
+      "concept_ids": [],
+      "content": {
+        "body_md": "**Phase 3 complete! What you can now do on one accelerator.**\n- Apply `jax.checkpoint` *inside* `jax.lax.scan` (never outside), choose between full (+33% FLOPs, ~11× smaller activations) and selective (`dots_with_no_batch_dims_saveable`, `save_only_these_names`) policies, and verify with `memory_analysis()`.\n- Decouple effective batch size from microbatch peak memory via fp32 gradient accumulation inside `lax.scan`, keeping `B_micro · T ≥ M*`.\n- Run safe mixed precision (`bf16` matmul inputs/activations, `fp32` master weights, AdamW moments, RMSNorm, RoPE, softmax, cross-entropy, and accumulation) and explain both `bf16` swamping and `fp16` loss scaling from bit layouts.\n- Explain DeepSeek-V3's `1×128` / `128×128` FP8 scaling and periodic `fp32` accumulator promotion.\n\n**Before Lecture 13.** Run `nanolm/train.py` v2 with `{none, full, selective}` remat × `{fp32, bf16}` and record your 2×3 memory/time table. Skim the JAX Scaling Book's *Sharded Matrices* chapter.\n\n**Next: Lecture 13 opens Phase 4 (Distributed training in JAX).** You crushed activations from 833 GB to 13 GB—but a 7B model's `16·N = 112 GB` static state still won't fit on one 80 GB H100. Next lecture introduces `jax.sharding.Mesh`, collectives, and **FSDP / ZeRO** to split that `16·N` across a cluster."
+      },
+      "tutor_context": "Recap of L12 and Phase 3; bridge to Phase 4 (L13 meshes, sharding & FSDP/ZeRO)."
+    }
+  ],
+  "media": [
+    {
+      "media_id": "L12.M1",
+      "kind": "manim",
+      "title": "Mixed precision bit layouts and block-wise FP8 scaling",
+      "file": "lecture_12/l12_fp8_blockwise_scaling.mp4",
+      "duration_s": 43,
+      "alt": "Narrated Manim animation: Mixed precision bit layouts and block-wise FP8 scaling.",
+      "bytes": 1603672,
+      "transcript_md": "In Act 1, aligned bit-layout bars compare FP32 (master weights and Adam state), BF16 (matching FP32’s 8-bit exponent to prevent underflow while pairing with FP32 master weights to avoid swamping), FP8 E4M3 (forward activations and weights, max 448), and FP8 E5M2 (wider-range gradients). In Act 2, a single 50,000 outlier under per-tensor E4M3 scaling forces scale s = 50,000 / 448 ≈ 111.6, pushing normal activation 0.5 down to 0.5 / 111.6 ≈ 0.00448—below E4M3’s smallest normal 2^-6 = 0.015625 into coarse subnormal steps. In Act 3, 128 x 128 block-wise scaling s_b = max(|x| in B) / 448 isolates the 50,000 outlier to its own block s1 while keeping clean block B2 at scale 0.9 / 448, mapping 0.5 to ≈ 249 in full normal FP8 precision."
+    },
+    {
+      "media_id": "L12.M2",
+      "kind": "diagram",
+      "title": "Precision formats: FP32, BF16, and FP8",
+      "file": "lecture_12/l12_bf16_fp8_precision_formats.png",
+      "alt": "Technical architecture diagram: Precision formats: FP32, BF16, and FP8.",
+      "bytes": 997905
+    },
+    {
+      "media_id": "L12.V1",
+      "kind": "youtube",
+      "start_s": 870,
+      "end_s": 1170,
+      "chapters": [
+        {
+          "t_s": 870,
+          "title": "Transformer memory"
+        },
+        {
+          "t_s": 1222,
+          "title": "Memory calcs"
+        },
+        {
+          "t_s": 3000,
+          "title": "Activation Recalc"
+        }
+      ],
+      "window_verified": true,
+      "alt": "Ultra-Scale Playbook Part 1: LLM training memory anatomy and activation recomputation.",
+      "title": "Ultra Scale Playbook - Part 1",
+      "youtube_id": "RZTQHVIcQt8",
+      "url": "https://www.youtube.com/watch?v=RZTQHVIcQt8",
+      "resource_id": "R.yt.RZTQHVIcQt8",
+      "speaker": "West Coast Machine Learning",
+      "channel": "West Coast Machine Learning"
+    },
+    {
+      "media_id": "L12.V2",
+      "kind": "youtube",
+      "start_s": 841,
+      "end_s": 1141,
+      "chapters": [
+        {
+          "t_s": 841,
+          "title": "Mixed Precision Training From Scratch (Step-by-Step)"
+        },
+        {
+          "t_s": 1510,
+          "title": "Loss Scaling"
+        }
+      ],
+      "window_verified": true,
+      "alt": "ExplainingAI: mixed-precision training explained, with a PyTorch implementation from scratch.",
+      "title": "Mixed Precision Training | Explanation and PyTorch Implementation from Scratch",
+      "youtube_id": "hHpC9Sywh4U",
+      "url": "https://www.youtube.com/watch?v=hHpC9Sywh4U",
+      "resource_id": "R.yt.hHpC9Sywh4U",
+      "speaker": "ExplainingAI",
+      "channel": "ExplainingAI"
+    },
+    {
+      "media_id": "L12.V3",
+      "kind": "youtube",
+      "start_s": 6495,
+      "end_s": 6735,
+      "chapters": [
+        {
+          "t_s": 6495,
+          "title": "Float16, gradient scalers, bfloat16"
+        },
+        {
+          "t_s": 7614,
+          "title": "Flash Attention"
+        },
+        {
+          "t_s": 10012,
+          "title": "Gradient accumulation"
+        }
+      ],
+      "window_verified": true,
+      "alt": "Andrej Karpathy: reproducing GPT-2 (124M) with BF16, FlashAttention, and gradient accumulation.",
+      "title": "Let's reproduce GPT-2 (124M)",
+      "youtube_id": "l8pRSuU81PU",
+      "url": "https://www.youtube.com/watch?v=l8pRSuU81PU",
+      "resource_id": "R.yt.l8pRSuU81PU",
+      "duration_s": 14400,
+      "speaker": "Andrej Karpathy",
+      "channel": "Andrej Karpathy"
+    }
+  ],
+  "resources": [
+    {
+      "resource_id": "R.web.huggingface-co-spaces-nanotron-ultrascale-playbook",
+      "kind": "doc",
+      "title": "The Ultra-Scale Playbook: Training LLMs on GPU Clusters (Hugging Face)",
+      "url": "https://huggingface.co/spaces/nanotron/ultrascale-playbook",
+      "verified": true,
+      "authors": "Nouamane Tazi, Ferdinand Mom, Haojun Zhao, Phuc Nguyen, Mohamed Mekkouri, Leandro von Werra, Thomas Wolf",
+      "note": "Primary reference for activation-memory formulas, selective recomputation, and gradient accumulation."
+    },
+    {
+      "resource_id": "R.arxiv.1910.02054",
+      "kind": "paper",
+      "title": "ZeRO: Memory Optimizations Toward Training Trillion Parameter Models",
+      "url": "https://arxiv.org/abs/1910.02054",
+      "verified": true,
+      "authors": "Rajbhandari et al.",
+      "year": 2019,
+      "note": "§3.1–§3.2 separates 16·Ψ model states from residual activation states (leading directly into L13).",
+      "snippet_md": "Paraphrase: mixed-precision Adam holds 16·Ψ bytes of model state (weights, grads, fp32 master copy, and moments) separately from batch-dependent residual activation states."
+    },
+    {
+      "resource_id": "R.arxiv.2412.19437",
+      "kind": "paper",
+      "title": "DeepSeek-V3 Technical Report",
+      "url": "https://arxiv.org/abs/2412.19437",
+      "verified": true,
+      "authors": "DeepSeek-AI",
+      "year": 2024,
+      "note": "§3.3 details the production 1×128 / 128×128 FP8 mixed-precision training framework.",
+      "snippet_md": "Paraphrase: trains in E4M3 FP8 using 1×128 tile-wise activation scaling and 128×128 block-wise weight scaling, promoting accumulation to fp32 every 128 elements to overcome Hopper's ~14-bit FP8 accumulator."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-jax-stuff",
+      "kind": "book",
+      "title": "All About JAX (Programming TPUs in JAX)",
+      "url": "https://jax-ml.github.io/scaling-book/jax-stuff/",
+      "verified": true,
+      "note": "Covers `jax.checkpoint` policies, `scan`, and mixed precision in real JAX runs."
+    },
+    {
+      "resource_id": "R.web.jax-ml-github-io-scaling-book-training",
+      "kind": "book",
+      "title": "Training (How to Parallelize a Transformer for Training)",
+      "url": "https://jax-ml.github.io/scaling-book/training/",
+      "verified": true,
+      "note": "Preview for L13: how bf16 compute and remat interact with FSDP."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-201-control-flow-html",
+      "kind": "doc",
+      "title": "JAX Control Flow (lax.scan / cond)",
+      "url": "https://docs.jax.dev/en/latest/201/control-flow.html",
+      "verified": true,
+      "note": "Combining `lax.scan` with `jax.checkpoint` and gradient accumulation."
+    },
+    {
+      "resource_id": "R.web.docs-jax-dev-en-latest-notebooks-autodiff-cookbook-html",
+      "kind": "doc",
+      "title": "JAX Autodiff Cookbook (grad / jvp / vjp / jacfwd / jacrev)",
+      "url": "https://docs.jax.dev/en/latest/notebooks/autodiff_cookbook.html",
+      "verified": true,
+      "note": "Checkpointing / rematerialization documentation and custom policies."
+    },
+    {
+      "resource_id": "R.web.flax-readthedocs-io-en-latest-nnx-index-html",
+      "kind": "doc",
+      "title": "Flax NNX Documentation",
+      "url": "https://flax.readthedocs.io/en/latest/nnx/index.html",
+      "verified": true,
+      "note": "Shows `param_dtype=jnp.float32` and `dtype=jnp.bfloat16` conventions in Flax NNX."
+    },
+    {
+      "resource_id": "R.web.optax-readthedocs-io",
+      "kind": "doc",
+      "title": "Optax Official Documentation",
+      "url": "https://optax.readthedocs.io/",
+      "verified": true,
+      "note": "Reference for `optax.MultiSteps` gradient accumulation and `mu_dtype`."
+    },
+    {
+      "resource_id": "R.yt.RZTQHVIcQt8",
+      "kind": "video",
+      "title": "Ultra Scale Playbook - Part 1",
+      "url": "https://www.youtube.com/watch?v=RZTQHVIcQt8",
+      "verified": true,
+      "authors": "West Coast Machine Learning",
+      "year": 2025,
+      "youtube_id": "RZTQHVIcQt8",
+      "note": "Walkthrough of Part 1 of the Hugging Face Ultra-Scale Playbook.",
+      "channel": "West Coast Machine Learning"
+    },
+    {
+      "resource_id": "R.yt.hHpC9Sywh4U",
+      "kind": "video",
+      "title": "Mixed Precision Training | Explanation and PyTorch Implementation from Scratch",
+      "url": "https://www.youtube.com/watch?v=hHpC9Sywh4U",
+      "verified": true,
+      "authors": "ExplainingAI",
+      "youtube_id": "hHpC9Sywh4U",
+      "channel": "ExplainingAI",
+      "note": "Mixed-precision training explained and implemented from scratch in PyTorch."
+    },
+    {
+      "resource_id": "R.yt.l8pRSuU81PU",
+      "kind": "video",
+      "title": "Let's reproduce GPT-2 (124M)",
+      "url": "https://www.youtube.com/watch?v=l8pRSuU81PU",
+      "verified": true,
+      "authors": "Andrej Karpathy",
+      "youtube_id": "l8pRSuU81PU",
+      "approx_minutes": 240,
+      "note": "End-to-end single-node/DDP speed optimization walkthrough (BF16, FlashAttention, grad accum).",
+      "channel": "Andrej Karpathy"
+    },
+    {
+      "resource_id": "R.web.cs336-playlist",
+      "kind": "doc",
+      "title": "Stanford CS336 Spring 2025 Official YouTube Playlist (Stanford Online)",
+      "url": "https://www.youtube.com/playlist?list=PLoROMvodv4rOY23Y0BoGoBGgQ1zmU_MT_",
+      "verified": true,
+      "note": "Official Stanford Online playlist for CS336. Opens on YouTube; it is not playable in the in-app player."
+    }
+  ],
+  "exercises": [
+    {
+      "exercise_id": "L12.EX1",
+      "title": "Remat policies inside lax.scan & memory_analysis() audit",
+      "objective_ids": [
+        "L12.O1",
+        "L12.O2"
+      ],
+      "concept_ids": [
+        "sys.activation_checkpointing",
+        "jax.control_flow"
+      ],
+      "est_min": 13,
+      "homework_min": 10,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/train.py",
+      "suggested_test_class": "RematPolicyTest",
+      "test_class": "RematPolicyTest",
+      "functions": [
+        "get_remat_policy",
+        "run_scanned_stack",
+        "measure_grad_temp_bytes"
+      ],
+      "stretch_functions": [
+        "nested_sqrt_scan"
+      ],
+      "brief_md": "Wire configurable activation checkpointing into `nanolm/train.py` v2 and verify mathematically identical gradients.\n\n**In class (13 min):** `get_remat_policy` and `run_scanned_stack`. **Homework (about 10 min):** `measure_grad_temp_bytes`. `nested_sqrt_scan` (an outer scan over `√L` blocks of an inner checkpointed scan) is an optional stretch.\n\n- `get_remat_policy(mode)`: map `'none'` → `None`, `'full'` → `jax.checkpoint_policies.nothing_saveable`, `'dots'` → `jax.checkpoint_policies.dots_with_no_batch_dims_saveable`, and `'named_mlp'` → `jax.checkpoint_policies.save_only_these_names('mlp_hidden')`. Raise `ValueError` for unknown modes.\n- `run_scanned_stack(layer_fn, x, stacked_params, remat_mode='none')`: when `remat_mode == 'none'`, call `jax.lax.scan(layer_fn, x, stacked_params)`; otherwise wrap `layer_fn` **inside** `scan` with `jax.checkpoint(layer_fn, policy=get_remat_policy(remat_mode))`.\n- `measure_grad_temp_bytes(loss_fn, x, stacked_params, remat_mode)`: compile `jax.jit(jax.value_and_grad(lambda p: loss_fn(x, p, remat_mode)))` via `.lower(stacked_params).compile()` and return `mem.temp_size_in_bytes` (or `0` if `memory_analysis()` is `None`).",
+      "hints_md": "- All four modes must produce identical `value` and `grad` on `float32` inputs (within `1e-5`).\n- Do not rely on `compiled.cost_analysis()` to see the +33%: XLA reports the body of a `lax.scan` loop once, not once per iteration. Time the two compiled functions instead (call `block_until_ready()`), or compare FLOPs on a short unrolled Python loop.\n- Remember `layer_fn` for `lax.scan` has signature `(carry, layer_param) -> (new_carry, None)`.",
+      "done_when_md": "`RematPolicyTest` passes against your code (`LAB_STARTER=1`): You are done when, for a toy `layer_fn` (for example `x + jnp.tanh(x @ w)`) stacked 16 deep in `float32`: (1) loss and gradients from all four modes (`'none'`, `'full'`, `'dots'`, `'named_mlp'`) agree within `1e-5`; (2) `get_remat_policy('bogus')` raises `ValueError`; (3) `measure_grad_temp_bytes` for `'full'` is no larger than for `'none'` (on a backend where `memory_analysis()` is unavailable both are `0`); and (4) you can point to the line showing that `jax.checkpoint` wraps `layer_fn` inside `scan`, not the `scan` call itself.",
+      "starter_file": "labs/lecture_12/exercises.py",
+      "test_file": "labs/lecture_12/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::RematPolicyTest",
+      "test_command_cwd": "labs/lecture_12"
+    },
+    {
+      "exercise_id": "L12.EX2",
+      "title": "Microbatch gradient accumulation & memory planner",
+      "objective_ids": [
+        "L12.O2"
+      ],
+      "concept_ids": [
+        "sys.activation_checkpointing",
+        "train.flop_memory_arithmetic",
+        "sys.roofline_model"
+      ],
+      "est_min": 12,
+      "homework_min": 10,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/train.py",
+      "suggested_test_class": "GradAccumTest",
+      "test_class": "GradAccumTest",
+      "functions": [
+        "accumulate_grads",
+        "estimate_activation_bytes",
+        "plan_microbatch_config"
+      ],
+      "stretch_functions": [],
+      "brief_md": "Implement fp32 microbatch gradient accumulation and a memory-budget planner for `nanolm/train.py` v2.\n\n**In class (12 min):** `accumulate_grads` (start from the reading's listing). **Homework (about 10 min):** `estimate_activation_bytes` and `plan_microbatch_config`.\n\n- `accumulate_grads(loss_fn, params, microbatches)`: fold over the leading axis `K` of `microbatches` with `jax.lax.scan`, accumulating scalar `loss` and gradient pytree in `jnp.float32`, and return `(mean_loss, mean_grads)`.\n- `estimate_activation_bytes(n_layers, batch_size, seq_len, d_model, n_heads, use_flash=True, remat_mode='none')`: use the lecture's bf16 formulas: per-layer `full_layer = B·T·d·34` plus `(5·n_heads·B·T² if not use_flash else 0)`. Return `n_layers * full_layer` for `'none'`, `n_layers * (2·B·T·d) + full_layer` for `'full'`, and `int(0.4 * n_layers * full_layer)` for `'selective'` (approximate mid-range).\n- `plan_microbatch_config(n_params, n_layers, d_model, n_heads, global_batch, seq_len, hbm_budget_bytes, use_flash=True, headroom_frac=0.85)`: iterate over `(remat_mode in ['none', 'selective', 'full'])` (preferring fastest compute first) and divisors `b_micro` of `global_batch` from largest to smallest (preferring largest microbatch for roofline efficiency); return the first dict `{'remat_mode', 'b_micro', 'grad_accum_steps', 'static_bytes', 'act_bytes', 'total_bytes'}` fitting under `hbm_budget_bytes * headroom_frac`, or `None` if nothing fits (meaning you need L13 sharding!).",
+      "hints_md": "- Use exactly `static_bytes = 16 * n_params` here. (The fp32 accumulator adds `2 * n_params` when `grad_accum_steps > 1`; it is left out of this exercise so the numbers below stay checkable.)\n- For a 7B model (`16·7e9 = 112 GB`) on an 80 GB H100, `plan_microbatch_config` must return `None`—proving no single-chip trick can fit `16·N > 80 GB`!\n- Verify `accumulate_grads` with `K = 4, B_micro = 2` equals `jax.value_and_grad` on the concatenated `B = 8` batch to `1e-5`.",
+      "done_when_md": "`GradAccumTest` passes against your code (`LAB_STARTER=1`): You are done when: (1) `accumulate_grads` with `K = 4, B_micro = 2` matches `jax.value_and_grad` on the concatenated `B = 8` batch within `1e-5` for a mean-reduced loss, and every gradient leaf is `float32`; (2) `estimate_activation_bytes(32, 8, 4096, 4096, 32, use_flash=True, remat_mode='none')` returns `146,028,888,064` and `remat_mode='full'` returns `13,153,337,344`; (3) `plan_microbatch_config` for a 7B-parameter model with `hbm_budget_bytes=80e9` returns `None`; and (4) for `n_params=1_000_000_000, n_layers=16, d_model=2048, n_heads=16, global_batch=8, seq_len=4096, hbm_budget_bytes=80e9` it returns `remat_mode='none'`, `b_micro=8` and `total_bytes=52,507,222,016`.",
+      "starter_file": "labs/lecture_12/exercises.py",
+      "test_file": "labs/lecture_12/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::GradAccumTest",
+      "test_command_cwd": "labs/lecture_12"
+    },
+    {
+      "exercise_id": "L12.EX3",
+      "title": "Mixed-precision train_step, bf16 swamping & fp32 guards",
+      "objective_ids": [
+        "L12.O3",
+        "L12.O4"
+      ],
+      "concept_ids": [
+        "sys.mixed_precision",
+        "train.adamw",
+        "math.floating_point"
+      ],
+      "est_min": 14,
+      "homework_min": 15,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/train.py",
+      "suggested_test_class": "MixedPrecisionTest",
+      "test_class": "MixedPrecisionTest",
+      "functions": [
+        "bf16_min_nonzero_step",
+        "safe_rmsnorm_f32",
+        "safe_cross_entropy_f32",
+        "make_mixed_precision_step",
+        "stochastic_round_bf16"
+      ],
+      "stretch_functions": [],
+      "brief_md": "Reproduce bf16 update swamping, then write the guarded mixed-precision training step for `nanolm/train.py` v2.\n\n**In class (14 min):** `safe_cross_entropy_f32` and `make_mixed_precision_step`. **Homework (about 15 min):** `bf16_min_nonzero_step`, `safe_rmsnorm_f32` and `stochastic_round_bf16`.\n\n- `bf16_min_nonzero_step(value)`: starting from `jnp.bfloat16(value)`, return the ULP spacing to the next representable `bfloat16` above `value` as a Python `float` (hint: `float(jnp.nextafter(x, jnp.bfloat16(jnp.inf)) - x)`).\n- `safe_rmsnorm_f32(x, weight, eps=1e-6)`: compute variance and `rsqrt` in `float32`, multiply by `weight.astype(jnp.float32)`, and cast back to `x.dtype`.\n- `safe_cross_entropy_f32(logits, targets)`: upcast `logits` to `float32`, compute `jax.nn.log_softmax(logits_f32, axis=-1)`, gather the negative log-probability of `targets` (`int32` shape matching `logits.shape[:-1]`), and return the scalar `float32` mean.\n- `make_mixed_precision_step(forward_fn, optimizer, cfg)`: return a `jax.jit`-ed `mixed_precision_train_step(master_params, opt_state, batch)` that closes over `forward_fn`, `optimizer` and `cfg` (none of them may be an argument of the jitted function). Inside, cast `master_params` to `jnp.bfloat16` within `loss_fn`, call `forward_fn(p_bf16, batch[\"ids\"], cfg)`, compute `safe_cross_entropy_f32(logits, batch[\"targets\"])`, take `value_and_grad` w.r.t. `master_params` (so gradients stay `float32`), and update `master_params` + `opt_state` via `optimizer.update` and `optax.apply_updates`. The step returns `(new_master_params, new_opt_state, loss)`.\n- `stochastic_round_bf16(key, x_f32)`: round `x_f32` to `bfloat16` with zero expected bias. Compute `r = x_f32.astype(jnp.bfloat16).astype(jnp.float32)` and its adjacent `bfloat16` neighbor in the direction of `x_f32`, `other = jnp.where(r <= x_f32, jnp.nextafter(r.astype(jnp.bfloat16), jnp.bfloat16(jnp.inf)), jnp.nextafter(r.astype(jnp.bfloat16), jnp.bfloat16(-jnp.inf))).astype(jnp.float32)`; set `p = (x_f32 - r) / jnp.where(other == r, 1.0, other - r)`, and choose `other` with probability `p` using `jax.random.uniform(key, x_f32.shape)`, otherwise `r` (cast back to `jnp.bfloat16`).",
+      "hints_md": "- Check `bf16_min_nonzero_step(1.0) == 2**-7 == 0.0078125` and `bf16_min_nonzero_step(2.0) == 0.015625`.\n- Verify `stochastic_round_bf16` is unbiased: averaging 10,000 draws of `stochastic_round_bf16(key, jnp.full((10000,), 1.001))` should be within `0.001` of `1.001`, whereas deterministic `.astype(jnp.bfloat16)` gives `1.0`!\n- Assert all leaves of `new_master_params` and `new_opt_state` (floating leaves) remain `jnp.float32` after one call of the returned step.\n- If you see a `TypeError` about an invalid JAX type, you passed `optimizer` or `cfg` into the jitted function; close over them in the factory instead.",
+      "done_when_md": "`MixedPrecisionTest` passes against your code (`LAB_STARTER=1`): You are done when: (1) `bf16_min_nonzero_step(1.0) == 0.0078125` and `bf16_min_nonzero_step(2.0) == 0.015625`; (2) `safe_cross_entropy_f32` on bf16 logits of shape `[2, 8, 32]` returns a `float32` scalar equal to `optax.softmax_cross_entropy_with_integer_labels(logits.astype(jnp.float32), targets).mean()` within `1e-6`; (3) the step returned by `make_mixed_precision_step` takes exactly `(master_params, opt_state, batch)`, runs under `jax.jit`, and leaves every floating leaf of `new_master_params` and `new_opt_state` in `float32`; (4) one step with `optax.sgd(1e-4)` changes the fp32 master weights, whereas `jnp.bfloat16(1.0) + jnp.bfloat16(1e-4)` is still `1.0`; and (5) the mean of `stochastic_round_bf16(key, jnp.full((10000,), 1.001))` is within `0.001` of `1.001`.",
+      "starter_file": "labs/lecture_12/exercises.py",
+      "test_file": "labs/lecture_12/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::MixedPrecisionTest",
+      "test_command_cwd": "labs/lecture_12"
+    },
+    {
+      "exercise_id": "L12.EX4",
+      "title": "Block-wise FP8 scaling & end-to-end Pareto audit",
+      "objective_ids": [
+        "L12.O2",
+        "L12.O4"
+      ],
+      "concept_ids": [
+        "sys.mixed_precision",
+        "sys.activation_checkpointing"
+      ],
+      "est_min": 11,
+      "homework_min": 15,
+      "difficulty": "core",
+      "starter_status": "bundled_runnable",
+      "target_module": "nanolm/train.py",
+      "suggested_test_class": "Fp8BlockScaleTest",
+      "test_class": "Fp8BlockScaleTest",
+      "functions": [
+        "quantize_fp8_e4m3_blocks",
+        "dequantize_fp8_e4m3_blocks",
+        "compare_fp8_scaling_error"
+      ],
+      "stretch_functions": [
+        "memory_time_pareto_report"
+      ],
+      "brief_md": "Prototype DeepSeek-V3's `128×128` block-wise FP8 quantization and measure where it beats per-tensor quantization: on the blocks that do *not* contain the outlier.\n\n**In class (11 min):** `quantize_fp8_e4m3_blocks` and `dequantize_fp8_e4m3_blocks`. **Homework (about 15 min):** `compare_fp8_scaling_error` and the outlier experiment. `memory_time_pareto_report` (a table of your measured memory and step time for remat × precision settings) is an optional stretch.\n\n- `quantize_fp8_e4m3_blocks(x, block_h=128, block_w=128)`: for 2D `x` (`[H, W]` divisible by `(block_h, block_w)`), reshape to `[H//block_h, block_h, W//block_w, block_w]`. For each block, compute `amax = jnp.max(jnp.abs(block), axis=(1, 3), keepdims=True)` and `scale = jnp.maximum(amax, 1e-12) / 448.0` (max finite `float8_e4m3fn`). Return `(q_fp8, scales)` where `q_fp8 = jnp.clip(block / scale, -448.0, 448.0).astype(jnp.float8_e4m3fn)` reshaped back to `[H, W]` and `scales` has shape `[H//block_h, W//block_w]` in `float32`.\n- `dequantize_fp8_e4m3_blocks(q_fp8, scales, block_h=128, block_w=128)`: multiply each block by its `scale` and return `float32` of shape `[H, W]`.\n- `compare_fp8_scaling_error(x, block_h=128, block_w=128, exclude_block=None)`: compute the relative Frobenius error `‖x − x̂‖_F ÷ ‖x‖_F` for both per-tensor (`block_h=H, block_w=W`) and block-wise (`block_h, block_w`) quantization. When `exclude_block=(bi, bj)` is given, leave that one block out of both norms, so the result measures the blocks that do not contain the outlier. Return `{'per_tensor_rel_err': ..., 'blockwise_rel_err': ...}`.",
+      "hints_md": "- Note the scale is stored in `float32`: for a `128×128` block (16,384 bytes in FP8), one 4-byte scale adds only `4 / 16,384 ≈ 0.024%` memory overhead!\n- Use `block_h=1, block_w=128` for DeepSeek-V3's `1×128` tile-wise activation quantization—your exact same function handles both!\n- Build `x = jax.random.normal(key, (1024, 1024))` (64 blocks of `128×128`) and inject one outlier far beyond E4M3's range: `x = x.at[0, 0].set(1e6)`. Per-tensor scaling now divides everything by `1e6 / 448 ≈ 2232`, so entries with `|x| < 2.2` (about 97% of them) fall below half of E4M3's smallest step and round to `0`; block-wise scaling confines the damage to block `(0, 0)`.\n- A `100×` outlier is *not* enough: E4M3 is floating point, so standard-normal entries scaled by `100 / 448` keep all three mantissa bits and both errors stay near `0.026`. The whole-matrix error is also misleading, because the outlier dominates `‖x‖_F`; that is why you pass `exclude_block=(0, 0)`.\n- If your JAX build cannot cast to `jnp.float8_e4m3fn`, do the rounding in NumPy with `ml_dtypes.float8_e4m3fn`; the scaling logic is unchanged.",
+      "done_when_md": "`Fp8BlockScaleTest` passes against your code (`LAB_STARTER=1`): You are done when, on the `1024×1024` standard-normal matrix with `x[0, 0] = 1e6` and `exclude_block=(0, 0)`: (1) `per_tensor_rel_err` is above `0.9`; (2) `blockwise_rel_err` is below `0.05` (expect about `0.026`); (3) their ratio exceeds `30`; (4) repeating with `x[0, 0] = 100.0` gives a ratio of about `1.0`; and (5) `quantize_fp8_e4m3_blocks` returns `scales` of shape `(8, 8)` and `dequantize_fp8_e4m3_blocks` returns `float32` of shape `[1024, 1024]`.",
+      "starter_file": "labs/lecture_12/exercises.py",
+      "test_file": "labs/lecture_12/lab_test.py",
+      "test_command": "LAB_STARTER=1 python -m pytest lab_test.py::Fp8BlockScaleTest",
+      "test_command_cwd": "labs/lecture_12"
+    }
+  ],
+  "quizzes": [
+    {
+      "quiz_id": "L12.Q01",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L12.S06",
+      "objective_ids": [
+        "L12.O1"
+      ],
+      "concept_ids": [
+        "sys.activation_checkpointing",
+        "jax.control_flow"
+      ],
+      "prompt": "You execute 32 Transformer layers with `jax.lax.scan(layer_fn, x, stacked_params)`. How do you apply per-layer activation checkpointing correctly?",
+      "choices": [
+        "`jax.checkpoint(lambda h: jax.lax.scan(layer_fn, h, stacked_params))(x)`",
+        "`jax.lax.scan(layer_fn, jax.checkpoint(x), stacked_params)`",
+        "`jax.lax.scan(jax.checkpoint(layer_fn), x, stacked_params)`",
+        "`jax.lax.scan(layer_fn, x, jax.checkpoint(stacked_params))`"
+      ],
+      "answer_index": 2,
+      "explanation": "Wrap the `scan` body (`layer_fn`) so only each layer's input boundary is kept and inner activations are freed until that single layer is recomputed.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L12.Q02",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L12.S06",
+      "objective_ids": [
+        "L12.O1"
+      ],
+      "concept_ids": [
+        "sys.activation_checkpointing"
+      ],
+      "prompt": "Roughly how much extra compute does full per-layer activation checkpointing (`nothing_saveable`) add to a Transformer training step?",
+      "choices": [
+        "About +33% (one extra forward pass: `6·N·D → 8·N·D`).",
+        "About +100% (it doubles total FLOPs: `6·N·D → 12·N·D`).",
+        "0% (it saves memory without any extra FLOPs).",
+        "About +5% (it only recomputes the norms)."
+      ],
+      "answer_index": 0,
+      "explanation": "Re-running the forward pass (`2·N·D`) during backward raises total FLOPs from `6·N·D` to `8·N·D`, a `+2/6 ≈ +33.3%` compute cost.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L12.Q03",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L12.S06",
+      "objective_ids": [
+        "L12.O3"
+      ],
+      "concept_ids": [
+        "train.flop_memory_arithmetic"
+      ],
+      "prompt": "In standard `16·N`-byte mixed-precision AdamW training, which three `float32` tensors make up the `12·N` bytes of fp32 model state?",
+      "choices": [
+        "bf16 weights (`2·N`), bf16 gradients (`2·N`), and the saved bf16 activations of one layer (`8·N`)",
+        "fp32 activations, fp32 logits, and the fp32 log-sum-exp residuals saved by FlashAttention",
+        "Three fp32 copies of the gradient: per-microbatch, accumulated, and clipped (`4·N` each)",
+        "fp32 master weights (`4·N`), Adam first moment `m` (`4·N`), and Adam second moment `v` (`4·N`)"
+      ],
+      "answer_index": 3,
+      "explanation": "`16·N` = `2·N` (bf16 weights) + `2·N` (bf16 grads) + `4·N` (fp32 master weights) + `4·N` (Adam `m`) + `4·N` (Adam `v`).",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L12.Q02"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "train.flop_memory_arithmetic"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "train.flop_memory_arithmetic",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L12.Q04",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L12.S16",
+      "objective_ids": [
+        "L12.O4"
+      ],
+      "concept_ids": [
+        "sys.mixed_precision",
+        "math.floating_point"
+      ],
+      "prompt": "Why does `jnp.bfloat16(1.0) + jnp.bfloat16(1e-3)` evaluate to exactly `1.0`?",
+      "choices": [
+        "Because `bfloat16` saturates just above `1.0`, so any sum larger than `1.0` is clamped back.",
+        "Because at `1.0` the `bf16` spacing is `2⁻⁷ ≈ 0.0078`, and `1e-3` is below half of that spacing.",
+        "Because `bfloat16` has no exponent field, so `1.0` and `1.001` share one bit pattern by design.",
+        "Because JAX rounds `bfloat16` sums to the nearest integer unless `preferred_element_type` is set."
+      ],
+      "answer_index": 1,
+      "explanation": "At `1.0`, the spacing between consecutive `bf16` values is `2⁻⁷ ≈ 0.0078125`; any increment below half-ULP (`0.0039`) rounds back to `1.0`.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L12.Q05",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L12.S16",
+      "objective_ids": [
+        "L12.O4"
+      ],
+      "concept_ids": [
+        "sys.mixed_precision",
+        "math.floating_point"
+      ],
+      "prompt": "Why does `float16` training often require dynamic loss scaling while `bfloat16` training generally does not?",
+      "choices": [
+        "`float16` has 5 exponent bits, so small gradients go subnormal or underflow; `bfloat16` keeps `fp32`'s 8.",
+        "`float16` has 10 mantissa bits against `bfloat16`'s 7, and the extra bits overflow during backprop.",
+        "`bfloat16` gradients are widened to 32 bits by the hardware, so their range is never a concern.",
+        "`float16` cannot represent negative subnormals, so half of all small gradients are dropped."
+      ],
+      "answer_index": 0,
+      "explanation": "`fp16`'s smallest normal is `2⁻¹⁴ ≈ 6.1e-5`; smaller gradients lose bits as subnormals and reach `0` at `2⁻²⁵ ≈ 3e-8`. `bf16` keeps `fp32`'s 8-bit exponent (`~1e-38` to `3.4e38`), so range is not its problem.",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L12.Q06",
+      "band": "remedial",
+      "type": "mcq",
+      "segment_id": "L12.S16",
+      "objective_ids": [
+        "L12.O4"
+      ],
+      "concept_ids": [
+        "math.floating_point"
+      ],
+      "prompt": "How many exponent and explicit mantissa bits do `float32` and `bfloat16` have (excluding the 1 sign bit)?",
+      "choices": [
+        "`float32`: 11 exp / 20 mant; `bfloat16`: 5 exp / 10 mant",
+        "`float32`: 8 exp / 23 mant; `bfloat16`: 5 exp / 10 mant",
+        "`float32`: 8 exp / 23 mant; `bfloat16`: 8 exp / 7 mant",
+        "`float32`: 16 exp / 15 mant; `bfloat16`: 8 exp / 7 mant"
+      ],
+      "answer_index": 2,
+      "explanation": "`bf16` keeps `fp32`’s exact 8-bit exponent and top 7 explicit mantissa bits (1+8+23 → 1+8+7). Note that hardware conversion (`fp32 → bf16` on TPUs and modern GPUs) uses IEEE round-to-nearest-even rather than literal bit truncation.",
+      "show_when": {
+        "mode": "if_any",
+        "conditions": [
+          {
+            "type": "missed",
+            "quiz_id": "L12.Q04"
+          },
+          {
+            "type": "gap_open",
+            "concept_id": "math.floating_point"
+          },
+          {
+            "type": "mastery_below",
+            "concept_id": "math.floating_point",
+            "threshold": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L12.Q07",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L12.S21",
+      "objective_ids": [
+        "L12.O2"
+      ],
+      "concept_ids": [
+        "sys.activation_checkpointing"
+      ],
+      "prompt": "Why does `jax.checkpoint_policies.dots_with_no_batch_dims_saveable` often beat full remat (`nothing_saveable`) on throughput while still saving substantial activation memory?",
+      "choices": [
+        "It skips the backward pass of every projection matmul and reuses the forward result instead.",
+        "It drops AdamW's second moment `v` for projection weights, which frees `4·N` bytes of state.",
+        "It stores every saved activation in 4 bits instead of 16, at a small cost in gradient noise.",
+        "It keeps expensive projection-matmul outputs and recomputes only cheap elementwise and batched ops."
+      ],
+      "answer_index": 3,
+      "explanation": "Selective remat keeps FLOP-heavy weight projections and recomputes low-FLOP/high-memory ops (norms, softmax, SiLU, and—at short-to-moderate context lengths `T ≪ 6·D`—batched attention; at very long context lengths attention FLOPs become substantial and FlashAttention handles its own tiled recomputation).",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L12.Q08",
+      "band": "baseline",
+      "type": "mcq",
+      "segment_id": "L12.S21",
+      "objective_ids": [
+        "L12.O2"
+      ],
+      "concept_ids": [
+        "sys.activation_checkpointing",
+        "train.flop_memory_arithmetic"
+      ],
+      "prompt": "With mean-reduced cross-entropy loss, you replace one batch of `B = 64` with `K = 4` microbatches of `B_micro = 16` accumulated via `lax.scan`. How do peak activation memory and static model-state memory change?",
+      "choices": [
+        "Both peak activation memory and static model-state memory (`16·N`) drop by roughly 4×.",
+        "Peak activation memory drops by roughly 4×; static model state (`16·N`) is essentially unchanged.",
+        "Peak activation memory is unchanged; static model state (`16·N`) drops by roughly 4×.",
+        "Peak activation memory rises by roughly 4×, because all four microbatches stay alive inside `scan`."
+      ],
+      "answer_index": 1,
+      "explanation": "Microbatching cuts peak activations by `K = 4×` while preserving the exact mean gradient; weights and optimizer state do not depend on `B` (the fp32 gradient accumulator adds a small `2·N`).",
+      "show_when": {
+        "mode": "always",
+        "conditions": []
+      }
+    },
+    {
+      "quiz_id": "L12.Q09",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L12.S21",
+      "objective_ids": [
+        "L12.O4"
+      ],
+      "concept_ids": [
+        "sys.mixed_precision"
+      ],
+      "prompt": "In DeepSeek-V3's FP8 training recipe on Hopper (H100), why did the authors promote WGMMA partial sums to true `fp32` on CUDA cores every 128 inner-dimension elements?",
+      "choices": [
+        "Because Hopper's WGMMA instruction only accepts inner dimensions `K ≤ 128`, so longer sums must be split.",
+        "Because it removes the need for `128×128` weight scales, which are folded into the promoted sums.",
+        "Because the FP8 Tensor Core accumulator keeps only ~14 bits, so long sums drift unless flushed to `fp32`.",
+        "Because CUDA cores reach a higher peak FP8 TFLOP/s than Tensor Cores once sums exceed 128 elements."
+      ],
+      "answer_index": 2,
+      "explanation": "Periodic promotion every 128 elements curbs ~2% max GEMM accumulation error (at large `K`) from Hopper's ~14-bit FP8 WGMMA accumulator; the full recipe keeps end-to-end relative loss error vs BF16 below 0.25%.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L12.Q04"
+          },
+          {
+            "type": "correct",
+            "quiz_id": "L12.Q05"
+          }
+        ]
+      }
+    },
+    {
+      "quiz_id": "L12.Q10",
+      "band": "stretch",
+      "type": "mcq",
+      "segment_id": "L12.S21",
+      "objective_ids": [
+        "L12.O1"
+      ],
+      "concept_ids": [
+        "sys.activation_checkpointing"
+      ],
+      "prompt": "A 32-layer Transformer with `d = 4,096` trains at `B = 8, T = 4,096` in bf16 (2 B/elem) using full per-layer remat. Roughly how much memory do the 32 saved layer-input tensors `[B, T, d]` alone consume?",
+      "choices": [
+        "8 GiB (≈ 8.6 GB)",
+        "136 GiB (≈ 146 GB)",
+        "256 MiB",
+        "64 GiB"
+      ],
+      "answer_index": 0,
+      "explanation": "`32 · 8 · 4,096 · 4,096 · 2 = 2⁵ · 2³ · 2¹² · 2¹² · 2¹ = 2³³ bytes = 8 GiB` (≈ 8.6 GB), down from ~136 GiB without remat.",
+      "show_when": {
+        "mode": "if_all",
+        "conditions": [
+          {
+            "type": "correct",
+            "quiz_id": "L12.Q01"
+          }
+        ]
+      }
+    }
+  ],
+  "tutor_guidance": {
+    "note_md": "Worked contrast examples for L12, computed with course.json gap_policy at the mastery prior (0.3).",
+    "contrasts": [
+      {
+        "segment_id": "L12.S12",
+        "question": "Wait, what is floating point and what does bfloat16 mean?",
+        "primary_concept_id": "math.floating_point",
+        "probe": "definitional",
+        "t_lec": 4,
+        "t_q": 1,
+        "contrast_delta": 3,
+        "relation": "reviewed",
+        "gap_score": 2.1,
+        "severity": "severe",
+        "response": "Severe: explain sign/exponent/mantissa like binary scientific notation, inject the `math.floating_point` bridge card and two checks, and gate the next lecture assuming it (L22 quantization)."
+      },
+      {
+        "segment_id": "L12.S04",
+        "question": "How do I use lax.scan in JAX?",
+        "primary_concept_id": "jax.control_flow",
+        "probe": "procedural",
+        "t_lec": 4,
+        "t_q": 2,
+        "contrast_delta": 2,
+        "relation": "assumed",
+        "gap_score": 1.05,
+        "severity": "moderate",
+        "response": "Moderate: show the 3-line `(carry, x) -> (new_carry, y)` signature before wrapping it in `jax.checkpoint`; inject the bridge card and two check questions."
+      },
+      {
+        "segment_id": "L12.S04",
+        "question": "Why does reverse mode have to store forward activations at all?",
+        "primary_concept_id": "autodiff.vjp_reverse_mode",
+        "probe": "conceptual",
+        "t_lec": 4,
+        "t_q": 2,
+        "contrast_delta": 2,
+        "relation": "assumed",
+        "gap_score": 0.7,
+        "severity": "moderate",
+        "response": "Moderate: remind the learner that `y = x @ W` needs `x` to compute `dW = xᵀ·dy`; inject the VJP bridge card and two checks."
+      },
+      {
+        "segment_id": "L12.S04",
+        "question": "Why does wrapping jax.checkpoint outside lax.scan fail to save peak memory?",
+        "primary_concept_id": "sys.activation_checkpointing",
+        "probe": "conceptual",
+        "t_lec": 4,
+        "t_q": 4,
+        "contrast_delta": 0,
+        "relation": "taught",
+        "gap_score": 0.0,
+        "severity": "on_level",
+        "response": "On-level: trace that backward re-executes the entire 32-layer scan as one unit, keeping all 32 layers' intermediates alive at once; inject nothing."
+      },
+      {
+        "segment_id": "L12.S16",
+        "question": "How does INT4 post-training quantization differ from FP8 training?",
+        "primary_concept_id": "inf.quantization",
+        "probe": "conceptual",
+        "t_lec": 4,
+        "t_q": 5,
+        "contrast_delta": -1,
+        "relation": "future",
+        "gap_score": 0.0,
+        "severity": "stretch",
+        "response": "Stretch: preview that PTQ quantizes frozen weights after training (no gradients or master copy needed) to cut decode HBM traffic; add a stretch card pointing to L22."
+      }
+    ]
+  }
+}
