@@ -1,0 +1,6 @@
+# Standalone project dependencies. Everything runs on a CPU.
+jax>=0.12.2  # jax.lax.pcast, used in Part 3
+numpy>=1.26.0
+optax>=0.2.4
+orbax-checkpoint>=0.11.0
+pytest>=8.0.0
