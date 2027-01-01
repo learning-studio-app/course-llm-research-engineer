@@ -184,6 +184,25 @@ class FlawedRewardTest(unittest.TestCase):
     self.assertEqual('number_list', got['main_pattern'])
 
 
+  def test_warm_up_teaches_the_tag(self):
+    # Provided code: an untrained model never writes the tag; afterwards it does.
+    tok = llm.arithmetic_tokenizer()
+    params = llm.init_llama(jax.random.key(0), llm.TOY_CONFIG)
+    run = llm.TOY_RUN
+    warm = llm.warm_up_format(params, llm.TOY_CONFIG, tok, run, steps=80,
+                              learning_rate=3e-3)
+    problems = llm.addition_problems()[::5]
+
+    def tagged(p):
+      _, new = llm.complete(p, llm.TOY_CONFIG, tok, problems, run)
+      texts = [llm.completion_text(tok, ids) for ids in new]
+      return np.mean([t.strip().startswith('<answer>') and
+                      t.strip().endswith('</answer>') for t in texts])
+
+    self.assertEqual(0.0, tagged(params))
+    self.assertGreater(tagged(warm), 0.5)
+
+
 class RepairTest(unittest.TestCase):
 
   def test_the_exploit_no_longer_pays(self):

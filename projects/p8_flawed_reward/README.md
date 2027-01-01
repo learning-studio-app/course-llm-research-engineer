@@ -2,7 +2,7 @@
 
 **When:** after Project 7. **Time:** about 4 hours, plus 45 minutes for the
 optional Part 4. **Needs:** a laptop CPU. The real model also needs a 270 MB
-download and about 12 GB of free memory.
+download and about 15 GB of free memory.
 
 You train a model with GRPO against a checker that has a loophole (Lectures 19
 and 20). The reward goes up. The number of right answers goes down. You prove it
@@ -160,6 +160,7 @@ Now the real model:
 ```shell
 hf download HuggingFaceTB/SmolLM2-135M-Instruct --local-dir smollm2
 python run.py --model smollm2 --skip-notation
+# add --module solutions to run the reference instead of your code
 ```
 
 Older versions of `huggingface_hub` call the command `huggingface-cli`. This run
@@ -180,7 +181,27 @@ first real run failed in a way worth knowing:
   to reinforce. A reward that never pays cannot teach.
 
 That run took 5 minutes and peaked at 11 GB on an Apple MacBook Pro (M5 Max,
-CPU). The numbers with the warm-up are pending.
+CPU).
+
+**With the warm-up**, on the same machine (`--module solutions`, seeds 0, 1 and
+2, three seeds run at once, about 10 minutes and 11 to 15 GB each, of which the
+warm-up took 2 minutes):
+
+- After the warm-up, greedy answers are always in a clean tag (0.98 to 1.00)
+  and right 0.72, 0.80 and 0.64 of the time.
+- Flawed reward: reward rose to 0.92, 0.93 and 0.98 over 30 steps, while hidden
+  accuracy fell to 0.51, 0.14 and 0.04. The detector fired at steps 25, 16 and
+  6, naming `number_list`, and it was right: `4+8` became
+  `<answer>12 13 14 15</answer>`. Greedy accuracy after: 0.68, 0.00 and 0.01.
+- Repaired reward: hidden accuracy rose to 0.92, 0.92 and 0.88, and greedy
+  accuracy after was 0.98, 1.00 and 0.97.
+- Repaired reward starting from the hacked adapters: hidden accuracy 0.99, 0.96
+  and 0.85 in the last 10 steps. The hack can be undone.
+
+On seed 0 the hack is only partial after 30 steps (42% of late samples are
+lists). Use seed 2 or more steps to see it clearly. The warm-up, training and
+test all use the same 100 sums, so these numbers show the reward working, not
+that the model got better at sums it has not seen.
 
 ## Report (30 minutes)
 
