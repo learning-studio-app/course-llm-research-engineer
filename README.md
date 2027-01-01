@@ -23,6 +23,8 @@ media/                 small bundled animations and diagrams (lecture_NN/...)
 labs/                  runnable JAX labs (starters, reference solutions, tests):
                        lecture_01 lecture_02 lecture_03 lecture_04 lecture_05 lecture_06 lecture_07 lecture_08 lecture_09 lecture_10 lecture_11 lecture_12 lecture_13 lecture_14 lecture_15 lecture_16 lecture_17 lecture_18 lecture_19 lecture_20 lecture_21 lecture_22 lecture_23 lecture_24
 nanolm/                runnable integrated JAX language-model package & checkpoint tests
+projects/              the homework projects: one LLM built up across the course
+tools/                 course checker and catalog-entry generator
 ```
 
 File references inside the course are relative to this directory, for example
@@ -33,6 +35,20 @@ test files are in `labs/lecture_NN/` here) or `"starter_status": "guided_spec"`
 (no files ship; the learner implements the listed functions in their own
 workspace and checks the stated expected result themselves). Only the labs
 listed above are runnable; every other exercise is a guided spec.
+
+## Check
+
+The checker comes from the
+[course template](https://github.com/learning-studio-app/course-template), which
+also has the authoring guide. CI runs the same commands on every pull request.
+
+```shell
+python -m pip install -r tools/requirements.txt
+python tools/validate_course.py          # structure, references and sources
+python tools/validate_course.py --labs   # also runs all 24 labs
+```
+
+`--labs` needs the packages in the labs' `requirements.txt` files.
 
 ## Publish
 
