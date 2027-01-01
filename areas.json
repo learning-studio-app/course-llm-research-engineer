@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "areas": [
+    {
+      "area_id": "math",
+      "title": "Math foundations",
+      "blurb": "Linear algebra, calculus, probability and the counting behind model sizes."
+    },
+    {
+      "area_id": "jax",
+      "title": "JAX",
+      "blurb": "Pure functions, tracing and jit, pytrees, vmap and random keys."
+    },
+    {
+      "area_id": "autodiff",
+      "title": "Automatic differentiation",
+      "blurb": "Forward and reverse mode, JVPs, VJPs and custom rules."
+    },
+    {
+      "area_id": "tfm",
+      "title": "Transformers",
+      "blurb": "Tokens, attention, positions and the blocks of a modern language model."
+    },
+    {
+      "area_id": "train",
+      "title": "Training",
+      "blurb": "Stability, optimizers, scaling laws and the memory and compute a run needs."
+    },
+    {
+      "area_id": "sys",
+      "title": "Systems and performance",
+      "blurb": "Hardware limits, the roofline, kernels and making code fast."
+    },
+    {
+      "area_id": "dist",
+      "title": "Distributed training",
+      "blurb": "Splitting a model and its data across many devices."
+    },
+    {
+      "area_id": "post",
+      "title": "Post-training",
+      "blurb": "Fine-tuning, preferences, rewards and reinforcement learning."
+    },
+    {
+      "area_id": "inf",
+      "title": "Inference",
+      "blurb": "Serving a model: caching, batching, quantization and decoding."
+    },
+    {
+      "area_id": "frontier",
+      "title": "Frontier topics",
+      "blurb": "Mixture of experts, long context, multimodal models and reproducing a paper."
+    }
+  ]
+}

@@ -15,6 +15,7 @@ version of the course never touches a learner's history.
 ```text
 course.json            course index, phases and gap policy
 concept_graph.json     prerequisite concept graph with bridges and check questions
+areas.json             names of the subjects that concepts belong to
 source_catalog.json    every paper, video and document the lectures cite, with its URL
 lectures/              24 fully authored lectures (LNN.json), one file each
 schemas/               JSON Schemas for the files above and for learner records

@@ -803,6 +803,7 @@
   ],
   "files": {
     "concept_graph": "concept_graph.json",
+    "areas": "areas.json",
     "source_catalog": "source_catalog.json",
     "lectures": {
       "L01": "lectures/L01.json",
