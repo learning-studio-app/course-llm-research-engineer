@@ -53,8 +53,8 @@ Every project has a reference solution, a starter, tests that the course CI runs
 That is about 45 hours on top of the lab homework.
 
 Projects 7 and 8 run on a tiny stand-in model by default, and their tests use it.
-The real SmolLM2 run (`run.py --model …`) has not been run by the course authors
-yet, because the build machine could not download the weights.
+Their READMEs also quote real SmolLM2 runs (`run.py --model …`) measured on a
+laptop CPU.
 
 ## Why these variations
 

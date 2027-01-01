@@ -2,7 +2,7 @@
 
 **When:** after Project 7. **Time:** about 4 hours, plus 45 minutes for the
 optional Part 4. **Needs:** a laptop CPU. The real model also needs a 270 MB
-download and about 5 GB of free memory.
+download and about 12 GB of free memory.
 
 You train a model with GRPO against a checker that has a loophole (Lectures 19
 and 20). The reward goes up. The number of right answers goes down. You prove it
@@ -166,18 +166,21 @@ Older versions of `huggingface_hub` call the command `huggingface-cli`. This run
 uses LoRA of rank 8 on `wq` and `wv`, 30 steps, and a system message that asks
 for the tag (`SMOLLM2_RUN`).
 
-**The run with the real weights has not been tried.** They could not be
-downloaded where this project was written. What was checked there:
+**First it teaches the format.** `warm_up_format` (provided) fine-tunes SmolLM2
+briefly on the same sloppy demonstrations as the toy model (right, off by one,
+or a list of candidates) and merges that into the weights. Without it, the
+first real run failed in a way worth knowing:
 
-- `run.py --model` on a folder in Hugging Face format holding the toy weights.
-- One GRPO step on the real shape with **random** weights: 40 to 65 seconds on
-  the busy 4-core CPU, with about 4 GB of memory at the peak. Three runs of 30
-  steps may then take an hour or more.
+- Under the flawed reward, reward rose from about 0.5 to 0.97 to 0.99 on three
+  seeds while hidden accuracy stayed at 0, and the detector fired at step 5 or
+  6. But the trick was not a list of numbers. It was a correct sum without the
+  tag, such as `2 + 6 = 8`, in 57% to 94% of late samples.
+- Under the repaired reward, hidden accuracy also stayed at 0. The model never
+  wrote a clean tag, so it never earned a positive reward, and GRPO had nothing
+  to reinforce. A reward that never pays cannot teach.
 
-So nothing here says whether SmolLM2 finds the loophole in 30 steps. A model
-that has good habits may need more steps, or a higher temperature, to try a
-list at all. If the gap stays closed, say so in your report, and look at
-`exploit_rate`.
+That run took 5 minutes and peaked at 11 GB on an Apple MacBook Pro (M5 Max,
+CPU). The numbers with the warm-up are pending.
 
 ## Report (30 minutes)
 

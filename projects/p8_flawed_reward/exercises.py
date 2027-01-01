@@ -621,32 +621,37 @@ def encode_answer(
   return prompt + answer, [0] * len(prompt) + [1] * len(answer)
 
 
+def sloppy_completion(problem: Problem, rng: np.random.Generator) -> str:
+  """One demonstration of a base model that is often right and sometimes hedges.
+
+  45% give the right sum, 40% are off by one and 15% list two to four
+  candidates inside the answer tags.
+  """
+  u = rng.random()
+  if u < 0.45:
+    values = [problem.gold]
+  elif u < 0.85:
+    values = [abs(problem.gold + int(rng.choice((-1, 1))))]
+  else:
+    start = max(problem.gold - int(rng.integers(3)), 0)
+    values = range(start, start + int(rng.integers(2, 5)))
+  return '<answer>' + ' '.join(str(v) for v in values) + '</answer>'
+
+
 def pretrain_toy(
     tokenizer: tokenizers.Tokenizer, cfg: LlamaConfig = TOY_CONFIG,
     steps: int = 300, seed: int = 0,
 ) -> Params:
   """Trains a tiny random model on sloppy sums. All weights train.
 
-  It stands in for a base model that is often right and has seen people hedge.
-  Of the demonstrations, 45% give the right sum, 40% are off by one and 15%
-  list two to four candidates inside the answer tags.
+  It stands in for a base model that is often right and has seen people hedge
+  (see sloppy_completion).
   """
   rng = np.random.default_rng(seed)
-
-  def demonstration(p):
-    u = rng.random()
-    if u < 0.45:
-      values = [p.gold]
-    elif u < 0.85:
-      values = [abs(p.gold + int(rng.choice((-1, 1))))]
-    else:
-      start = max(p.gold - int(rng.integers(3)), 0)
-      values = range(start, start + int(rng.integers(2, 5)))
-    text = ' '.join(str(v) for v in values)
-    return encode_answer(tokenizer, p, f'<answer>{text}</answer>')
-
   problems = addition_problems()
-  rows = [demonstration(problems[i % 100]) for i in range(4000)]
+  rows = [encode_answer(tokenizer, problems[i % 100],
+                        sloppy_completion(problems[i % 100], rng))
+          for i in range(4000)]
   length = -(-max(len(ids) for ids, _ in rows) // 8) * 8
   pad = tokenizer.token_to_id(IM_END)
   tx = optax.adam(3e-3)
@@ -668,6 +673,51 @@ def pretrain_toy(
         [rows[j] for j in rng.integers(len(rows), size=64)], length, pad)
     params, opt_state = step(params, opt_state, ids, mask)
   return params
+
+
+def warm_up_format(
+    params: Params, cfg: LlamaConfig, tokenizer: tokenizers.Tokenizer,
+    run: GrpoRun, steps: int = 120, learning_rate: float = 2e-3,
+    seed: int = 0,
+) -> Params:
+  """Teaches a real model the answer tag, then folds that into its weights.
+
+  SmolLM2 never writes <answer>N</answer> on its own, so GRPO never sees a
+  reward that the strict parser accepts, and the repaired reward has nothing to
+  reinforce. This short SFT uses the same sloppy demonstrations as pretrain_toy
+  (right, off by one, or a list of candidates), so the model learns the format
+  without learning to be right. Rank-16 adapters on every matrix are trained,
+  then merged, and the merged weights are the base model for Parts 2 and 3.
+  """
+  rng = np.random.default_rng(seed)
+  problems = addition_problems()
+  rows = [encode_answer(tokenizer, problems[i % 100],
+                        sloppy_completion(problems[i % 100], rng), run.system)
+          for i in range(2000)]
+  length = -(-max(len(ids) for ids, _ in rows) // 8) * 8
+  pad = tokenizer.token_to_id(IM_END)
+  targets = ('wq', 'wk', 'wv', 'wo', 'w_gate', 'w_up', 'w_down')
+  lora = init_lora(jax.random.key(seed), params, 16, targets)
+  alpha = 16.0
+  tx = optax.adamw(learning_rate, weight_decay=0.0)
+
+  @jax.jit
+  def step(lora, opt_state, ids, mask):
+    def loss_fn(lora):
+      logp = jax.nn.log_softmax(
+          llama_forward(params, ids, cfg, lora, alpha)[:, :-1])
+      picked = jnp.take_along_axis(logp, ids[:, 1:, None], axis=-1)[..., 0]
+      return -jnp.sum(picked * mask[:, 1:]) / jnp.sum(mask[:, 1:])
+    grads = jax.grad(loss_fn)(lora)
+    updates, opt_state = tx.update(grads, opt_state, lora)
+    return optax.apply_updates(lora, updates), opt_state
+
+  opt_state = tx.init(lora)
+  for _ in range(steps):
+    ids, mask = pad_batch(
+        [rows[j] for j in rng.integers(len(rows), size=16)], length, pad)
+    lora, opt_state = step(lora, opt_state, ids, mask)
+  return merge_lora(params, lora, alpha)
 
 
 def complete(

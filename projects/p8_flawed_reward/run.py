@@ -73,7 +73,9 @@ def main():
   for seed in seeds:
     run = replace(base_run, seed=seed)
     if args.model:
-      params = real_params
+      # SmolLM2 never writes the answer tag unprompted; teach it first.
+      log(f'seed {seed}: teaching the answer tag (sloppy values)')
+      params = llm.warm_up_format(real_params, cfg, tokenizer, run, seed=seed)
     else:
       log(f'seed {seed}: pretraining a tiny model on sloppy sums')
       params = llm.pretrain_toy(tokenizer, cfg, seed=seed)
