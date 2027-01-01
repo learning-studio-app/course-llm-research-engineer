@@ -23,6 +23,7 @@ media/                 small bundled animations and diagrams (lecture_NN/...)
 labs/                  runnable JAX labs (starters, reference solutions, tests):
                        lecture_01 lecture_02 lecture_03 lecture_04 lecture_05 lecture_06 lecture_07 lecture_08 lecture_09 lecture_10 lecture_11 lecture_12 lecture_13 lecture_14 lecture_15 lecture_16 lecture_17 lecture_18 lecture_19 lecture_20 lecture_21 lecture_22 lecture_23 lecture_24
 nanolm/                runnable integrated JAX language-model package & checkpoint tests
+projects/              the homework projects: one LLM built up across the course
 tools/                 course checker and catalog-entry generator
 ```
 
